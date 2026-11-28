@@ -22,9 +22,10 @@ def host():
         fixture.tearDown()
 
 
-def test_open_web_and_show_desktop_preserve_visibility_and_accepted_sources(host):
+def test_opening_another_renderer_preserves_accepted_sources_and_worker_ownership(host):
     window = host.window
-    window.show()
+    requested = []
+    window.desktopActionRequested.connect(requested.append)
     poll = window._enemy_poll = Mock()
     source = window._enemy_reader
     before = window._websocket_api.local_versions()
@@ -32,27 +33,25 @@ def test_open_web_and_show_desktop_preserve_visibility_and_accepted_sources(host
     with patch('webbrowser.open') as browser:
         assert window.open_webui() == host.url
         browser.assert_called_once_with(host.url)
-    assert window.isVisible() and window.updatesEnabled()
     assert window._enemy_reader is source and window._enemy_poll is poll
     assert host.request('api/command', {'action': 'frontend', 'params': {'target': 'desktop'}})['mode'] == 'shared'
     state = host.request('api/state')
     assert state['version'] and state['clock']['fixedFrame'] == 461
-    assert window.isVisible() and window.updatesEnabled()
+    assert requested == ['show-main']
     poll.set_detail_target.assert_not_called()
     poll.set_character_detail_target.assert_not_called()
     assert window._websocket_api.local_versions() == before
 
 
-def test_legacy_web_confirmation_cannot_hide_desktop_or_close_its_details(host):
+
+def test_legacy_confirmation_cannot_revoke_current_detail_consumers(host):
     window = host.window
-    window.show()
-    dialog = window._enemy_detail_dialog = Mock()
-    try:
-        assert window._switch_frontend('confirm-web', token='old-tab', client_id='page')['mode'] == 'shared'
-        assert window.isVisible() and window.updatesEnabled()
-        dialog.close.assert_not_called()
-    finally:
-        window._enemy_detail_dialog = None
+    poll = window._enemy_poll = Mock()
+    assert window._switch_frontend('confirm-web', token='old-tab', client_id='page')['mode'] == 'shared'
+    assert window._enemy_poll is poll
+    poll.set_detail_target.assert_not_called()
+    poll.set_character_detail_target.assert_not_called()
+
 
 
 def test_web_detail_selections_are_independent_from_desktop_and_other_pages(host):

@@ -1,0 +1,134 @@
+.garrison-heading { align-items: flex-end; gap: 16px; }
+.garrison-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.garrison-preview select, #garrison-round-filter {
+  min-height: 34px; padding: 5px 8px; border: 1px solid var(--line);
+  border-radius: 5px; background: var(--surface, #fff); color: var(--ink); font: inherit;
+}
+#garrison-record > .module-toolbar select:focus-visible {
+  outline: 2px solid var(--control-ink); outline-offset: 2px;
+}
+#garrison-record > .module-toolbar :is(select, option) {
+  background-color: var(--control-paper); color: var(--control-ink);
+}
+#garrison-record > .module-toolbar select:not(:disabled):hover,
+#garrison-record > .module-toolbar option:is(:checked, :hover) {
+  background-color: var(--control-hover);
+}
+#garrison-record > .module-toolbar :is(select, option):disabled {
+  background-color: var(--control-paper); color: var(--muted);
+}
+.garrison-goods { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+#garrison-shop { grid-area: shop; }
+#garrison-hand { grid-area: hand; }
+#garrison-lineup { grid-area: lineup; }
+#garrison-map-panel { grid-area: map; }
+.garrison-shop-header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  padding: 12px; border-bottom: 1px solid var(--line); background: transparent;
+}
+.garrison-shop-metrics { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.garrison-shop-metrics > div {
+  display: grid; grid-template-rows: 15px 24px; gap: 3px; min-width: 66px; padding: 6px 9px;
+  border: 1px solid var(--line); border-radius: 5px; background: var(--surface);
+}
+.garrison-shop-metrics dt { font-size: 11px; font-weight: 600; line-height: 15px; color: var(--muted); white-space: nowrap; }
+.garrison-shop-metrics dd {
+  display: flex; align-items: center; gap: 4px; margin: 0; color: var(--ink);
+  font-size: 18px; line-height: 24px; font-weight: 800; font-variant-numeric: tabular-nums;
+}
+.garrison-shop-metrics .garrison-balance dd { color: #875514; }
+.garrison-shop-metrics .garrison-refresh-counts { gap: 5px; }
+.garrison-refresh-field:not([data-sequence-only]) .garrison-observed-count,
+.garrison-refresh-field[data-sequence-only] .garrison-refresh-group > span:not(.garrison-observed-count) { display:none; }
+.garrison-refresh-group > span {
+  display: flex; align-items: center; gap: 5px; padding-inline: 6px;
+  border: 1px solid rgba(0, 0, 0, .4); border-radius: 3px; background: transparent;
+  white-space: nowrap;
+}
+.garrison-refresh-group > span > span { color: var(--muted); font-size: 11px; font-weight: 600; }
+/* 已刷新次数：大框内并排两个中框（回合内 / 总计），大框高度保持不变。 */
+.garrison-refresh-group {
+  display: flex; align-items: center; gap: 4px; padding: 2px 6px;
+  border-radius: 5px; white-space: nowrap;
+}
+.garrison-refresh-group:nth-of-type(1) { background: rgba(255, 206, 0, .4); }   /* 回合内：黄 40% */
+.garrison-refresh-group:nth-of-type(2) { background: rgba(52, 168, 83, .4); }   /* 总计：绿 40% */
+.garrison-refresh-group-label {
+  font-style: normal; font-size: 11px; font-weight: 700; color: #45555b;
+}.garrison-freeze-icon {
+  display: inline-grid; place-items: center; width: 22px; height: 22px;
+  border-radius: 4px; background: #edf0f1; color: var(--muted); font-size: 16px; line-height: 1;
+}
+.garrison-freeze-icon[data-state="true"] { background: #e2f0e9; color: #1b6545; }
+.garrison-freeze-icon[data-state="false"] { background: #f8e8e7; color: #a0352d; }
+.garrison-goods { padding: 10px; grid-template-columns: repeat(var(--garrison-slots, 5), minmax(0, 1fr)); }
+#garrison-goods:empty { display: none; }
+.garrison-hand-cards { grid-template-columns: repeat(auto-fill, minmax(68px, 80px)); }
+.garrison-hand-card small { color: var(--muted); font-size: 11px; }
+.garrison-good {
+  display: grid; grid-template-rows: minmax(0, 1fr) auto auto; justify-items: center; gap: 2px;
+  aspect-ratio: 1; min-width: 0; padding: 6px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--blue-soft); text-align: center;
+}
+.garrison-good strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.garrison-good b { display: flex; align-items: center; gap: 4px; color: #875514; font-size: 13px; }
+.garrison-good .garrison-portrait { display: block; min-height: 0; width: 100%; height: 100%; object-fit: contain; }
+.garrison-good.garrison-hand-card { aspect-ratio: auto; grid-template-rows: 46px auto; align-content: start; }
+.garrison-hand-equipment { overflow-wrap: anywhere; }
+.garrison-good-empty { place-items: center; grid-template-rows: 1fr; color: var(--muted); background: transparent; }
+.garrison-coin {
+  display: inline-block; width: 20px; aspect-ratio: 32 / 26; flex: none;
+  background: #bd8000; mask: var(--shop-coin-sprite, none) center / contain no-repeat;
+}
+.garrison-coin-small { width: 14px; }
+#garrison-shop:not([data-coin]) .garrison-coin { display: none; }
+.garrison-columns {
+  display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-areas: "shop map" "hand map" "lineup map";
+  grid-template-rows: auto auto 1fr; align-items: start; gap: 12px 18px;
+}
+.garrison-enemy-section { margin-top: 12px; }
+.garrison-map { padding: 8px; min-width: 0; }
+.garrison-table-actions { padding: 8px 12px; }
+.garrison-column-picker > summary { list-style: none; cursor: pointer; width: max-content; }
+.garrison-column-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 5px 12px; padding: 8px; }
+.garrison-column-options label { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+.garrison-column-picker[open] { flex-basis: 100%; }
+.garrison-preview-actions > .garrison-column-picker[open] { flex-basis: auto; }
+.garrison-preview-actions { align-items: flex-start; }
+.garrison-preview-actions .garrison-column-options { grid-template-columns: repeat(2, minmax(100px, max-content)); }
+.garrison-preview-actions select { max-width: 100%; }
+#page-garrison .table-title { flex-wrap: wrap; align-items: center; }
+#page-garrison .table-title > span { color: var(--muted); font-size: 12px; }
+#page-garrison [hidden] { display: none; }
+.garrison-engine-settings { margin-block: 0 14px; }
+.garrison-engine-row {
+  display: grid; grid-template-columns: minmax(140px, 1fr) repeat(2, minmax(150px, 200px));
+  align-items: center; gap: 6px 12px; padding-block: 8px; border-top: 1px solid var(--line);
+}
+.garrison-engine-row .setting-line { padding: 2px 0; }
+.garrison-engine-row > strong { font-size: 13px; }
+.garrison-engine-sub #protocol-tool-label { font-size: 11px; color: var(--muted); }
+.garrison-engine-sub > p { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+@media (max-width: 880px) {
+  .garrison-columns {
+    grid-template-columns: minmax(0, 1fr); grid-template-areas: "shop" "hand" "map" "lineup";
+    grid-template-rows: auto;
+  }
+}
+@media (max-width: 620px) {
+  .garrison-heading { align-items: start; flex-direction: column; }
+  .garrison-goods { grid-template-columns: repeat(auto-fit, minmax(min(82px, 100%), 1fr)); }
+  .garrison-engine-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .garrison-engine-row > strong { grid-column: 1 / -1; }
+}
+@media (max-width: 420px) {
+  .garrison-shop-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+}
+
+.forecast-details { display: grid; grid-template-columns: max-content 1fr; gap: .6rem 1.25rem; }
+.forecast-details dt { color: var(--muted); }
+.forecast-details dd { margin: 0; overflow-wrap: anywhere; }
+.garrison-mini-window { padding: .8rem; }
+.garrison-mini-window .beta-mini { max-width: none; background: var(--panel, #fff8ed); border: 1px solid var(--line); padding: 1rem; }
+.garrison-mini-window h2 { font-size: 1.25rem; margin: .4rem 0 .8rem; }

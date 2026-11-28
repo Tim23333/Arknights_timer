@@ -1,14 +1,20 @@
 > ArkSim V2 最新暂停与跨电脑接手说明：[2026-10-07完整交接](Ark_emulator/HANDOFF_20261007.md)。参考数据和冻结候选已打包进Git，环境/还原入口为 `Ark_emulator/Setup-Portable.ps1`。
 
-# Arknights 明日方舟游戏数据显示工具
+# 微风的工具包
 
 明日方舟游戏数据实时显示工具集：通过内存读取，实时显示**游戏时间、逻辑帧数、倍速状态、场上所有敌人的名称/血量/属性/坐标/技能CD、战斗随机数序列（已消耗+未来预测）**，并附带游戏数据解析与服务器接口逆向文档。
 
 第一次使用请阅读：[新手使用教程](docs/新手使用教程.md)。
 交流群：1091217913
-## 主程序功能（backend/）
+## Windows 桌面版
 
-`ArknightsTimeline_v<版本>.exe`（PySide6 桌面端，单文件分发）：
+解压完整的 Windows x64 ZIP，在可写目录打开「微风的工具包.exe」。Electron 是唯一正式前端，通用、卫戍、排轴、日志和寻址窗口使用同一套源码与构建。原有采集与 WebSocket 客户端继续使用；小微风插件保持独立。旧浏览器桌宠布局可通过「其他设置 → 桌宠布局迁移」导出后导入。
+
+[统一结构、资源与构建说明](docs/architecture/ELECTRON_FRONTEND.md) · [桌面验收记录](docs/webui/ELECTRON_ACCEPTANCE.md)
+
+## 原有后端与采集功能（backend/）
+
+Electron 宿主管理的无界面 Python 后台提供以下采集能力：
 
 - **时间/帧数卡片**：实时读取游戏内置时间（float）与逻辑帧数（uint32），经内嵌寻址工具一次性定位地址后秒级启动
 - **敌人实时监控**：进关卡后点「开始扫描」定位当前 `BattleController` 并读取关卡完整固定出怪序列（通常约 20-40 秒，场上尚无敌人也可用；结果缓存），随后准实时展示所有敌人的：
@@ -123,11 +129,14 @@ MuMu 模拟器 (Android arm64)
 
 ```
 ├── Ark_emulator/           # 明日方舟战斗模拟器（见 Ark_emulator/README.md）
-├── backend/                # 游戏数据显示工具主程序（PySide6 桌面端）
-│   ├── desktop_app.py      # 主窗口 + WebSocket 服务 + 敌人监控界面
+├── backend/                # QtCore 无界面采集后台
+│   ├── desktop_app.py      # 后台事件循环入口
 │   ├── run.py              # 启动入口
 │   ├── build_exe.py        # 一键打包脚本（自动重编 memsrv）
-│   └── app/                # Web 服务（FastAPI）
+│   └── app/                # runtime / models / services / errors
+├── desktop/                # Electron 主进程、preload、统一 renderer、构建与验收
+├── plugins/breeze/         # 独立小微风插件（src / resources / test）
+├── resources/              # 集中核心图片、来源与哈希清单
 │
 ├── tools/                  # 内存读取工具
 │   ├── timer/              # 游戏时间 & 逻辑帧寻址
@@ -148,7 +157,7 @@ MuMu 模拟器 (Android arm64)
 ├── data/                   # 游戏资源解包产物（base+hot）
 ├── docs/                   # 新手教程 / 排轴数据格式
 ├── damage_calculator/      # 网页版数值计算器
-├── frontend/               # 排轴工具前端（Vue3 + Vite）
+├── package-lock.json       # 前端工作区唯一依赖锁
 ├── rougelike/              # 肉鸽数据提取脚本
 ├── promo_assets/           # 宣传素材
 ├── promo_video_work/       # 宣传视频工作区
@@ -200,14 +209,13 @@ MuMu 模拟器 (Android arm64)
 
 ```bash
 pip install -r backend/requirements.txt
-pip install pymem PySide6 websockets numpy
+npm ci
 ```
 
 ### 启动主程序
 
 ```bash
-cd backend
-python run.py
+npm start
 ```
 
 ### 运行敌人扫描诊断（命令行）
@@ -219,8 +227,7 @@ python -m tools.enemy_health --once
 ### 启动内存寻址工具
 
 ```bash
-cd tools/timer
-python ak_timer_ui.py
+# 在工作台点击「自动寻址」或「旧版寻址工具」，均由 Electron 打开。
 ```
 
 ### 解析游戏数据
@@ -241,12 +248,19 @@ python deep_parse.py char_1045_svash2
 ## 打包为 exe
 
 ```bash
-cd backend
-python build_exe.py
+npm run make
 ```
 
 输出：
-- `backend/dist/ArknightsTimeline_v<版本>.exe` — 主程序（内嵌寻址工具与 memsrv）
+- `desktop/out/make/zip/win32/x64/微风的工具包-win32-x64-<版本>.zip` — 完整桌面发行包
+
+Windows 安装向导从上述 ZIP 构建。在安装了 Inno Setup 6.6 的构建机上运行 `npm run make:installer`。`ISCC.exe` 可放在 PATH 中，或通过 `BREEZE_ISCC` 指定完整路径。安装程序输出到 `desktop/out/make/setup/win32/x64/standard/`。
+
+安装向导提供可选的 Npcap 驱动安装。它优先识别已有驱动，也支持选择用户从官网下载的原厂安装文件。安装工具包和卸载工具包均可独立于驱动进行。分发者已取得覆盖本产品的许可时，构建前设置 `BREEZE_NPCAP_REDIST_INSTALLER` 指向获准分发的原厂 EXE，生成的内嵌版位于同级 `bundled/` 目录。安装器中文语言文件来自 [Inno Setup 6.6.1](https://github.com/jrsoftware/issrc/blob/is-6_6_1/Files/Languages/Unofficial/ChineseSimplified.isl)。
+
+本机验收内嵌安装流程时，将 `BREEZE_NPCAP_LOCAL_INSTALLER` 设为原厂 EXE 的路径，运行 `npm run make:installer -- --local-npcap`。安装包和 SHA-256 清单位于 `.cache/npcap-installer/local/`。安装时勾选 Npcap 即可运行包内的原厂向导。系统已有驱动时默认跳过，卸载工具包时保留系统驱动。
+
+在「其他设置 → 采集引擎」启用卫戍引擎与卫戍实时协议，选择「安全模式」后，工具包通过本机 Npcap 网卡读取对局。建议在进入对局前启用，以便收到确认对局身份的首份完整状态。「仅检测 PC」默认关闭，关闭时寻找模拟器，开启时只寻找 PC 客户端。在设备端抓包方式下开启此开关，可以查看 PC 连接状态，切到安全模式后即可采集。
 
 打包详情见 [backend/README_BUILD.md](backend/README_BUILD.md)。
 

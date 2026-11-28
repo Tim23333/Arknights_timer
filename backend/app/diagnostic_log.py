@@ -21,12 +21,7 @@ import time
 from pathlib import Path
 import zipfile
 
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
-    QVBoxLayout, QWidget,
-)
+from PySide6.QtCore import QObject, Signal
 from .errors import BY_CODE, code_of
 from .log_retention import LogRetention, MAX_LOG_BYTES
 from .logging_setup import (
@@ -484,99 +479,3 @@ class DiagnosticLogManager(QObject):
                 pass
             self._fault_stream = None
         self._retention.release(self.log_path.name, self.fault_path.name)
-
-
-class DiagnosticLogWindow(QWidget):
-    """测试版的独立实时日志窗口；普通关闭只隐藏，主程序退出时销毁。"""
-
-    def __init__(self, manager: DiagnosticLogManager, parent=None) -> None:
-        super().__init__(parent, Qt.Window)
-        self.manager = manager
-        self._allow_close = False
-        self.setWindowTitle(
-            f"ArknightsTimeline {VERSION_LABEL} 测试版诊断日志")
-        self.resize(960, 600)
-        self.setMinimumSize(700, 420)
-
-        layout = QVBoxLayout(self)
-        title = QLabel(f"ArknightsTimeline {VERSION_LABEL} · 测试版诊断日志")
-        title.setObjectName("DiagnosticLogTitle")
-        title.setStyleSheet("font-size:18px;font-weight:600;")
-        layout.addWidget(title)
-        intro = QLabel(
-            "此窗口实时记录扫描、ADB、内存通道和异常信息。关闭窗口只会隐藏日志，"
-            "不会停止记录。遇到问题后点击“一键打包日志”并发送生成的 ZIP。")
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
-
-        self.path_label = QLabel(f"会话日志：{manager.log_path}")
-        self.path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        layout.addWidget(self.path_label)
-
-        self.output = QPlainTextEdit()
-        self.output.setReadOnly(True)
-        self.output.setMaximumBlockCount(10_000)
-        self.output.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.output.setStyleSheet("font-family:Consolas, 'Microsoft YaHei UI', monospace;")
-        existing = manager.snapshot_lines()
-        if existing:
-            self.output.setPlainText("\n".join(existing))
-            self.output.moveCursor(QTextCursor.MoveOperation.End)
-        manager.line_added.connect(self.output.appendPlainText)
-        layout.addWidget(self.output, 1)
-
-        buttons = QHBoxLayout()
-        package_button = QPushButton("一键打包日志")
-        package_button.setProperty("buttonRole", "primary")
-        package_button.clicked.connect(self._build_package)
-        buttons.addWidget(package_button)
-        refresh_button = QPushButton("刷新环境信息")
-        refresh_button.clicked.connect(self._refresh_environment)
-        buttons.addWidget(refresh_button)
-        folder_button = QPushButton("打开日志目录")
-        folder_button.clicked.connect(self._open_folder)
-        buttons.addWidget(folder_button)
-        clear_button = QPushButton("清空显示")
-        clear_button.clicked.connect(self.output.clear)
-        buttons.addWidget(clear_button)
-        buttons.addStretch(1)
-        hide_button = QPushButton("隐藏窗口")
-        hide_button.clicked.connect(self.hide)
-        buttons.addWidget(hide_button)
-        layout.addLayout(buttons)
-
-    def _build_package(self) -> None:
-        try:
-            path = self.manager.build_package()
-        except Exception as exc:
-            self.manager.log("打包诊断日志失败:", type(exc).__name__, exc)
-            QMessageBox.critical(self, "打包失败", str(exc))
-            return
-        QMessageBox.information(
-            self, "日志已打包", f"诊断日志包已生成：\n{path}\n\n请把该 ZIP 发给开发者。")
-
-    def _refresh_environment(self) -> None:
-        threading.Thread(
-            target=self.manager.append_environment_snapshot,
-            name="DiagnosticSnapshot", daemon=True,
-        ).start()
-
-    def _open_folder(self) -> None:
-        try:
-            if os.name == "nt":
-                os.startfile(str(self.manager.log_root))
-            else:
-                subprocess.Popen(["xdg-open", str(self.manager.log_root)])
-        except OSError as exc:
-            QMessageBox.warning(self, "无法打开目录", str(exc))
-
-    def shutdown(self) -> None:
-        self._allow_close = True
-        self.close()
-
-    def closeEvent(self, event) -> None:  # type: ignore[override]
-        if self._allow_close:
-            event.accept()
-        else:
-            event.ignore()
-            self.hide()

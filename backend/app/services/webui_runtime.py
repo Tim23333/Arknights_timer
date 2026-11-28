@@ -5,11 +5,9 @@ command on the owner thread; timed-out requests are cancelled before execution.
 """
 from __future__ import annotations
 
-from concurrent.futures import Future, wait
-import logging
-from ..errors import UiError, code_of
-from .webui_server import request_trace
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, wait
 import copy
+import logging
 import threading
 import time
 import sys
@@ -17,18 +15,21 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot, Qt
 
+from ..errors import BY_CODE, UiError, code_for_reason, code_of
 from ..field_policy import FIELD_REGISTRY
-from ..enemy_ui import ENEMY_COLUMN_DEFS, format_column_value
-from ..character_ui import CHARACTER_COLUMN_DEFS, format_character_column, build_character_overview
+from ..models.enemy import ENEMY_COLUMN_DEFS, format_column_value
+from ..models.character import CHARACTER_COLUMN_DEFS, format_character_column, build_character_overview
 from ..version import VERSION
 from ..enemy_buff_descriptions import (
     describe_blackboard, buff_chinese_name, describe_active_buff,
     global_buff_chinese_name, describe_global_buff, describe_buff_def,
 )
-from .webui_server import WebUiServer
+from .webui_server import WebUiServer, request_trace
 from .adb_selection import AdbSelection
 from .runtime_diagnostics import RuntimeDiagnostics
 from .webui_stream import LatestStream
+from tools.enemy_health.memcore import probe_adb_presence
+from tools.enemy_health.frame_metrics import CaptureRate
 from tools.stage_global_state.profiling import StageProfiler
 
 
@@ -81,12 +82,17 @@ class WebUiRuntime(QObject):
     def __init__(self, window, *, port=8768):
         super().__init__(window)
         self.window = window
-        self._shutdown_requested = False
         self._profiler = StageProfiler()
         self.adb_selection = AdbSelection(window)
+        self._adb_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='webui-adb-status')
+        self._adb_probe = None
+        self._adb_target = None
+        self._adb_checked_at = 0.0
+        self._adb_presence = 'unknown'
         self.diagnostics = RuntimeDiagnostics(window)
         self._lock = threading.RLock()
         self._state = {}
+        self._capture_report = None
         self._presentation_revision = 0
         self._detail_targets = {}
         self._streams = {key: LatestStream() for key in ('clock', 'modules')}
@@ -110,8 +116,10 @@ class WebUiRuntime(QObject):
             self.state, self.policy,
             lambda fields, generation: self.call("policy", {"fields": fields, "generation": generation}),
             lambda action, params: self.call(action, params), self.docs, port=port,
-            asset_dir=self._root() / "webui", download=self.diagnostics.download,
-            streams=self._streams, stream_allowed=window._presentation.stream_allowed)
+            download=self.diagnostics.download,
+            streams=self._streams, stream_allowed=window._presentation.stream_allowed,
+            report_store=getattr(getattr(window, '_garrison', None), 'report_store', None),
+            health=self.health)
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self.refresh)
@@ -164,6 +172,7 @@ class WebUiRuntime(QObject):
         self._stream_stop.set()
         for thread in self._stream_threads:
             thread.join(timeout=1.5)
+        self._adb_pool.shutdown(wait=False, cancel_futures=True)
         self.adb_selection.close()
         self.diagnostics.close()
         self.server.stop()
@@ -171,6 +180,7 @@ class WebUiRuntime(QObject):
     def _watch_source(self, channel):
         """Observe existing accepted batches; never add game IO or touch widgets."""
         revision = 0
+        retry_delay = 0.
         api = self.window._websocket_api
         if api is None:
             return
@@ -179,22 +189,32 @@ class WebUiRuntime(QObject):
                 self._stream_stop.wait(.25)
                 continue
             presentation_revision = self._presentation_revision
-            current, data = api.wait_local_update(channel, revision, timeout=.25)
-            if current == revision or self._stream_stop.is_set():
-                continue
-            revision = current
-            if channel == 'clock':
-                # A wait can finish after desktop ownership changed. Serialize
-                # this last check with private replay invalidation.
-                with self._lock:
-                    if (self.window._presentation.web_active
-                            and presentation_revision == self._presentation_revision):
-                        self._streams[channel].publish('clock', data)
-            elif not self._module_pending.is_set():
-                # Coalesce Qt wakeups as well as network packets. While Qt is
-                # busy, replace source snapshots rather than queue old frames.
-                self._module_pending.set()
-                self.sourceChanged.emit()
+            try:
+                current, data = api.wait_local_update(channel, revision, timeout=.25)
+                if current != revision and not self._stream_stop.is_set():
+                    if channel == 'clock':
+                        # A wait can finish after desktop ownership changed.
+                        with self._lock:
+                            if (self.window._presentation.web_active
+                                    and presentation_revision == self._presentation_revision):
+                                self._streams[channel].publish('clock', data)
+                    elif not self._module_pending.is_set():
+                        self._module_pending.set()
+                        try:
+                            self.sourceChanged.emit()
+                        except Exception:
+                            self._module_pending.clear()
+                            raise
+                    revision = current
+                retry_delay = 0.
+            except Exception:
+                if self._stream_stop.is_set():
+                    return
+                if not retry_delay:
+                    _LOG.exception('界面数据通知失败，等待重试',
+                                   extra={'evt': 'webui.source', 'code': 'UI.CALLBACK_FAILED'})
+                retry_delay = min(5., retry_delay * 2 or .25)
+                self._stream_stop.wait(retry_delay)
 
     @Slot()
     def _refresh_source(self):
@@ -219,6 +239,39 @@ class WebUiRuntime(QObject):
     def policy(self):
         return {**self.window._field_policy.to_dict(),
                 "registry": [spec.to_dict() for spec in FIELD_REGISTRY.values() if spec.domain != "internal"]}
+
+    def health(self):
+        """Cheap, side-effect-free operator snapshot; never probes the device here.
+
+        HTTP handlers run on the server thread, so a health read must not block
+        on adb, IPC or disk. Everything reported is already in memory.
+        """
+        meta = (self.window._garrison.snapshot() or {}).get('meta') or {}
+        errors = self.diagnostics.error_counts(10)
+        with self._lock:
+            capture = CaptureRate.for_display(self._capture_report, time.perf_counter())
+        spec = BY_CODE.get(meta.get('code') or code_for_reason(meta.get('reason')))
+        degraded = (self.window._garrison_enabled and meta.get('collectionState') == 'unavailable'
+                    and not meta.get('listening') and (spec is None or spec.severity != 'info'))
+        return {
+            'status': 'degraded' if degraded else 'ok',
+            'capture': 'error' if degraded else 'ok',
+            'sessionId': self.diagnostics.metadata().get('sessionId'),
+            'logFormat': 'jsonl',
+            'subsystems': {
+                'garrison': {'enabled': self.window._garrison_enabled,
+                             'state': meta.get('collectionState'),
+                             'code': meta.get('code'), 'reason': meta.get('reason'),
+                             'listening': bool(meta.get('listening')),
+                             'listenSecondsLeft': meta.get('listenSecondsLeft')},
+                'general': {'enabled': self.window._general_enabled,
+                            'metrics': capture},
+                'adb': {'serial': self.window._enemy_reader.mc.adb_serial,
+                        'root': getattr(self, '_adb_root', None)},
+                'logs': self.diagnostics.summary(),
+            },
+            'errors': errors,
+        }
 
     def _character_overview(self, values, snapshot, policy):
         """Project the desktop's cumulative overview, including retired operators.
@@ -264,8 +317,40 @@ class WebUiRuntime(QObject):
     def refresh(self):
         try:
             return self._profiler.call('webui_refresh', self._refresh)
+        except Exception:
+            _LOG.exception('界面状态刷新失败', extra={'evt': 'webui.refresh', 'code': 'UI.CALLBACK_FAILED'})
         finally:
             self._profiler.report(print)
+
+    def _adb_status(self, path: str, serial: str, *, probe_allowed=True) -> dict:
+        # Poll the selected transport once per backend, independent of game state
+        # or browser count. Never reconnect a device from a status indicator.
+        target = (path, serial) if probe_allowed else None
+        now = time.monotonic()
+        if target != self._adb_target:
+            if self._adb_probe is not None:
+                self._adb_probe.cancel()
+            self._adb_probe = None
+            self._adb_target = target
+            self._adb_presence = 'unknown'
+            self._adb_checked_at = 0.0
+        if self._adb_probe is not None and self._adb_probe.done():
+            completed, self._adb_probe = self._adb_probe, None
+            try:
+                self._adb_presence = completed.result()
+            except CancelledError:
+                self._adb_presence = 'unknown'
+            except Exception as exc:
+                self._adb_presence = 'unknown'
+                _LOG.warning('设备状态探测失败，等待重试 (%s)', type(exc).__name__,
+                             extra={'evt': 'adb.probe', 'code': 'ADB.PROBE_FAILED'})
+        if now - self._adb_checked_at > 6:
+            self._adb_presence = 'unknown'
+        if (probe_allowed and path and serial and not self._stream_stop.is_set() and self._adb_probe is None
+                and (not self._adb_checked_at or now - self._adb_checked_at >= 3)):
+            self._adb_checked_at = now
+            self._adb_probe = self._adb_pool.submit(probe_adb_presence, path, serial, connect=False, timeout=1.5)
+        return {'path': path, 'serial': serial, 'presence': self._adb_presence}
 
     def _refresh(self):
         window = self.window
@@ -351,28 +436,43 @@ class WebUiRuntime(QObject):
                         continue
                     decimals = window._enemy_dec if domain == "enemy" else window._character_dec
                     row["columns"][col['key']] = formatter(col['key'], entity, decimals)
-        self._values, self._values_signature = values, signature
-        self._versions = versions
         # Status values are copied on the Qt owner thread. HTTP only sees these
         # plain dictionaries, including when the WS service is disabled.
+        engines = window._custom_options.get("capture_engines") or {}
+        host_only = engines.get("garrison_pc_only") is True or engines.get("protocol_tool") == "safe"
         result = {**values, "clock": values.get("battle", {}), "version": VERSION,
                   "characterOverview": self._character_overview(values, snapshot, policy)
                       if 'characters' in updated or configuration_changed
                       else self._state.get('characterOverview', {}),
                   "columns": self._columns, "policyGeneration": policy.generation,
+                  "garrison": window._garrison.snapshot(),
+                  "captureEngines": {
+                      **engines,
+                      "pc_check": window._pc_check.snapshot(),
+                      "general_enabled": window._general_enabled,
+                      "garrison_enabled": window._garrison_enabled,
+                      "protocol_enabled": window._garrison_enabled,
+                      "protocol_default": engines.get("garrison_default") is True,
+                      **window._garrison.protocol.status_meta(),
+                  },
                   "notifications": self.diagnostics.notifications(),
-                  "service": {"ws": ws, "logs": self.diagnostics.metadata(),
+                  "service": {"ws": ws,
+                    "logs": {**self.diagnostics.metadata(),
+                             "summary": self.diagnostics.summary(),
+                             "errors": self.diagnostics.error_counts(10)},
                     "autoRefresh": copy.deepcopy(window._auto_refresh_status),
-                    "enemy": window.lbl_enemy_status.text(),
-                    "character": window.lbl_character_status.text(),
-                    "deploy": window.lbl_deploy_status.text(),
-                    "rng": window.lbl_rng_status.text(),
-                    "adb": {"path": window._enemy_reader.mc.adb_path,
-                            "serial": window._enemy_reader.mc.adb_serial}},
+                    "enemy": window.status['enemy'],
+                    "captureMetrics": CaptureRate.for_display(snapshot.get('capture_metrics'), time.perf_counter())
+                        if window._general_enabled else None,
+                    "garrisonMetrics": window._garrison.operations_metrics(),
+                    "character": window.status['character'],
+                    "deploy": window.status['deploy'],
+                    "rng": window.status['rng'],
+                    "adb": self._adb_status(window._enemy_reader.mc.adb_path,
+                                            window._enemy_reader.mc.adb_serial,
+                                            probe_allowed=window._general_enabled or not host_only)},
                   "options": {key: window._custom_options.get(key) for key in
                               ("toast", "auto_detect_stage_change", "auto_addressing", "websocket_api")}}
-        with self._lock:
-            self._state = result
         # Modules are independently versioned; only changed encoded values go
         # over the wire. Never send the clock/battle via this bulky channel.
         modules = {key: value for key, value in result.items() if key not in {'clock', 'battle'}}
@@ -382,7 +482,12 @@ class WebUiRuntime(QObject):
             if key == 'characterOverview' and 'characters' not in updated and not configuration_changed:
                 continue
             self._streams['modules'].publish(key, modules.get(key))
+        self._values, self._values_signature = values, signature
+        self._versions = versions
         self._module_keys = set(modules) | self._source_keys
+        with self._lock:
+            self._state = result
+            self._capture_report = snapshot.get('capture_metrics') if window._general_enabled else None
 
     def call(self, action, params):
         future = Future()
@@ -433,6 +538,39 @@ class WebUiRuntime(QObject):
                 raise ValueError("策略已被其他窗口更新，请刷新后重试")
             w._field_policy.commit(params["fields"])
             return self.policy()
+        if action == 'pc-reconnect':
+            revision = w._pc_check.request_check()
+            w._host_garrison.request_pc_reconnect()
+            return {'accepted': True, 'revision': revision}
+        if action == "capture-engine":
+            if self.adb_selection.switching:
+                raise ValueError("正在切换 ADB，请完成后再修改采集引擎")
+            engine, key, value = params.get("engine"), params.get("key"), params.get("value")
+            if engine not in ("general", "garrison", "protocol") or key not in ("enabled", "default", "tool", "pc_only"):
+                raise ValueError("不支持的采集引擎选项")
+            if key == "tool":
+                if engine != "protocol" or value not in ("auto", "builtin", "safe"):
+                    raise ValueError("不支持的抓包方式")
+                w._set_protocol_tool(value)
+                return {"accepted": True}
+            if engine == "protocol":
+                raise ValueError("协议启停与启动偏好请使用卫戍引擎设置")
+            if type(value) is not bool:
+                raise ValueError("不支持的采集引擎选项")
+            if key == "pc_only":
+                if engine != "garrison":
+                    raise ValueError("仅检测 PC 适用于卫戍引擎")
+                w._custom_options.set("capture_engines", "garrison_pc_only", value)
+                w._sync_garrison_device()
+            elif key == "default":
+                w._custom_options.set("capture_engines", engine + "_default", value)
+            else:
+                w._set_engine_enabled(engine, value)
+            return {"accepted": True}
+        if action == 'manual-addressing':
+            return w.manual_addressing(params.get('operation'), params)
+        if action == 'rng-export':
+            return {'payload': w.build_rng_export(params.get('role')), 'filename': 'rng.json'}
         handlers = {"enemy-scan": w._on_enemy_scan, "character-scan": w._on_character_scan,
                     "enemy-stop": w._stop_enemy_poll, "character-stop": w._stop_enemy_poll,
                     "deploy-scan": w._on_deploy_scan, "deploy-stop": w._on_deploy_stop,
@@ -440,13 +578,17 @@ class WebUiRuntime(QObject):
                     "timer": w._on_open_timer_tool, "mini": w._enter_enemy_mini_mode}
         if action in handlers:
             if action.endswith("-scan"):
+                if not w._general_enabled:
+                    raise ValueError("通用引擎已关闭")
                 if self.adb_selection.switching:
                     raise ValueError("正在切换 ADB，请等待旧监控停止完成")
                 path = w._enemy_reader.mc.adb_path
                 if not path or not Path(path).is_file():
                     raise ValueError("请先设置有效的 ADB 路径，再启动扫描")
-            handlers[action]()
-            return {"accepted": True, "message": "命令已交给 Timeline；扫描结果请查看模块状态"}
+            result = handlers[action]()
+            if isinstance(result, dict):
+                return result
+            return {"accepted": True, "message": "命令已交给微风的工具包；扫描结果请查看模块状态"}
         if action == "full-refresh":
             if self.adb_selection.switching:
                 raise ValueError("正在切换 ADB，请等待切换完成后再刷新")
@@ -461,10 +603,9 @@ class WebUiRuntime(QObject):
             w._start_guest_addressing_once()
             return {"accepted": True, "message": "已启动单次自动寻址；结果请查看游戏时钟和气泡提示"}
         if action == "timeline":
-            if w._timeline_httpd is None and w._timeline_static_dir() is None:
-                raise ValueError("排轴工具资源尚未构建，请先构建已有 frontend")
-            w._on_open_timeline_tool()
-            return {"accepted": True, "message": "排轴工具已在浏览器打开"}
+            if not (self.server._assets / 'timeline-tool' / 'index.html').is_file():
+                raise ValueError("排轴工具资源尚未构建，请构建 Electron 前端")
+            return {"accepted": True, "url": "/timeline-tool/", "message": "排轴工具已打开"}
         if action in {"cache", "stage-export", "deploy-export"}:
             if action == "cache":
                 payload = w._battle_cache.bundle()
@@ -509,37 +650,27 @@ class WebUiRuntime(QObject):
             decimals.update({key: places for key in decimals})
             decimals["default"] = places
             return {"accepted": True}
-        if action == "shutdown":
-            if params.get("confirmed") is not True:
-                raise ValueError("请先确认关闭 Timeline 后端")
-            if not self._shutdown_requested:
-                self._shutdown_requested = True
-                w._quit_when_closed = True
-                # Let the HTTP command response return before closing its host.
-                # closeEvent owns cooperative worker shutdown and retries.
-                QTimer.singleShot(250, w.close)
-            return {"accepted": True, "message": "正在关闭 Timeline 后端；不会关闭电脑或模拟器"}
         if action == "ws-toggle":
             enabled = params.get("enabled")
             if not isinstance(enabled, bool):
                 raise ValueError("enabled 必须为布尔值")
-            w.chk_websocket_api.setChecked(enabled)
+            w._on_websocket_api_toggled(enabled)
             return {"accepted": True}
         if action == "rng-count":
             count = params.get("count")
             if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 500:
                 raise ValueError("预测数必须为 1–500 的整数")
-            w.rng_pred_spin.setValue(count)
+            w.set_rng_predict_count(count)
             return {"accepted": True}
         if action == "setting":
             if self.adb_selection.switching:
                 raise ValueError("正在切换 ADB，请完成后再修改运行设置")
             section, key, value = params.get("section"), params.get("key"), params.get("value")
-            toggles = {"auto_detect_stage_change": w.chk_auto_refresh,
-                       "auto_addressing": w.chk_auto_addressing,
-                       "toast": w.chk_toast_enabled}
+            toggles = {"auto_detect_stage_change": w._on_auto_refresh_toggled,
+                       "auto_addressing": w._on_auto_addressing_toggled,
+                       "toast": w._on_toast_enabled_toggled}
             if key == "enabled" and section in toggles and isinstance(value, bool):
-                toggles[section].setChecked(value)
+                toggles[section](value)
                 return {"accepted": True}
             if section == "toast" and key == "duration_ms" and isinstance(value, dict):
                 from ..toast import LEVELS
@@ -556,6 +687,9 @@ class WebUiRuntime(QObject):
             return self.adb_selection.start("apply", params)
         if action in {"adb-detect", "adb-devices", "adb-browse"}:
             return self.adb_selection.start(action.removeprefix("adb-"), params)
+        if action == "adb-root":
+            # 显式提权：会重启 adbd，只能由用户点击触发。
+            return self.adb_selection.start("root", params)
         if action == "adb-job":
             return self.adb_selection.snapshot(params.get("id"))
         if action == "adb-cancel":

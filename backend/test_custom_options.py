@@ -53,6 +53,25 @@ class CustomOptionsTests(unittest.TestCase):
         reloaded = load(self.path)
         self.assertTrue(reloaded["auto_detect_stage_change"]["enabled"])
 
+    def test_malformed_engine_section_falls_back_without_discarding_other_settings(self):
+        save(self.path, {"capture_engines": "old-format", "toast": {"enabled": False}})
+        opts = CustomOptions(self.path).load()
+        self.assertTrue(opts.get("capture_engines", "general_default"))
+        self.assertFalse(opts.get("toast", "enabled"))
+        opts.set("capture_engines", "general_default", False)
+        self.assertFalse(CustomOptions(self.path).load().get("capture_engines", "general_default"))
+
+    def test_bad_toast_duration_preserves_valid_sibling_options(self):
+        for value in ("broken", {"error": -1, "info": 1000}):
+            with self.subTest(value=value):
+                save(self.path, {"toast": {"enabled": False, "duration_ms": value}})
+                with self.assertLogs("backend.app.custom_options", level="WARNING"):
+                    toast = CustomOptions(self.path).load().get("toast")
+                self.assertFalse(toast["enabled"])
+                self.assertEqual(toast["duration_ms"]["error"], DEFAULTS["toast"]["duration_ms"]["error"])
+                if isinstance(value, dict):
+                    self.assertEqual(toast["duration_ms"]["info"], 1000)
+
     def test_save_writes_valid_json(self):
         save(self.path, DEFAULTS)
         raw = json.loads(self.path.read_text(encoding="utf-8"))

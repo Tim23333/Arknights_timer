@@ -1,0 +1,239 @@
+@import url("./scrollbars.css");
+
+/* Electron supplies the caption height. Regular browser windows reserve zero space. */
+:root {
+  --window-caption-height: env(titlebar-area-height, 0px);
+}
+html::before {
+  content: "";
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 2147483647;
+  height: var(--window-caption-height);
+  background: #a26a3a;
+  app-region: drag;
+}
+
+/* The artwork has its own layer so opacity never reaches text, maps or charts. */
+.illustrated-workspace {
+  --canvas: #f5ecde;
+  --ink: #312c29;
+  --muted: #615a51;
+  --line: #d9cfc0;
+  --paper: #f6eddf;
+  --surface: #f2e6d4;
+  --control-paper: #efe2cf;
+  --control-hover: #e5d3ba;
+  --control-ink: #594331;
+  --control-rule: #bda78c;
+  --table-head-paper: #e9dbc6;
+  --table-head-ink: #513e30;
+  --table-stripe: #f5ebdc;
+  --table-hover: #e8dac5;
+  --workspace-panel: rgb(255 251 244 / 90%);
+  isolation: isolate;
+  min-height: calc(100vh - var(--window-caption-height));
+  color: var(--ink);
+  background-color: var(--canvas);
+}
+.illustrated-workspace > .shell {
+  min-height: inherit;
+}
+.illustrated-workspace::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--workspace-background-image, url("/resources/images/backgrounds/workspace-background.webp"))
+    var(--workspace-background-position, 42% center) / cover no-repeat;
+  opacity: var(--workspace-background-opacity, .35);
+}
+.illustrated-workspace :is(.topbar, .table-shell) {
+  background-color: var(--workspace-panel);
+}
+.illustrated-workspace #log-task-status,
+.illustrated-workspace :is(.page-heading, .log-path),
+.illustrated-workspace.standby main {
+  padding: 8px 12px;
+  border-radius: 6px;
+  background-color: var(--workspace-panel);
+}
+.illustrated-workspace .page-heading p:last-child { color: var(--muted); }
+
+.illustrated-workspace :is(.overview-heading, .garrison-heading) {
+  --binding-height: 18px;
+  min-height: 72px;
+  padding: calc(var(--binding-height) + 8px) 18px 8px 38px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  border-radius: 5px;
+  background:
+    url("/resources/images/ui/heading-leather-stitch.webp") left top / auto var(--binding-height) repeat-x,
+    url("/resources/images/ui/heading-rose-print.webp") left calc(50% + var(--binding-height) / 2) / auto 40px no-repeat,
+    #f5e9d6 url("/resources/images/ui/index-note-paper.webp") left top / 192px 108px repeat;
+  box-shadow: inset 0 0 0 1px #81603c36, 0 2px 4px #5239171a;
+}
+.illustrated-workspace :is(.overview-heading, .garrison-heading) h1 {
+  color: #493325;
+  font: 700 clamp(23px, 2.2vw, 29px)/1.25 "Noto Serif CJK SC", "Songti SC", SimSun, serif;
+  letter-spacing: .02em;
+}
+.overview-heading .page-stat {
+  min-width: 0;
+  padding: 0 0 0 16px;
+  border-left: 1px solid #ac8054;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.overview-heading .page-stat > span { color: #675443; }
+.overview-heading .page-stat strong { color: #513822; }
+@media (forced-colors: active) {
+  .illustrated-workspace :is(.overview-heading, .garrison-heading) {
+    background: Canvas;
+    border: 1px solid CanvasText;
+    padding: 8px 12px;
+  }
+}
+@media print, (forced-colors: active) {
+  .illustrated-workspace::before { display: none; }
+}
+
+/* Workbench dialogs share the same paper, leather and ink as the log reader. */
+.illustrated-workspace .tl-dialog-layer {
+  --paper: #fcf6ec;
+  --dialog-header: #f1e4d1;
+  --dialog-rule: #bfa78a;
+  --dialog-leather: #6d4e38;
+  --dialog-focus: #8b4c2f;
+  --dialog-hover: #eadbc5;
+  --line: #d6c4ac;
+  --table-head-paper: var(--dialog-header);
+  --table-head-ink: #513c2c;
+  --table-stripe: #f9f2e8;
+  --table-hover: #f1e4d2;
+}
+
+.illustrated-workspace .tl-dialog-layer > .tl-dialog {
+  border-color: var(--dialog-rule);
+  background: linear-gradient(#fcf6eced, #fcf6eced), url("/resources/images/ui/index-note-paper.webp") left top / 192px 108px repeat, var(--paper);
+  box-shadow: 0 28px 70px -22px #3324177a, 0 2px 8px #33241726;
+}
+
+.illustrated-workspace .tl-dialog-backdrop { background: rgb(39 29 23 / 62%); }
+
+.tl-dialog-layer :is(.drawer-header, .settings-header, .operations-header, .drawer-tabs) {
+  background: var(--dialog-header, var(--paper));
+}
+
+.tl-dialog-layer :is(.drawer-header, .settings-header, .operations-header) h2 {
+  color: var(--table-head-ink, var(--ink));
+}
+
+.illustrated-workspace .tl-dialog-layer :is(.button, .close-button, .tl-cancel) {
+  border-color: var(--dialog-rule);
+  background: var(--control-paper);
+  color: var(--dialog-leather);
+}
+
+.illustrated-workspace .tl-dialog-layer :is(.button, .close-button, .tl-cancel):not(:disabled):hover {
+  border-color: var(--dialog-leather);
+  background: var(--dialog-hover);
+}
+
+.illustrated-workspace .tl-dialog-layer :is(.button.primary, .tl-confirm) {
+  border-color: var(--dialog-leather);
+  background: var(--dialog-leather);
+  color: #fff9ef;
+}
+
+.illustrated-workspace .tl-dialog-layer .button.primary:not(:disabled):hover { background: #805a3d; }
+
+.illustrated-workspace .tl-dialog-layer .tl-confirm[data-tone="danger"] {
+  border-color: #923d35;
+  background: #923d35;
+}
+
+.illustrated-workspace .tl-dialog-layer :is(button, input, select, textarea, a):focus-visible {
+  outline-color: var(--dialog-focus);
+}
+
+.illustrated-workspace .tl-dialog-layer :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea) {
+  border-color: var(--dialog-rule);
+  background: var(--control-paper);
+  color: var(--ink);
+}
+.illustrated-workspace .tl-dialog-layer select option {
+  background-color:var(--control-paper); color:var(--control-ink);
+}
+.illustrated-workspace .tl-dialog-layer .module-toolbar select {
+  border:1px solid var(--dialog-rule); border-radius:5px; padding-inline:.6rem;
+}
+.illustrated-workspace .tl-dialog-layer .pagination-status {
+  color:var(--muted); font-variant-numeric:tabular-nums;
+}
+
+.illustrated-workspace .tl-dialog-layer :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea):disabled { background: #f1e9dd; color: var(--muted); }
+
+.illustrated-workspace .tl-dialog-layer :is(.adb-status, .doc-content pre, .ws-check-results, .entity-detail-empty, .entity-detail-frames strong) {
+  background: #f2e7d7;
+  color: var(--ink);
+}
+
+.illustrated-workspace .tl-dialog-layer .adb-status { border: 1px solid var(--line); }
+.illustrated-workspace .tl-dialog-layer .adb-form[aria-busy="true"] .adb-status { border-inline-start: 3px solid var(--dialog-focus); }
+.illustrated-workspace .tl-dialog-layer :is(.settings-module, .column-list label) { border-color: var(--line); background: #fffbf4; }
+.illustrated-workspace .tl-dialog-layer :is(.setting-line, .policy-table td, .garrison-engine-sub) { border-color: var(--line); }
+.illustrated-workspace .tl-dialog-layer :is(.entity-drawer .drawer-tabs button.active, .policy-table th, .policy-table .group td) {
+  background: var(--dialog-hover);
+  color: var(--table-head-ink);
+}
+.illustrated-workspace .tl-dialog-layer :is(.drawer-intro, .drawer-tabs button:not(.active), .number-setting, .policy-filters, .garrison-engine-sub > strong, .setting-line small, .entity-detail-hint, .entity-detail-note, .entity-detail-frames) {
+  color: var(--muted);
+}
+.illustrated-workspace .tl-dialog-layer .doc-content a { color: #845134; }
+
+/* Operations and the standalone log reader share table and toolbar colors. */
+.settings-window, #page-logs {
+  --ops-leather: #594133;
+  --ops-accent: #93613d;
+  --ops-tint: #eee2d0;
+  --ops-sheet: var(--paper);
+  --table-head-paper: #eadcc7;
+  --table-head-ink: #513c2c;
+  --table-stripe: #f9f2e8;
+  --table-hover: #f1e4d2;
+}
+.operations-summary h3, #page-logs h1 { color: var(--ops-leather); }
+:is(.operations-switch, #page-logs) .button,
+#page-logs :is(.pagination button, .pagination select, .pagination input, .table-column-tools button, input[type="search"]) {
+  border-color: #c8b39b;
+  color: var(--ops-leather);
+  background: var(--control-paper);
+}
+:is(.operations-switch, #page-logs) .button:not(:disabled):hover,
+#page-logs :is(.pagination, .table-column-tools) button:not(:disabled):hover {
+  border-color: var(--ops-accent);
+  background: var(--control-hover);
+}
+:is(.operations-switch, #page-logs) .button.primary {
+  border-color: var(--ops-leather);
+  background: var(--ops-leather);
+  color: #fffaf2;
+}
+:is(.operations-switch, #page-logs) .button.primary:hover { background: #71523d; }
+:is(.operations-panel, #page-logs) :focus-visible { outline-color: var(--ops-accent); }
+#page-logs :is(.module-toolbar, .table-column-tools, .log-export) {
+  background: var(--ops-tint);
+  color: var(--ops-leather);
+}
+#page-logs :is(.module-subbar, .pagination, .table-shell) { background: var(--ops-sheet); }
+#page-logs :is(.check, .log-path, .log-export-note, #log-mode) { color: var(--muted); }
+#page-logs .log-table td { color: var(--ink); border-color: var(--line); }
+#page-logs .log-table td[data-column-key="seq"] { color: var(--muted); }
+.log-window .clock-drawer { background: var(--workspace-panel); border-color: var(--line); }
+.log-window .clock-drawer-readout strong { color: var(--ink); }
+.log-window :is(.clock-drawer-title, .clock-drawer-title small, .clock-drawer-readout > span:last-child) { color: var(--muted); }

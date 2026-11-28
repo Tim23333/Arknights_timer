@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from app.version import VERSION_LABEL
+from app.version import PRODUCT_NAME, VERSION_LABEL
 
 
 def main():
@@ -18,7 +18,7 @@ def main():
     print("=" * 60)
 
     # 检查主程序
-    main_exe = dist_dir / f"ArknightsTimeline_{VERSION_LABEL}.exe"
+    main_exe = dist_dir / f"{PRODUCT_NAME}_{VERSION_LABEL}.exe"
 
     print(f"\n[检查] 输出目录: {dist_dir}")
     print(f"[检查] 主程序: {main_exe}")

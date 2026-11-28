@@ -1,8 +1,20 @@
 # Arknights 干员数据解析工具
 
+主程序的正式名称是「微风的工具包」。界面、教程、发布说明及新导出文件统一使用这个名称。
+
+## 正式前端与资源归属
+
+正式 UI 唯一源码在 `desktop/src/renderer/`，Electron 宿主在 `desktop/src/main/`，preload 在 `desktop/src/preload/`。排轴 Vue 项目并入 renderer/features/timeline，由根工作区统一构建；不新增 webui、frontend、预览目录或 backend/app/static 的生产副本。Python app 使用 QtCore 后台，不新建 Qt/Tk 显示层。
+
+核心图片放 `resources/` 并登记 catalog/来源/哈希；小微风保持 `plugins/breeze/{src,resources,test}` 独立结构，只通过注入的宿主接口连接工具包。用户上传图进入 data/art 内容库，不写入只读源码资源目录。详见 `docs/architecture/ELECTRON_FRONTEND.md`。
+
+## 工具包前端配色
+
+新增或调整的界面沿用纸张色主题。面板、表格、按钮、下拉框及选项使用现有主题变量，避免纯白底和浏览器默认白底。控件使用 `--control-paper` 和 `--control-hover`，同时检查展开、选中和键盘焦点状态。
+
 ## 字段完整性、鲁棒性与性能优化
 
-Timeline 是完整的后端数据工具，不以当前前端是否展示字段决定数据价值。
+微风的工具包是完整的后端数据工具，不以当前前端是否展示字段决定数据价值。
 性能优化必须保持启用字段的采集范围、字段状态、来源帧、对象/战局身份校验、
 传递依赖和跨领域依赖检查，以及读取失败/恢复语义；不得以减少校验、默认值
 填充或旧值冒充最新帧换取速度。显式采集开关仍按既有合同生效。
