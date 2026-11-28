@@ -27,7 +27,8 @@ def bundle_root() -> Path | None:
         return root
     candidates = []
     if getattr(sys, "frozen", False):
-        candidates.append(Path(sys.executable).resolve().parent / "game_data")
+        from backend.app.storage_paths import portable_root
+        candidates.append(portable_root() / "game_data")
         candidates.append(Path(getattr(sys, "_MEIPASS", REPO_ROOT)) / "game_data")
     candidates.append(REPO_ROOT / "game_data")
     return next((p for p in candidates if (p / "manifest.json").is_file()), None)

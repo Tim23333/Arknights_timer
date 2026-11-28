@@ -1,0 +1,24 @@
+{
+  "name": "breeze-toolkit-workspace",
+  "version": "3.6.4",
+  "private": true,
+  "workspaces": [
+    "desktop",
+    "plugins/breeze"
+  ],
+  "scripts": {
+    "build": "node desktop/scripts/build.mjs",
+    "start": "node desktop/scripts/launch.mjs",
+    "dev": "vite --config desktop/vite.config.mjs",
+    "package": "node desktop/scripts/package.mjs package",
+    "make": "node desktop/scripts/package.mjs make",
+    "make:installer": "node desktop/scripts/make-installer.mjs",
+    "test:renderer": "node --test desktop/test/renderer/*.test.mjs",
+    "test:plugin": "node --test plugins/breeze/test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.0.5",
+    "vite": "7.3.6",
+    "vue": "3.5.30"
+  }
+}
