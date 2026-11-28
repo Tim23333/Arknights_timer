@@ -8,6 +8,8 @@ import json
 import logging
 import mimetypes
 import os
+import sqlite3
+from ..errors import TimelineError, spec_for
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,6 +18,17 @@ from urllib.parse import unquote, urlsplit, parse_qs
 from .webui_preferences import WebUiPreferences
 
 _LOG = logging.getLogger(__name__)
+
+
+def request_trace(error):
+    # A callback can embed a complete URL, upload name or command value in its
+    # exception message. Keep the failure location and numeric OS cause.
+    cause = type(error).__name__
+    for name in ('errno', 'winerror', 'sqlite_errorcode'):
+        value = getattr(error, name, None)
+        if type(value) is int:
+            cause += f' {name}={value}'
+    return RuntimeError(cause).with_traceback(error.__traceback__)
 
 
 class _BoundedServer(ThreadingHTTPServer):
@@ -105,18 +118,73 @@ class WebUiServer:
             def log_message(self, format, *args):
                 _LOG.debug("Web UI: " + format, *args)
 
-            def _send(self, status, data, content_type="application/json; charset=utf-8"):
+            def _send(self, status, data, content_type="application/json; charset=utf-8", *, cache_control="no-store",
+                      code=None, exc=None):
+                if status >= 400 and isinstance(data, dict):
+                    code = code or ("UI.REQUEST_FAILED" if status == 503 else "UI.REQUEST_REJECTED")
+                    data = {**data, "code": code}
+                    parts = self.path.partition("?")[0].split("/")
+                    group = parts[2] if len(parts) > 2 and parts[1] == "api" else "asset"
+                    if group not in {"asset", "pet", "background", "stream", "state", "health", "policy",
+                                     "ui", "garrison", "logs", "docs", "diagnostics", "command"}:
+                        group = "other"
+                    method = self.command.lower() if self.command in {"GET", "POST", "PUT", "HEAD"} else "other"
+                    event = f"webui.{group}.{method}"
+                    # A standby tab deliberately loses its stream. Returning its
+                    # conflict status is sufficient and avoids a false alarm.
+                    stream_conflict = status == 409 and self.path.startswith("/api/stream/")
+                    if not stream_conflict:
+                        spec = spec_for(code)
+                        level = logging.ERROR if exc and spec.severity == "error" else logging.WARNING
+                        _LOG.log(level, spec.label, extra={"code": code, "evt": event, "http_status": status},
+                                 exc_info=request_trace(exc) if level == logging.ERROR else None)
                 if not isinstance(data, bytes):
-                    data = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+                    try:
+                        data = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+                    except (ValueError, TypeError, RecursionError) as exc:
+                        raise TypeError("后端响应无法编码") from exc
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(data)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cache-Control", cache_control)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
-                self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-                self.end_headers()
-                self.wfile.write(data)
+                self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+                try:
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(data)
+                except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError):
+                    # A reload or closed window can retire this HTTP request after
+                    # the command has finished. Only the response write was lost.
+                    self.close_connection = True
+
+            def _exception(self, exc, *, write=False):
+                if isinstance(exc, TimelineError):
+                    status = 503 if exc.retryable else 400
+                    if exc.code == "UI.COMMAND_OUTCOME_UNKNOWN":
+                        status = 504
+                    elif exc.spec.domain == "storage":
+                        status = 500
+                    self._send(status, {"error": exc.message}, code=exc.code, exc=exc)
+                elif isinstance(exc, TimeoutError):
+                    self._send(503, {"error": "本地服务响应超时，请稍后重试"}, code="UI.REQUEST_FAILED", exc=exc)
+                elif isinstance(exc, sqlite3.DatabaseError):
+                    primary_code = (getattr(exc, "sqlite_errorcode", 0) or 0) & 0xff
+                    corrupt = primary_code in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+                    code = "STORAGE.WRITE_FAILED" if write and not corrupt else "STORAGE.READ_FAILED"
+                    self._send(500, {"error": spec_for(code).label}, code=code, exc=exc)
+                elif isinstance(exc, OSError):
+                    route = self.path.partition("?")[0]
+                    if route.startswith(("/api/garrison/", "/api/logs/", "/api/pet/", "/api/background/",
+                                         "/api/docs/", "/api/ui/")) or route == "/api/policy" or not route.startswith("/api/"):
+                        code = "STORAGE.WRITE_FAILED" if write else "STORAGE.READ_FAILED"
+                    else:
+                        code = "UI.ACTION_FAILED"
+                    self._send(500, {"error": spec_for(code).label}, code=code, exc=exc)
+                else:
+                    self._send(503 if isinstance(exc, RuntimeError) else 500,
+                               {"error": "后端操作失败，请查看诊断日志"}, code="UI.ACTION_FAILED", exc=exc)
 
             def _validate_caller(self):
                 allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
@@ -233,11 +301,8 @@ class WebUiServer:
                         if file.suffix in (".mjs", ".js"):
                             mime = "text/javascript"
                         self._send(200, file.read_bytes(), mime + "; charset=utf-8")
-                except (TimeoutError, RuntimeError) as error:
-                    self._send(503, {"error": str(error)})
-                except Exception:
-                    _LOG.exception("Web UI GET failed")
-                    self._send(500, {"error": "后端读取失败，请查看诊断日志"})
+                except Exception as error:
+                    self._exception(error)
 
             def do_POST(self):
                 if not self._validate_caller():
@@ -276,13 +341,10 @@ class WebUiServer:
                         self._send(200, owner._preferences.update(body.get("table"), body["order"]))
                     else:
                         self._send(404, {"error": "未知接口"})
-                except (ValueError, UnicodeDecodeError) as error:
+                except (ValueError, UnicodeDecodeError, RecursionError) as error:
                     self._send(400, {"error": str(error)})
-                except (TimeoutError, RuntimeError) as error:
-                    self._send(503, {"error": str(error)})
-                except Exception:
-                    _LOG.exception("Web UI command failed")
-                    self._send(500, {"error": "后端操作失败，请查看诊断日志"})
+                except Exception as error:
+                    self._exception(error, write=True)
 
         self._server = _BoundedServer(("127.0.0.1", self._port), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, name="timeline-webui", daemon=True)

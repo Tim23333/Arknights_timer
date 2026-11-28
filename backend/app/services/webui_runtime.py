@@ -5,6 +5,10 @@ command on the owner thread; timed-out requests are cancelled before execution.
 """
 from __future__ import annotations
 
+from concurrent.futures import Future, wait
+import logging
+from ..errors import UiError, code_of
+from .webui_server import request_trace
 import copy
 import threading
 import time
@@ -26,6 +30,19 @@ from .adb_selection import AdbSelection
 from .runtime_diagnostics import RuntimeDiagnostics
 from .webui_stream import LatestStream
 from tools.stage_global_state.profiling import StageProfiler
+
+
+_LOG = logging.getLogger(__name__)
+_COMMAND_TIMEOUT = 4.0
+
+
+def _record_late_command(completed: Future) -> None:
+    error = completed.exception()
+    if error is not None:
+        _LOG.error("超时的界面操作执行失败", exc_info=request_trace(error),
+                   extra={"evt": "webui.command.late", "code": code_of(error, "UI.ACTION_FAILED")})
+    else:
+        _LOG.info("超时的界面操作已完成", extra={"evt": "webui.command.late"})
 
 
 def _local_detail_diagnostics(entity, domain, policy):
@@ -368,28 +385,33 @@ class WebUiRuntime(QObject):
         self._module_keys = set(modules) | self._source_keys
 
     def call(self, action, params):
-        request = {"action": action, "params": params, "event": threading.Event(),
-                   "deadline": time.monotonic() + 4.0, "cancelled": False}
-        self.request.emit(request)
-        if not request["event"].wait(4.0):
-            request["cancelled"] = True
-            raise TimeoutError("Timeline 主线程未及时处理命令，请稍后重试")
-        if "error" in request:
-            raise request["error"]
-        return request.get("result", {})
+        future = Future()
+        deadline = time.monotonic() + _COMMAND_TIMEOUT
+        self.request.emit({"action": action, "params": params, "future": future, "deadline": deadline})
+        wait([future], timeout=max(0.0, deadline - time.monotonic()))
+        if not future.done():
+            if future.cancel():
+                raise TimeoutError("操作尚未开始，请重试")
+            if not future.done():
+                future.add_done_callback(_record_late_command)
+                raise UiError("UI.COMMAND_OUTCOME_UNKNOWN")
+        return future.result()
 
     @Slot(object)
     def _execute(self, request):
-        if request["cancelled"] or time.monotonic() >= request["deadline"]:
-            request["event"].set()
+        future = request["future"]
+        if not future.set_running_or_notify_cancel():
+            return
+        if time.monotonic() >= request["deadline"]:
+            future.set_exception(TimeoutError("操作尚未开始，请重试"))
             return
         try:
-            request["result"] = self._command(request["action"], request["params"])
-            self.refresh()
+            result = self._command(request["action"], request["params"])
         except Exception as exc:
-            request["error"] = exc
-        finally:
-            request["event"].set()
+            future.set_exception(exc)
+            return
+        future.set_result(result)
+        self.refresh()
 
     def _command(self, action, params):
         w = self.window

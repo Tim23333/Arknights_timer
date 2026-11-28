@@ -11,6 +11,7 @@ import threading
 import uuid
 
 from ..diagnostic_log import DiagnosticLogManager
+from ..errors import UiError, code_of, spec_for
 
 
 class RuntimeDiagnostics:
@@ -32,14 +33,21 @@ class RuntimeDiagnostics:
         self._closed = False
         self._working = False
         self._test_mode = bool(window._diagnostic_context().get('test_build'))
-        self._unsubscribe = window._toast.subscribe(self._notification)
+        self._unsubscribe = window._toast.subscribe(self._notification, replay_keyed=True)
 
     def _notification(self, item):
         with self._lock:
             self._seq += 1
-            self._events.append({'seq': self._seq, 'text': item.text, 'title': item.title,
-                                 'level': item.level, 'semantic': item.semantic, 'duration': item.duration})
-        self.logger.log(f'[{item.level.upper()}] {item.text}')
+            event = {'seq': self._seq, 'text': item.text, 'title': item.title,
+                     'level': item.level, 'semantic': item.semantic, 'duration': item.duration,
+                     'expiresAt': item.expires_at}
+            if item.key:
+                event['key'] = item.key
+            if item.code:
+                event['code'] = item.code
+            self._events.append(event)
+        self.logger.emit('info', 'ui.notification', item.text, code=item.code, limit=False,
+                         semantic=item.semantic, notification_level=item.level)
 
     def notifications(self):
         with self._lock:
@@ -48,7 +56,16 @@ class RuntimeDiagnostics:
 
     def metadata(self):
         return {'sessionId': self.logger.session_id, 'logPath': str(self.logger.log_path),
-                'logRoot': str(self.logger.log_root), 'testMode': self._test_mode}
+                'logRoot': str(self.logger.log_root), 'testMode': self._test_mode,
+                'format': 'jsonl'}
+
+    def summary(self):
+        """Log pipeline counters: written / dropped / suppressed / rotations."""
+        return self.logger.summary()
+
+    def error_counts(self, limit: int = 20):
+        """Top catalog codes for the health endpoint and support bundle."""
+        return self.logger.error_counts(limit)
 
     def command(self, action, params):
         if action == 'logs-read':
@@ -67,24 +84,28 @@ class RuntimeDiagnostics:
             return {'accepted': True, 'message': '已打开本机日志目录'}
         if action not in {'logs-export', 'logs-environment'}:
             raise ValueError('未知日志命令')
-        if self._closed or (self._thread and self._thread.is_alive()):
-            raise ValueError('上一项日志任务尚未结束，请稍后重试')
         output_format = params.get('format', 'zip')
         if output_format not in {'text', 'zip'}:
             raise ValueError('日志导出仅支持 text 或 zip')
         context = self.window._diagnostic_context()
         job_id = uuid.uuid4().hex
-        job = {'id': job_id, 'status': 'running', 'result': None, 'message': '正在生成环境诊断或导出…'}
+        job = {'id': job_id, 'status': 'running', 'result': None, 'message': '正在记录环境信息' if action == 'logs-environment' else '正在导出日志'}
+        worker = threading.Thread(target=self._run, args=(job_id, action, output_format, context),
+                                  name='timeline-webui-log-export', daemon=True)
         with self._lock:
+            if self._closed or self._working:
+                raise ValueError('上一项日志任务尚未结束，请稍后重试')
+            try:
+                worker.start()
+            except RuntimeError as exc:
+                raise UiError('UI.EXPORT_FAILED') from exc
             # Keep the current session's last 32 artifact identities only.
             if len(self._jobs) >= 32:
                 self._jobs.pop(next(iter(self._jobs)))
             self._jobs[job_id] = job
+            self._thread = worker
             self._working = True
-        self._thread = threading.Thread(target=self._run, args=(job_id, action, output_format, context),
-                                        name='timeline-webui-log-export', daemon=True)
-        self._thread.start()
-        return {'id': job_id, 'status': 'running', 'message': job['message']}
+            return {'id': job_id, 'status': 'running', 'message': job['message']}
 
     def _run(self, job_id, action, output_format, context):
         try:
@@ -95,7 +116,7 @@ class RuntimeDiagnostics:
                 message = '环境信息已追加到实时日志'
             elif output_format == 'zip':
                 path = self.logger.build_package(self.logger.log_root / f'diagnostics_{job_id}.zip', context=context)
-                message = '完整诊断包已生成（含会话日志、异常日志、环境及偏移信息）'
+                message = '诊断包已生成'
             else:
                 # Copy the full disk session, not just the UI's 10,000-line tail.
                 path = self.logger.log_root / f'session_export_{job_id}.log'
@@ -107,9 +128,11 @@ class RuntimeDiagnostics:
                 if not self._closed:
                     self._jobs[job_id].update(status='done', message=message, result=result, path=path)
         except Exception as exc:
+            code = code_of(exc, 'UI.EXPORT_FAILED')
+            self.logger.failure(exc, 'diagnostics.export', code=code, action=action, format=output_format)
             with self._lock:
                 if not self._closed:
-                    self._jobs[job_id].update(status='error', message=str(exc))
+                    self._jobs[job_id].update(status='error', code=code, message=spec_for(code).label)
         finally:
             with self._lock:
                 self._working = False
