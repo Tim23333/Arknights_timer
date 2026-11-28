@@ -118,3 +118,77 @@ class EffectiveFrameMetrics:
         self._started = now
         self._clear_window()
         return result
+
+
+class CaptureRate:
+    """Measure final worker rounds before presentation coalesces snapshots."""
+
+    WINDOW_SECONDS = 3.0
+    MAX_AGE_SECONDS = 2 * WINDOW_SECONDS
+
+    def __init__(self):
+        self._identity = None
+        self._frame = None
+        self._started = None
+        self._report = None
+        self._reset_window()
+
+    def _reset_window(self):
+        self._attempts = self._rejected = self._new_frames = 0
+        self._loop_ms = self._io_ms = 0.0
+        self._io_rounds = 0
+        self._mode = None
+
+    def observe(self, snapshot, *, require_character, started, finished):
+        identity = (snapshot.get('_history_epoch'), snapshot.get('policy_generation'), require_character)
+        return self.observe_round(
+            identity, started=started, finished=finished, frame=snapshot.get('fixed_frame'),
+            consistent=snapshot.get('frame_consistent') is True,
+            usable=bool(snapshot.get('ok') and (not require_character or snapshot.get('character_ok'))),
+            paused=snapshot.get('paused_snapshot'), io_ms=(snapshot.get('io_metrics') or {}).get('io_ms'))
+
+    def observe_round(self, identity, *, started, finished, frame, consistent, usable, paused, io_ms=None):
+        if identity != self._identity:
+            self._identity = identity
+            self._frame = self._report = None
+            self._started = started
+            self._reset_window()
+
+        self._attempts += 1
+        self._loop_ms += (finished - started) * 1000.0
+        if io_ms is not None:
+            self._io_ms += io_ms
+            self._io_rounds += 1
+        mode = 'paused' if paused is True else 'running' if paused is False else 'unknown'
+        self._mode = mode if self._mode in (None, mode) else 'mixed'
+        if not consistent:
+            self._rejected += 1
+        if (consistent and usable and type(frame) is int and frame >= 0 and (self._frame is None or frame > self._frame)):
+            self._frame = frame
+            if paused is False:
+                self._new_frames += 1
+
+        elapsed = finished - self._started
+        if elapsed >= self.WINDOW_SECONDS:
+            self._report = {
+                'measuredAt': finished,
+                'seconds': round(elapsed, 2),
+                'mode': self._mode,
+                'rounds': self._attempts,
+                'sampleHz': round(self._attempts / elapsed, 2),
+                'effectiveHz': round(self._new_frames / elapsed, 2)
+                    if self._mode in ('running', 'mixed') else None,
+                'guardRejectedPercent': round(100 * self._rejected / self._attempts, 2),
+                'latestAcceptedFrame': self._frame,
+                'meanLoopMs': round(self._loop_ms / self._attempts, 2),
+                'meanReadMs': round(self._io_ms / self._io_rounds, 2) if self._io_rounds else None,
+            }
+            self._started = finished
+            self._reset_window()
+        return self._report
+
+    @classmethod
+    def for_display(cls, report, now):
+        if report is None or not 0 <= now - report['measuredAt'] <= cls.MAX_AGE_SECONDS:
+            return None
+        return {key: value for key, value in report.items() if key != 'measuredAt'}

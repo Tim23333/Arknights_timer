@@ -331,27 +331,36 @@ class GarrisonReportStore:
             return None
 
     def find_resumable(self, stage_id: str | None, seed: int | None,
-                       limit: int = 8) -> dict | None:
+                       limit: int = _MAX_MATCHES * 5, *, seat: int | None = None) -> dict | None:
         """找同一局（关卡 + 随机种子）最近的一份归档，用于重启后续接战报。"""
-        if not stage_id:
+        if not stage_id or type(seed) is not int:
             return None
         try:
-            files = sorted((p for p in self.root.glob('*.json')
-                            if _SESSION.fullmatch(p.stem) and not p.is_symlink()),
+            files = sorted(self._report_files(),
                            key=lambda p: p.stat().st_mtime_ns, reverse=True)[:limit]
         except OSError:
+            _read_warning('卫戍战报目录读取失败', 'garrison.archive.scan')
             return None
+        legacy = None
         for path in files:
-            report = self.read(path.stem)
+            report = self.read(path.stem, include_shop=False)
             if report is None:
                 continue
             capture = report.get('capture') or {}
             if capture.get('stageId') != stage_id:
                 continue
-            if seed is not None and capture.get('stageSeed') not in (None, seed):
+            if capture.get('stageSeed') != seed:
                 continue
-            return report
-        return None
+            if seat is not None and capture.get('self') != seat:
+                if capture.get('self') is None and legacy is None and not report['archive']['finished']:
+                    legacy = path
+                continue
+            if report['archive']['finished']:
+                if seat is not None:
+                    return None
+                continue
+            return self.read(path.stem)
+        return self.read(legacy.stem) if legacy is not None else None
 
     def recent(self) -> list[dict]:
         try:

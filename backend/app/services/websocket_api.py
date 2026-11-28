@@ -45,6 +45,7 @@ TOPIC_DEFAULTS: dict[str, float] = {
     "character_detail": 2.0, "deploy": 4.0, "rng": 2.0,
     "quality": 2.0, "ops.heartbeat": 0.5,
     "stage_global": 20.0, "stage_map": 1.0, "stage_units": 10.0,
+    "garrison": 2.0,
 }
 TOPIC_LIMITS: dict[str, tuple[float, float]] = {
     "battle": (1.0, 60.0), "stage": (0.2, 20.0),
@@ -55,6 +56,7 @@ TOPIC_LIMITS: dict[str, tuple[float, float]] = {
     "quality": (0.5, 5.0), "ops.heartbeat": (0.2, 2.0),
     "stage_global": (0.2, 60.0), "stage_map": (0.2, 60.0),
     "stage_units": (1.0, 60.0),
+    "garrison": (0.2, 2.0),
 }
 
 STAGE_GLOBAL_TOPICS = ('stage_global', 'stage_map', 'stage_units')
@@ -615,7 +617,10 @@ class WebSocketApi:
         with self._lock:
             if policy.collected_ids != self._capture_signature:
                 # A new read must establish values after any capture change.
-                self._source_snapshots.clear()
+                # The independent garrison source has its own enable switch and identity.
+                self._source_snapshots = {
+                    topic: data for topic, data in self._source_snapshots.items() if topic == 'garrison'
+                }
                 self._last_detail_revision = None
                 self._local_clock = {}
             elif self._local_clock:
@@ -902,6 +907,9 @@ class WebSocketApi:
             self._local_revisions['clock'] += 1
             self._local_revisions["modules"] += 1
             self._local_changed.notify_all()
+            garrison = self._source_snapshots.get('garrison')
+            if garrison is not None:
+                self.publish_garrison(garrison)
             return self._session_id
 
     def status_snapshot(self) -> dict[str, Any]:
@@ -928,6 +936,7 @@ class WebSocketApi:
         with self._lock:
             available = {topic for topic, data in self._snapshots.items()
                          if isinstance(data, dict) and data.get("meta", {}).get("collectionState") != "unavailable"}
+            garrison_ready = self._snapshots.get("garrison", {}).get("status") == "active"
             if not self._source_snapshots.get("battle", {}).get("connected"):
                 available.discard("battle")
         return {
@@ -944,6 +953,7 @@ class WebSocketApi:
                 "stageGlobal": "stage_global" in available,
                 "stageMap": "stage_map" in available,
                 "stageUnits": "stage_units" in available,
+                "garrison": garrison_ready,
             },
             "modules": {
                 "timer": {"state": "ready" if "battle" in available else "unavailable"},
@@ -1115,6 +1125,29 @@ class WebSocketApi:
                 source_frame=meta.pop('sourceFrame'), latest_known_frame=meta.pop('latestKnownFrame'),
                 frame_consistent=meta.pop('frameConsistent'), policy_generation=meta.pop('policyGeneration'),
                 batch_meta={**meta, 'sourceSessionId': source_session})
+
+    def publish_garrison(self, snapshot: dict[str, Any]) -> None:
+        """Publish the optional garrison stream using its own capture identity."""
+        data = {key: snapshot[key] for key in
+                ('status', 'captureSessionId', 'stageId', 'modeId', 'phase', 'phaseLabel', 'round',
+                 'selfSeat', 'players', 'shop', 'lineup', 'enemyPreview', 'battleClock',
+                 'map', 'battleEnemies', 'fieldStates')
+                if key in snapshot}
+        if 'fieldStates' in data:
+            data['fieldStates'] = {key: state for key, state in data['fieldStates'].items()
+                                   if key not in ('chessState', 'betaReport', 'preparationLineup')}
+        meta = snapshot.get('meta', {})
+        data['meta'] = {key: meta.get(key) for key in
+                        ('collectionState', 'observedAt', 'sourceFrame', 'reason')}
+        if meta.get('code'):
+            data['meta']['code'] = meta['code']
+        for key in ('players', 'shop', 'lineup', 'enemyPreview', 'battleClock', 'map', 'battleEnemies'):
+            if data.get('fieldStates', {}).get(key, {}).get('collectionState') != 'current':
+                data.pop(key, None)
+        shop = data.get('shop')
+        if isinstance(shop, dict) and 'characterIdentities' in shop:
+            data['shop'] = {key: value for key, value in shop.items() if key != 'characterIdentities'}
+        self._publish('garrison', data, force=data.get('status') != 'active')
 
     def publish_runtime(self, snapshot: dict[str, Any]) -> None:
         policy = self._policy_provider()
