@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>微风的工具包 · 手动寻址</title>
+  <link rel="stylesheet" href="/shared/theme/layout.css">
+  <link rel="stylesheet" href="/shared/theme/workspace.css">
+  <link rel="stylesheet" href="/shared/components/switch.css">
+  <link rel="stylesheet" href="/features/addressing/addressing.css">
+  <script type="module" src="/features/addressing/addressing.mjs"></script>
+</head>
+<body class="illustrated-workspace">
+  <main class="content addressing-workspace">
+    <section class="module-panel">
+      <header class="module-heading"><h1>手动寻址</h1></header>
+      <form id="addressing-form" class="addressing-form">
+        <label>目标进程<select id="process" required><option value="">请选择进程</option></select></label>
+        <button class="button" type="button" id="refresh-processes">刷新进程</button>
+        <label>最小值<input id="minimum" type="number" step="any" value="1" required></label>
+        <label>最大值<input id="maximum" type="number" step="any" value="2" required></label>
+        <div class="addressing-actions">
+          <button class="button primary" type="submit" id="start">首次扫描</button>
+          <button class="button" type="button" id="refine" disabled>继续筛选</button>
+          <button class="button" type="button" id="cancel" disabled>取消扫描</button>
+          <button class="button" type="button" id="authorize" hidden>授权读取</button>
+        </div>
+      </form>
+      <p id="addressing-status" role="status">请选择目标进程并填写扫描范围。</p>
+      <progress id="progress" max="100" value="0" aria-label="扫描进度"></progress>
+      <div class="table-shell"><div class="table-scroll"><table class="data-table" id="candidates">
+        <thead><tr><th>候选地址</th><th>操作</th></tr></thead><tbody></tbody>
+      </table></div></div>
+      <form id="apply-form" class="addressing-form">
+        <label>地址<input id="address" placeholder="0x…" autocomplete="off" required></label>
+        <button class="button" type="submit" id="apply">使用此地址</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

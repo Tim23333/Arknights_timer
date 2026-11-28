@@ -27,6 +27,11 @@
 | `isPaused` | `runtime.isPaused` | 暂停键集合的实际状态，不靠时钟不变猜测 |
 | `speedLevel` | `runtime.speedLevel` | 游戏配置速度档位 |
 | `timeScale` | `runtime.timeScale` | 实际 Unity 引擎倍率，覆盖已验证的暂停/慢动作/1 倍/2 倍，不用暂停保存值替代 |
+| `currentCost` | `runtime.currentCost` | 当前玩家可用于部署的费用 |
+| `totalEnemies` | `runtime.totalEnemies` | 当前调度器统计的敌人总数。可能随关卡推进变化 |
+| `killedEnemies` | `runtime.killedEnemies` | 关卡规则认可的有效击败计数；特殊敌人可能有不同权重 |
+| `missedEnemies` | `runtime.missedEnemies` | 关卡规则计入的漏怪数，单位为敌人；一次漏怪可能扣除多点生命 |
+| `lifePoints` | `runtime.lifePoints` | 当前战斗中玩家一方剩余的目标生命点；不拆分入场来源 |
 | `mode` | `mode` | 只读模式/handler 类型及支持状态；未知布局不套用候选偏移 |
 | `currentWave` | `waves.current` | 当前活动波次索引、序号、当前配置总数及配置等待值 |
 | `nextWave` | `waves.next` / `waves.nextSelection` | 已确定下一波，或 `known / pending / none / unknown`；共同受一个开关控制 |
@@ -62,6 +67,20 @@
 `meta.sessionId` 区分战局；`sessionOrigin` 是后端进程内服务实例的随机身份，`sessionOrdinal` 是该实例从 0 开始递增的换局序号，不是游戏逻辑帧。两者由服务写入，挂钩不能覆盖。浏览器据此拒绝首次连接时另一条 SSE 通道迟到的旧局回放，也允许真正的新局与重启后的新实例。任一全局/地图/布局/主时钟主题先收到新局时，旧局其他槽位立即清除，不等待三个主题同时到齐；同局不同来源帧仍可展示，明确标注混合来源。
 
 ## 三层开关与验证边界
+
+这五项数值都使用现有 `stage_global.updated` 主题，各自遵守采集、展示和发布开关。
+敌人总数从本局 Scheduler 的 `totalEnemiesCnt` 读取，须由 Android 数据包提供布局，并通过对象归属和同帧校验。数值为 0 是有效采样。
+敌人名册含待出场项，击败、漏怪又受关卡规则影响，这些值不能由名册行数或血量差推算。
+
+Android 2.7.91 的当前费用和剩余生命点按本局玩家的阵营键读取，默认阵营键为 0。费用还须确认费用管理器归属于当前战局。
+击败和漏怪分别读取 Scheduler 的有效击败和有效漏怪计数。在 05-10 中，两只敌人进入蓝门后，漏怪从 0 变为 2，剩余生命点从 3 变为 1。
+同局稍后游戏显示进度 7/73，此时有效击败为 5、漏怪为 2。进度分子不能直接用作击败数。
+以上四项核对覆盖配置与本地 Android 数据包的二进制和元数据指纹，不是对运行中 APK 的哈希认证。字段来源未验证时，逐字段返回
+`collectionState=unavailable`、`reason=source_unverified`，WS 省略该数值，WebUI 显示“来源待验证”。
+
+测试版的实时日志和诊断导出沿用现有日志通道。搜索“关卡计数”可查看读取失败的字段和理由；
+首次失败立即报告，持续或间歇失败最多每 20 秒重复一次。恢复提示只表示字段读取得到值，
+不替代核心和可选域的同帧判定；外部接收方仍以逐字段状态和来源帧为准。
 
 准备阶段不再按 Android 客户端的 `versionName` 设置版本白名单，也不依赖
 `dumpsys package` 查询成功。读取以运行时对象类型、活动归属、数组边界、

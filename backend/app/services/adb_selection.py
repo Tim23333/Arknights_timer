@@ -7,6 +7,7 @@ Cancelled/obsolete validation results cannot change readers or preferences.
 from __future__ import annotations
 
 import copy
+import logging
 import os
 from pathlib import Path
 import threading
@@ -17,6 +18,9 @@ from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
 
 from tools.enemy_health import memcore
+
+
+_LOG = logging.getLogger(__name__)
 
 
 class AdbSelection(QObject):
@@ -83,11 +87,13 @@ class AdbSelection(QObject):
         path, serial = os.path.normpath(path.strip()) if path.strip() else '', serial.strip()
         if operation == 'apply' and self.window._adb_scan_is_running():
             raise ValueError('扫描任务仍在执行，请等待结束再切换 ADB')
-        if operation not in {'browse', 'detect', 'devices', 'apply'}:
+        if operation not in {'browse', 'detect', 'devices', 'apply', 'root'}:
             raise ValueError('未知 ADB 操作')
         self._cancel = threading.Event()
         self._job = {'id': uuid.uuid4().hex, 'operation': operation, 'status': 'running',
-                     'message': '正在选择文件…' if operation == 'browse' else '正在验证 ADB 和探测设备…',
+                     'message': ('正在选择文件…' if operation == 'browse'
+                                 else '正在申请 ADB Root…' if operation == 'root'
+                                 else '正在验证 ADB 和探测设备…'),
                      'result': None}
         self._epoch = getattr(self.window, '_source_epoch', 0)
         if operation == 'browse':
@@ -129,6 +135,19 @@ class AdbSelection(QObject):
 
     def _read(self, job, path, serial, cancel):
         try:
+            if job['operation'] == 'root':
+                # 唯一会重启 adbd 的入口，由用户显式点击触发。
+                if not serial:
+                    raise ValueError('请先填写或选择设备地址')
+                ok, detail = memcore.request_adb_root(path, serial, timeout=12.0)
+                job['result'] = {'path': path, 'serial': serial, 'adbRoot': ok, 'detail': detail}
+                if not ok:
+                    raise ValueError(detail)
+                job['message'] = detail
+                # root 分支提前返回，必须自己投递完成信号，否则任务永远停在 running。
+                if not cancel.is_set() and not self._closed:
+                    self.completed.emit(job)
+                return
             candidates = []
             if job['operation'] == 'detect':
                 for item in memcore.find_running_emulator_adbs():
@@ -160,8 +179,13 @@ class AdbSelection(QObject):
                 if serial not in online:
                     raise ValueError(f'设备 {serial} 不在线；在线设备：{", ".join(online)}')
             job['result'] = {'path': path, 'serial': serial, 'devices': rows,
-                             'candidates': candidates, 'detail': detail}
-            job['message'] = f'ADB 验证通过；在线设备：{", ".join(online) or "无"}'
+                             'candidates': candidates, 'detail': detail,
+                             'adbRoot': (memcore.probe_adb_root(path, serial)
+                                         if serial in online else None)}
+            message = f'ADB 验证通过；在线设备：{", ".join(online) or "无"}'
+            if job['result']['adbRoot'] is False:
+                message += '；所选设备 adbd 未以 root 运行，卫戍采集需要 Root 权限'
+            job['message'] = message
         except Exception as exc:
             job['error'] = str(exc)
         if not cancel.is_set() and not self._closed:
@@ -184,6 +208,15 @@ class AdbSelection(QObject):
             self._terminal('error', job['error'])
             return
         self._job['result'] = job['result']
+        if job['operation'] == 'root':
+            # adbd 已重启：让卫戍采集重新绑定设备，无需用户重新进局。
+            self._terminal('done', job.get('message') or '已获取 Root')
+            try:
+                self.window._sync_garrison_device()
+            except (AttributeError, RuntimeError) as exc:
+                _LOG.warning('获取 Root 后卫戍重连失败: %s', exc,
+                             extra={'code': 'ADB.ROOT_MISSING'})
+            return
         if job['operation'] != 'apply':
             self._terminal('done', job['message'])
             return

@@ -2,6 +2,7 @@ import os
 import sys
 import bisect
 import math
+import logging
 from array import array
 from datetime import datetime
 from pathlib import Path
@@ -79,6 +80,7 @@ class TimerDataProvider:
         self._build_reader()
 
     def _build_reader(self) -> None:
+        self.close_host_reader()
         self.reader = AKMemoryReader(process_name=self.process_name)
         self._clear_frame_timeline()
 
@@ -315,6 +317,26 @@ class TimerDataProvider:
         if self.reader.pm:
             return True
         return self.reader.connect()
+
+    def configure_host_reader(self, process_name: str, reader: AKMemoryReader,
+                              time_address: str) -> Dict[str, Any]:
+        """Adopt an explicitly authorized read-only reader under the sampling lock."""
+        with self._lock:
+            self.close_host_reader()
+            self.process_name = process_name
+            self.reader = reader
+            return self.apply_hook(process_name, time_address)
+
+    def close_host_reader(self) -> None:
+        """Retire the owned host-process handle during replacement or shutdown."""
+        with self._lock:
+            reader, self.reader = self.reader, None
+            if reader is not None and reader.pm is not None:
+                try:
+                    reader.pm.close_process()
+                except Exception:
+                    logging.getLogger(__name__).exception('宿主时钟句柄关闭失败',
+                        extra={'evt': 'runtime.host_reader.close', 'code': 'UI.CALLBACK_FAILED'})
 
     def apply_hook(self, process_name: str, time_address: str) -> Dict[str, Any]:
         """接收寻址工具通过 TCP 推送的 process_name + time_address，配置内存读取。"""

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 import math
 import re
 import threading
@@ -20,7 +21,8 @@ from typing import Any, Callable
 from ..field_policy import (
     ACTION_KEYS_BY_DOMAIN, FIELD_REGISTRY, PolicyStore, project_snapshot, collection_record,
 )
-from ..contracts import contract_specs, contract_value_paths, public_contract_value
+from ..contracts import contract_specs, contract_value_paths, public_contract_value, reject_unverified_counter
+from ..errors import code_for_reason
 from .public_json import encode_sanitized
 
 
@@ -770,6 +772,7 @@ class WebSocketApi:
             if record.get('collectionState') not in {
                     'current', 'static', 'historical', 'not_collected', 'unavailable'}:
                 raise ValueError('invalid aggregate collection state')
+            unverified = reject_unverified_counter(field_id, record)
             # Fail closed even if an erroneous producer supplies current values
             # after the dynamic guard failed. Clock is an independent producer.
             independent = field_id in {'stage_global.gameTime', 'stage_global.fixedFrame',
@@ -788,12 +791,13 @@ class WebSocketApi:
                 record.update(collectionState='unavailable', reason='source_unavailable')
             elif dynamic and record.get('collectionState') == 'current' and bad_frame:
                 record.update(collectionState='unavailable', reason='inconsistent_capture')
-            if not frame_consistent and dynamic and policy.enabled(field_id):
+            if not frame_consistent and dynamic and policy.enabled(field_id) and not unverified:
                 record.update(collectionState='unavailable', reason='inconsistent_capture')
             for key in ('sourceFrame', 'acceptedFrame', 'latestKnownFrame'):
                 number = record.get(key)
                 if number is not None and (type(number) is not int or number < 0):
                     record[key] = None
+            record['code'] = code_for_reason(record.get('reason'))
             topic = spec['topic']
             row = payloads[topic]
             row['fieldStates'][field_id] = record
@@ -803,7 +807,8 @@ class WebSocketApi:
                 continue
             public = public_contract_value(field_id, values[field_id])
             if public is None and record.get('reason') not in spec['null_reasons']:
-                record.update(collectionState='unavailable', reason='read_failed')
+                record.update(collectionState='unavailable', reason='read_failed',
+                              code=code_for_reason('read_failed'))
                 continue
             for path, value in contract_value_paths(field_id, public).items():
                 target = row
@@ -912,6 +917,7 @@ class WebSocketApi:
                           "stopped" if not self._enabled else "starting"),
                 "port": self._bound_port,
                 "error": self._error,
+                "code": "UI.WEBSOCKET_FAILED" if self._error else None,
                 "gameClients": counts["game"], "opsClients": counts["ops"],
                 "droppedOutboundFrames": self._dropped, "resyncCount": self._resyncs,
             }
@@ -1414,6 +1420,8 @@ class WebSocketApi:
         try:
             asyncio.run(self._serve())
         except Exception as exc:
+            logging.getLogger(__name__).exception("WebSocket 服务异常退出",
+                extra={"evt": "websocket.service", "code": "UI.WEBSOCKET_FAILED"})
             with self._lock:
                 self._error = f"{type(exc).__name__}: {exc}"
         finally:
@@ -1431,6 +1439,9 @@ class WebSocketApi:
                     self._bound_port = server.sockets[0].getsockname()[1]
                 self._notify_status()
                 while not self._stop.is_set():
+                    if heartbeat.done():
+                        heartbeat.result()
+                        break
                     await asyncio.sleep(0.1)
         finally:
             heartbeat.cancel()
@@ -1446,6 +1457,8 @@ class WebSocketApi:
             await asyncio.sleep(0.1)
 
     async def _handler(self, websocket: Any) -> None:
+        from websockets.exceptions import ConnectionClosed
+
         path = getattr(getattr(websocket, "request", None), "path", "")
         kind = "game" if path == "/v2/game" else "ops" if path == "/v2/ops" else ""
         if not kind:
@@ -1454,7 +1467,7 @@ class WebSocketApi:
         client = _Client(websocket=websocket, kind=kind)
         if kind == "ops":
             client.subscriptions["ops.heartbeat"] = {"rateHz": TOPIC_DEFAULTS["ops.heartbeat"]}
-        sender = asyncio.create_task(self._sender(client))
+        sender = asyncio.create_task(self._send_client(client))
         try:
             initial = self._ops_payload() if kind == "ops" else self.status_snapshot()
             await self._queue(client, "ops.status" if kind == "ops" else "game.ready", initial)
@@ -1462,16 +1475,34 @@ class WebSocketApi:
                 self._clients.add(client)
             async for raw in websocket:
                 await self._command(client, raw)
+        except ConnectionClosed:
+            return
+        except Exception:
+            logging.getLogger(__name__).exception("WebSocket 客户端消息处理失败",
+                extra={"evt": "websocket.receive", "code": "UI.WEBSOCKET_FAILED"})
+            await websocket.close(code=1011, reason="message processing failed")
         finally:
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
             with self._lock:
                 self._clients.discard(client)
 
+    async def _send_client(self, client: _Client) -> None:
+        from websockets.exceptions import ConnectionClosed
+
+        try:
+            await self._sender(client)
+        except ConnectionClosed:
+            return
+        except Exception:
+            logging.getLogger(__name__).exception("WebSocket 客户端发送失败",
+                extra={"evt": "websocket.send", "code": "UI.WEBSOCKET_FAILED"})
+            await client.websocket.close(code=1011, reason="outbound message failed")
+
     async def _command(self, client: _Client, raw: str) -> None:
         try:
             command = json.loads(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             await self._queue(client, "error", {"code": "INVALID_JSON", "message": "消息必须是 JSON 对象。"})
             return
         if not isinstance(command, dict):
@@ -1496,19 +1527,19 @@ class WebSocketApi:
                 requested = options.get("rateHz", TOPIC_DEFAULTS[name])
                 if (not isinstance(requested, (int, float))
                         or isinstance(requested, bool)
-                        or not math.isfinite(float(requested))):
+                        or (isinstance(requested, float) and not math.isfinite(requested))):
                     result[name] = {"error": "rateHz must be a number"}
                     continue
                 if name in {"enemy_detail", "character_detail"}:
                     scope = options.get("scope", "all")
-                    if scope not in {"all", "selected"}:
+                    if scope not in ("all", "selected"):
                         result[name] = {"error": "scope must be all or selected"}
                         continue
                     if scope == "selected" and not isinstance(options.get("ids"), list):
                         result[name] = {"error": "selected scope requires an ids array"}
                         continue
                 lower, upper = TOPIC_LIMITS[name]
-                effective = min(upper, max(lower, float(requested)))
+                effective = float(min(upper, max(lower, requested)))
                 with self._lock:
                     client.subscriptions[name] = {**options, "rateHz": effective}
                 # A new scope must not receive an old coalesced detail payload
@@ -1526,8 +1557,8 @@ class WebSocketApi:
             return
         if command.get("type") == "unsubscribe":
             topics = command.get("topics", [])
-            if not isinstance(topics, list):
-                await self._queue(client, "error", {"code": "INVALID_UNSUBSCRIBE", "message": "topics 必须是数组。"})
+            if not isinstance(topics, list) or not all(isinstance(name, str) for name in topics):
+                await self._queue(client, "error", {"code": "INVALID_UNSUBSCRIBE", "message": "topics 必须是主题名称数组。"})
                 return
             for name in topics:
                 with self._lock:
@@ -1560,9 +1591,15 @@ class WebSocketApi:
                     if self._topic_versions.get(topic, 0) == version:
                         self._scheduled_topics.discard(topic)
                         return
-        finally:
+        except asyncio.CancelledError:
             with self._lock:
                 self._scheduled_topics.discard(topic)
+            raise
+        except Exception:
+            with self._lock:
+                self._scheduled_topics.discard(topic)
+            logging.getLogger(__name__).exception("WebSocket 主题广播失败",
+                extra={"evt": "websocket.broadcast", "code": "UI.WEBSOCKET_FAILED"})
 
     async def _emit(self, client: _Client, topic: str, data: Any, force: bool = False,
                     reliable: bool = False) -> None:
@@ -1685,4 +1722,5 @@ class WebSocketApi:
         try:
             listener(self.status_snapshot())
         except Exception:
-            pass
+            logging.getLogger(__name__).exception("WebSocket 状态通知失败",
+                extra={"evt": "websocket.notify", "code": "UI.CALLBACK_FAILED"})

@@ -1,0 +1,185 @@
+/* Timeline 居中确认弹窗（组件样式，随 components/confirmDialog.mjs 一起使用）。
+   CSP 是 style-src 'self'，所以样式必须是外部文件，不能用内联 <style>。 */
+
+.tl-dialog-layer {
+  position: fixed;
+  inset: var(--window-caption-height, 0px) 0 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+/* 作为 <dialog> 使用时清掉 UA 默认的边框/背景/尺寸限制，并隐藏自带遮罩层
+   （我们自绘 backdrop，动画与配色保持一致）。 */
+dialog.tl-dialog-layer {
+  box-sizing: border-box;
+  border: 0; margin: 0; width: 100%; height: calc(100% - var(--window-caption-height, 0px));
+  max-width: none; max-height: none; background: transparent; overflow: visible;
+}
+dialog.tl-dialog-layer:not([open]) { display: none; }
+dialog.tl-dialog-layer::backdrop { background: transparent; }
+
+.tl-dialog-backdrop {
+  position: absolute;
+  inset: 0;
+  background: #0f1c22ad;
+  opacity: 0;
+  transition: opacity 180ms ease-out;
+}
+
+.tl-dialog-layer[data-state="open"] .tl-dialog-backdrop { opacity: 1; }
+.tl-dialog-layer[data-state="closing"] .tl-dialog-backdrop {
+  opacity: 0;
+  transition-duration: 140ms;
+}
+
+.tl-dialog {
+  position: relative;
+  width: min(460px, 92vw);
+  background: var(--paper, #fff);
+  color: var(--ink, #243138);
+  border: 1px solid var(--line, #d9e0e2);
+  border-radius: 14px;
+  padding: 22px 24px 18px;
+  box-shadow: 0 28px 70px -22px #17263066, 0 2px 8px #1726301a;
+  transform-origin: 50% 0;
+  pointer-events: auto;
+}
+
+.tl-dialog-layer[data-state="open"] .tl-dialog {
+  animation: tl-dialog-drop 460ms cubic-bezier(.2, .8, .3, 1) both;
+}
+
+.tl-dialog-layer[data-state="closing"] .tl-dialog {
+  animation: tl-dialog-out 140ms ease-in both;
+}
+
+/* 从上方落下，带两次小幅度回摆后停稳（回摆幅度按可感知度调大一倍）。 */
+@keyframes tl-dialog-drop {
+  0%   { transform: translateY(-120%) scale(.96); opacity: 0; }
+  46%  { transform: translateY(4.4%) scale(1.016); opacity: 1; }
+  62%  { transform: translateY(-3.2%) rotate(-.7deg); }
+  74%  { transform: translateY(1.8%) rotate(.44deg); }
+  86%  { transform: translateY(-.7%) rotate(-.16deg); }
+  100% { transform: translateY(0) rotate(0); }
+}
+
+@keyframes tl-dialog-out {
+  from { transform: translateY(0) scale(1); opacity: 1; }
+  to   { transform: translateY(-8%) scale(.98); opacity: 0; }
+}
+
+.tl-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  letter-spacing: -.02em;
+}
+
+.tl-dialog p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink, #243138);
+}
+
+.tl-dialog .tl-dialog-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted, #6f7b7f);
+}
+
+.tl-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.tl-dialog-actions button {
+  min-width: 96px;
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.tl-dialog-actions .tl-cancel {
+  background: transparent;
+  border: 1px solid var(--line, #d9e0e2);
+  color: var(--ink, #243138);
+}
+
+.tl-dialog-actions .tl-cancel:hover { background: #f2f6f7; }
+
+.tl-dialog-actions .tl-confirm {
+  background: var(--blue, #326b8e);
+  border: 1px solid var(--blue, #326b8e);
+  color: #fff;
+  font-weight: 600;
+}
+
+.tl-dialog-actions .tl-confirm:hover { filter: brightness(1.06); }
+
+.tl-dialog-actions .tl-confirm[data-tone="danger"] {
+  background: var(--red, #bd645a);
+  border-color: var(--red, #bd645a);
+}
+
+.tl-dialog-actions button:focus-visible {
+  outline: 2px solid var(--blue, #326b8e);
+  outline-offset: 2px;
+}
+
+/* 减少动态偏好：只淡入，不落下、不回摆。 */
+@media (prefers-reduced-motion: reduce) {
+  .tl-dialog-layer[data-state="open"] .tl-dialog,
+  .tl-dialog-layer[data-state="closing"] .tl-dialog {
+    animation: tl-dialog-fade 140ms linear both;
+  }
+  .tl-dialog-layer[data-state="closing"] .tl-dialog { animation-direction: reverse; }
+  @keyframes tl-dialog-fade {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+  }
+}
+
+/* A dialog panel travels a bounded distance. Let the transition reverse
+   from its current position when the user dismisses it during landing. */
+dialog.tl-motion-layer[data-state] > .tl-motion-panel { animation: none; }
+.tl-motion-layer[data-state] > .tl-motion-panel {
+  opacity: 1;
+  transform: translateY(0);
+  --dialog-drop: clamp(-64px, -6vh, -32px);
+  --dialog-spring: cubic-bezier(.2, .85, .28, 1.15);
+  transition: transform 440ms var(--dialog-spring), opacity 150ms ease-out;
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  .tl-motion-layer[data-state] > .tl-motion-panel {
+    /* Samples of a damped spring, with a single visible overshoot of 7%. */
+    --dialog-spring: linear(0, .097, .306, .539, .744, .899, .999, 1.052,
+      1.072, 1.070, 1.056, 1.039, 1.023, 1.011, 1.002, .997, .995, .995, .995, .997, 1);
+  }
+}
+@starting-style {
+  .tl-motion-layer[data-state="open"] > .tl-motion-panel {
+    opacity: 0;
+    transform: translateY(var(--dialog-drop));
+  }
+  dialog.tl-motion-layer[data-state="open"] > .tl-dialog-backdrop { opacity: 0; }
+}
+.tl-motion-layer[data-state="closing"] > .tl-motion-panel {
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: transform 140ms ease-out, opacity 140ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tl-motion-layer[data-state] > .tl-motion-panel {
+    transform: none;
+    --dialog-drop: 0px;
+    transition: opacity 140ms linear;
+  }
+}
+.tl-motion-layer[data-state="closing"] { pointer-events: none; }

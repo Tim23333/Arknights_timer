@@ -72,7 +72,9 @@ def _config_file() -> str:
     写进去重启即丢); 开发模式放模块目录"""
     import sys
     if getattr(sys, 'frozen', False):
-        return os.path.join(os.path.dirname(sys.executable), 'enemy_adb_config.json')
+        from backend.app.storage_paths import portable_root
+        return os.path.join(portable_root(),
+                            'enemy_adb_config.json')
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
 
 
@@ -144,6 +146,146 @@ def query_adb_devices(adb_path: str, connect_known: bool = False,
             'description': ' '.join(parts[2:]),
         })
     return rows
+
+
+def parse_adb_state(text: str) -> str:
+    """把 ``adb get-state`` 的输出归一为 device/offline/absent。"""
+    value = (text or '').strip().lower()
+    # adb 的报错里也含 "device"（error: device 'x' not found），必须先判缺席。
+    if ('not found' in value or 'cannot connect' in value or 'refused' in value
+            or '积极拒绝' in value or 'no devices' in value):
+        return 'absent'
+    if 'unauthorized' in value or 'offline' in value:
+        return 'offline'
+    if 'device' in value.splitlines():
+        return 'device'
+    return 'absent'
+
+
+def parse_adb_root_output(text: str) -> str:
+    """把 ``adb root`` 的输出归一为 restarted/already/unsupported/unknown。"""
+    value = (text or '').strip().lower()
+    if 'already running as root' in value:
+        return 'already'
+    if 'restarting adbd as root' in value:
+        return 'restarted'
+    if 'cannot run as root' in value or 'production builds' in value:
+        return 'unsupported'
+    return 'unknown'
+
+
+def request_adb_root(adb_path: str, serial: str, *, timeout: float = 12.0) -> tuple:
+    """显式提权：把目标设备的 adbd 重启为 root。
+
+    这是唯一会重启 adbd 的入口，必须由用户操作触发：adbd 重启会断开共用同一
+    设备的其它引擎端口转发。返回 ``(ok, message)``，失败原因可直接给用户看。
+    """
+    if not adb_path or not serial or not os.path.isfile(adb_path):
+        return False, '请先选择有效的 ADB 和设备地址'
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+    try:
+        result = subprocess.run([adb_path, '-s', serial, 'root'], capture_output=True,
+                                timeout=timeout, creationflags=flags)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f'adb root 执行失败：{type(exc).__name__}'
+    output = (result.stdout + result.stderr).decode('utf-8', errors='replace')
+    outcome = parse_adb_root_output(output)
+    if outcome == 'unsupported':
+        return False, '该模拟器不允许 adb root：请在 MuMu 设置中开启 Root 权限并重启模拟器'
+    deadline = time.monotonic() + timeout
+    uid = ''
+    while time.monotonic() < deadline:
+        try:
+            subprocess.run([adb_path, 'connect', serial], capture_output=True,
+                           timeout=3, creationflags=flags)
+            probe = subprocess.run([adb_path, '-s', serial, 'shell', 'id', '-u'],
+                                   capture_output=True, timeout=3, creationflags=flags)
+            uid = probe.stdout.decode('utf-8', errors='replace').strip() if probe.returncode == 0 else ''
+        except (OSError, subprocess.TimeoutExpired):
+            uid = ''
+        if uid == '0':
+            return True, '已获取 Root 权限' if outcome != 'already' else 'adb 已经是 Root'
+        time.sleep(0.4)
+    return False, 'adbd 重启后仍未获得 Root，请重启模拟器后再试'
+
+
+def probe_default_emulators(adb_path: str, preferred: str = '', *,
+                            timeout: float = 0.4) -> Optional[str]:
+    """在 Timeline 认识的默认模拟器地址里找一个在线设备。
+
+    先对已知 MuMu 端口各做一次短超时的 ``adb connect``（目标不存在时立即失败），
+    再用一次 ``adb devices`` 收口，返回首个在线序列号。不重启 adbd、不读内存，
+    因此可以在监听窗口里按秒级节奏反复调用。
+    """
+    if not adb_path or not os.path.isfile(adb_path):
+        return None
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+    serials = [serial for serial in KNOWN_MUMU_SERIALS if serial]
+    if preferred and preferred not in serials:
+        serials.insert(0, preferred)
+    for serial in serials:
+        try:
+            subprocess.run([adb_path, 'connect', serial], capture_output=True,
+                           timeout=timeout, creationflags=flags)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    rows = query_adb_devices(adb_path)
+    online = {row['serial'] for row in rows if row.get('state') == 'device'}
+    if preferred and preferred in online:
+        return preferred
+    return next((serial for serial in serials if serial in online), None)
+
+
+def probe_adb_presence(adb_path: str, serial: str, *, connect: bool = True,
+                       timeout: float = 3) -> str:
+    """轻量探测目标设备是否就绪，不重启 adbd。
+
+    返回 ``device`` / ``offline`` / ``absent`` / ``unknown``。先开 Timeline 再开
+    模拟器时，调用方用它把"未启动"与"读取失败"区分开。
+    """
+    if not adb_path or not serial or not os.path.isfile(adb_path):
+        return 'unknown'
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+
+    def state() -> str:
+        try:
+            result = subprocess.run(
+                [adb_path, '-s', serial, 'get-state'], capture_output=True,
+                timeout=timeout, creationflags=flags)
+        except (OSError, subprocess.TimeoutExpired):
+            return 'unknown'
+        return parse_adb_state((result.stdout + b'\n' + result.stderr).decode('utf-8', errors='replace'))
+
+    first = state()
+    if first == 'device' or not connect or ':' not in serial:
+        return first
+    try:
+        subprocess.run([adb_path, 'connect', serial], capture_output=True,
+                       timeout=timeout, creationflags=flags)
+    except (OSError, subprocess.TimeoutExpired):
+        return first
+    return state()
+
+
+def probe_adb_root(adb_path: str, serial: str, timeout: float = 5) -> Optional[bool]:
+    """只探测不改变 adbd：True=已是 root，False=非 root，None=探测失败。
+
+    不在这里执行 ``adb root``。adbd 重启属于进程级副作用，会打断共用同一设备
+    的其它引擎；需要提权时必须由用户显式触发。
+    """
+    if not adb_path or not serial or not os.path.isfile(adb_path):
+        return None
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+    try:
+        result = subprocess.run(
+            [adb_path, '-s', serial, 'shell', 'id -u'], capture_output=True,
+            timeout=timeout, creationflags=flags)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    uid = result.stdout.strip()
+    return uid == b'0' if uid.isdigit() else None
 
 
 def find_mumu_adb() -> Optional[str]:
@@ -310,6 +452,8 @@ class TcpChannel:
 
     PORT = 27271   # 默认端口; 多通道共存时 (如敌人监控 27271 + RNG 27272) 用 port 参数隔离
     SRV_DIR = '/data/local/tmp'
+    SERVICE_NAME = 'memsrv'
+    SERVICE_RESTART_ALL = True
     PROTOCOL_VERSION = 5
     BANNER_V5 = b"AKMSRV5\n"   # 动态事务 + 设备侧完整帧校验
     BANNER = BANNER_V5
@@ -335,6 +479,7 @@ class TcpChannel:
         self.mc = mc
         self.read_timeout = read_timeout
         self.port = port or self.PORT
+        self.host_port = self.port
         self.sock: Optional[socket.socket] = None
         self.mode: Optional[str] = None   # 仅 'srv'
         self.srv_version = 0              # 仅 PROTOCOL_VERSION
@@ -430,25 +575,26 @@ class TcpChannel:
                 return False
             with open(local, 'rb') as binary:
                 local_sha256 = hashlib.sha256(binary.read()).hexdigest()
+            remote = f'{self.SRV_DIR}/{self.SERVICE_NAME}'
             remote_sha256 = self.mc.shell(
-                f"(sha256sum {self.SRV_DIR}/memsrv 2>/dev/null || "
-                f"toybox sha256sum {self.SRV_DIR}/memsrv 2>/dev/null || "
-                f"cat {self.SRV_DIR}/memsrv.sha256 2>/dev/null)").strip().split()
+                f"(sha256sum {remote} 2>/dev/null || "
+                f"toybox sha256sum {remote} 2>/dev/null || "
+                f"cat {remote}.sha256 2>/dev/null)").strip().split()
             remote_sha256 = remote_sha256[0].lower() if remote_sha256 else ''
             if remote_sha256 != local_sha256:
-                self.mc.adb('push', local, f'{self.SRV_DIR}/memsrv')
-                self.mc.shell(f"chmod 755 {self.SRV_DIR}/memsrv")
+                self.mc.adb('push', local, remote)
+                self.mc.shell(f"chmod 755 {remote}")
                 self.mc.shell(
                     f"printf '%s\\n' '{local_sha256}' > "
-                    f"{self.SRV_DIR}/memsrv.sha256")
-                # 版本变更: 杀掉旧 nc 强制下次连接重建服务
-                self.mc.shell("kill $(pidof nc) 2>/dev/null")
+                    f"{remote}.sha256")
+                # Refresh only listeners using this service binary family.
+                self._kill_own_nc(all_ports=self.SERVICE_RESTART_ALL)
                 self._memsrv_restarted = True
             # 包装脚本每次重写: 每次连接都用 pidof 动态解析 PID (游戏重启自愈)
             self.mc.shell(
-                f"printf '#!/system/bin/sh\\nexec {self.SRV_DIR}/memsrv "
-                f"$(pidof {self.mc.package})\\n' > {self.SRV_DIR}/memsrv.sh")
-            self.mc.shell(f"chmod 755 {self.SRV_DIR}/memsrv.sh")
+                f"printf '#!/system/bin/sh\\nexec {remote} "
+                f"$(pidof {self.mc.package})\\n' > {remote}.sh")
+            self.mc.shell(f"chmod 755 {remote}.sh")
             return True
         except Exception:
             return False
@@ -456,7 +602,7 @@ class TcpChannel:
     def _server_up(self) -> bool:
         """端口可连 (注意: nc 活着但服务程序 exec 失败的半死状态也返回 True)"""
         try:
-            socket.create_connection(("127.0.0.1", self.port), timeout=2).close()
+            socket.create_connection(("127.0.0.1", self.host_port), timeout=2).close()
             return True
         except OSError:
             return False
@@ -466,16 +612,23 @@ class TcpChannel:
         if not self._push_memsrv():
             raise RuntimeError(
                 'memsrv v5 二进制缺失或部署失败；已禁用所有兼容读取路径')
+        self._launch_service()
+
+    def _launch_service(self):
         self.mc.shell(f"setsid nc -L -p {self.port} "
-                      f"{self.SRV_DIR}/memsrv.sh </dev/null >/dev/null 2>&1 &")
+                      f"{self.SRV_DIR}/{self.SERVICE_NAME}.sh </dev/null >/dev/null 2>&1 &")
         time.sleep(0.5)
 
-    def _kill_own_nc(self):
-        """只杀本端口的 nc -L 进程 (其他端口的共存服务不受影响)"""
+    def _kill_own_nc(self, *, all_ports=False):
+        """Restart our listener(s) without stopping unrelated engines or apps."""
+        wrapper = f'{self.SRV_DIR}/{self.SERVICE_NAME}.sh'
+        port_filter = '' if all_ports else (
+            f"printf '%s\\n' \"$args\" | grep -Fqx -- '{self.port}' && ")
         self.mc.shell(
-            f"for p in $(pidof nc); do "
-            f"tr '\\0' ' ' </proc/$p/cmdline 2>/dev/null | "
-            f"grep -q -- '-p {self.port}' && kill $p 2>/dev/null; done",
+            "for p in $(pidof nc); do "
+            "args=$(tr '\\0' '\\n' </proc/$p/cmdline 2>/dev/null) || continue; "
+            f"printf '%s\\n' \"$args\" | grep -Fqx -- '{wrapper}' && "
+            f"{port_filter}kill \"$p\" 2>/dev/null; done",
             timeout=10)
 
     def _ensure_server(self):
@@ -513,7 +666,7 @@ class TcpChannel:
         self._connect_once()   # 再失败直接上抛，不存在兼容读取路径
 
     def _connect_once(self):
-        self.sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        self.sock = socket.create_connection(("127.0.0.1", self.host_port), timeout=10)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         # memsrv v5 主动发送固定 8 字节横幅。
         self.sock.settimeout(1.0)
@@ -1276,9 +1429,14 @@ class MemCore:
     """ADB 内存读取核心"""
 
     def __init__(self, adb_path: Optional[str] = None, package: str = DEFAULT_PKG,
-                 adb_serial: Optional[str] = None):
+                 adb_serial: Optional[str] = None, *, defer_adb_discovery: bool = False):
         config = load_adb_config()
-        self.adb_path = adb_path or find_mumu_adb()
+        self._adb_discovery_pending = defer_adb_discovery and not adb_path
+        saved_path = config.get('adb_path')
+        if self._adb_discovery_pending:
+            self.adb_path = saved_path if isinstance(saved_path, str) and saved_path else None
+        else:
+            self.adb_path = adb_path or find_mumu_adb()
         self.adb_serial = adb_serial if adb_serial is not None \
             else str(config.get('adb_serial') or '')
         # 注意: 此处不强制要求 adb 存在 — 延迟到真正使用时 (_require_adb) 报错,
@@ -1292,9 +1450,17 @@ class MemCore:
         self._rw_ends: List[int] = []
         self._chan: Optional[TcpChannel] = None
 
+    def resume_adb_discovery(self) -> None:
+        """Complete the deferred startup lookup once an engine actually needs ADB."""
+        if self._adb_discovery_pending:
+            self.adb_path = find_mumu_adb()
+            self._adb_discovery_pending = False
+
     def _require_adb(self) -> str:
         """返回可用的 adb 路径, 找不到时重新探测一次再报错"""
-        if not self.adb_path or not os.path.isfile(self.adb_path):
+        if self._adb_discovery_pending:
+            self.resume_adb_discovery()
+        elif not self.adb_path or not os.path.isfile(self.adb_path):
             self.adb_path = find_mumu_adb()
         if not self.adb_path:
             raise RuntimeError("找不到 adb.exe (MuMu 安装目录 shell\\adb.exe)")

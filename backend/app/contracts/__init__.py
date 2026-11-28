@@ -43,6 +43,17 @@ def _specs_by_id():
     return {spec['id']: spec for spec in contract_specs()}
 
 
+def reject_unverified_counter(field_id, record):
+    """An unverified binding has no sample or frame, even in a successful batch."""
+    if record.get('reason') != 'source_unverified':
+        return False
+    spec = _specs_by_id().get(field_id)
+    if not spec or spec['group'] not in ('player_resources', 'enemy_counts'):
+        return False
+    record.update(collectionState='unavailable', sourceFrame=None, acceptedFrame=None)
+    return True
+
+
 def contract_value_paths(field_id, value):
     """Split composite state/nextWave values, never copy a scalar to two paths."""
     spec = _specs_by_id()[field_id]

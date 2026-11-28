@@ -1,0 +1,24 @@
+.gold-foil::after {
+  background-image: linear-gradient(113deg, transparent 39%, #f0a64d 46%, #fff2af 50%, #eeb459 53%, transparent 60%);
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  pointer-events: none;
+  opacity: 0;
+}
+.brand-wordmark-foil { position: relative; display: inline-flex; --foil-sweep-duration: 2s; }
+.brand-wordmark-foil::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  mask: var(--wordmark-mask) center / contain no-repeat;
+}
+@keyframes gold-foil-sweep {
+  from { background-position: 100% 0; opacity: 0; }
+  10%, 90% { opacity: .92; }
+  to { background-position: 0 0; opacity: 0; }
+}
+@keyframes gold-foil-rest { from, to { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .gold-foil::after { animation: gold-foil-sweep var(--foil-sweep-duration, 1s) linear; }
+  .gold-foil[data-foil-rest]::after { animation: gold-foil-rest var(--foil-rest) linear; }
+}

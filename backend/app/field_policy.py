@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from .contracts import contract_specs
+from .errors import code_for_reason
 
 if TYPE_CHECKING:
     from .custom_options import CustomOptions
@@ -378,17 +379,18 @@ class PolicyStore:
                 self.load_errors = [{'field': 'field_policy', 'message': '字段策略版本无效，使用默认值'}]
             else:
                 try:
-                    candidate = self._migrate_new_dependencies(stored.get('fields', {}))
+                    candidate = self._migrate_saved_fields(stored.get('fields', {}))
                     fields = self._validate(candidate)
                     self._snapshot = PolicySnapshot(0, MappingProxyType(fields))
                 except PolicyValidationError as error:
                     self.load_errors = error.errors
 
-    def _migrate_new_dependencies(self, candidate):
-        """Only absent new keys may initialize off; never reopen saved sources."""
+    def _migrate_saved_fields(self, candidate):
+        """Ignore retired keys on load only; never reopen saved sources."""
         if not isinstance(candidate, Mapping):
             return candidate
         result = dict(candidate)
+        result.pop('stage_global.shieldPoints', None)
         missing = {key for key, spec in FIELD_REGISTRY.items()
                    if spec.domain == 'stage_global' and key not in candidate}
         disabled = {key for key, incoming in candidate.items()
@@ -563,7 +565,8 @@ def collection_record(source_frame: int | None, latest_known_frame: int | None,
         raise ValueError(f'未知采集状态: {state}')
     return {'sourceFrame': source_frame, 'latestKnownFrame': latest_known_frame,
             'acceptedFrame': accepted_frame, 'generation': generation,
-            'collectionState': state, 'reason': reason}
+            'collectionState': state, 'reason': reason,
+            'code': code_for_reason(reason)}
 
 
 def field_status_text(entity, field_id: str) -> str | None:

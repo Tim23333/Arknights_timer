@@ -123,7 +123,8 @@ def summarize_custom_shields(buffs, enemy_id=''):
 
 if getattr(sys, 'frozen', False):
     # 打包模式: _MEIPASS 是每次启动重建的临时目录, 缓存放 exe 旁以便跨启动复用
-    CACHE_FILE = os.path.join(os.path.dirname(sys.executable), 'enemy_cache.pkl')
+    from backend.app.storage_paths import portable_root
+    CACHE_FILE = os.path.join(portable_root(), 'enemy_cache.pkl')
 else:
     CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'enemy_cache.pkl')
 

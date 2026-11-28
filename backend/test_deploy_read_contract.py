@@ -1,6 +1,6 @@
 """Deployment scan/poll data obey read validity, policy and history boundaries."""
 import os
-from types import SimpleNamespace
+from backend.runtime_test_support import RuntimeStub as SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -32,8 +32,8 @@ def test_initial_scan_binds_policy_before_locating_and_reading():
     reader.locate = locate
     worker = desktop_app.DeployScanWorker('unused', '127.0.0.1:16384', policy=policy)
     worker.stage.connect(seen.append, Qt.ConnectionType.DirectConnection)
-    with patch.object(desktop_app, 'MemCore', return_value=mc), \
-         patch.object(desktop_app, 'DeployTrackerReader', return_value=reader):
+    with patch('app.runtime.workers.MemCore', return_value=mc), \
+         patch('app.runtime.workers.DeployTrackerReader', return_value=reader):
         worker.run()
     reader._read_log_list.assert_not_called()
     reader._read_squad.assert_not_called()

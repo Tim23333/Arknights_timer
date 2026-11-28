@@ -1,0 +1,105 @@
+/* Primary disclosure: details.index-note > summary (title), then module content. */
+.index-note {
+  --note-overhang: 13px;
+  --note-sheet: #f5ede1;
+  --note-grain: url("/resources/images/ui/index-note-body.webp");
+  --note-ink: #504235;
+  --note-muted: #695949;
+  --note-rule: #c9bbab;
+  --note-control: rgb(255 251 244 / 35%);
+  --table-head-paper: var(--note-sheet);
+  --table-head-ink: var(--note-ink);
+  --table-stripe: transparent;
+  --table-hover: #e9ddcd;
+  --note-sprig-width: 108px;
+  min-width: 0;
+  border: 1px solid #c9b497;
+  border-radius: 2px;
+  color: var(--note-ink);
+  background: var(--note-sheet) var(--note-grain) left top / 560px 192px repeat;
+  box-shadow: 0 2px 4px #5239171a;
+  scroll-margin-top: 95px;
+}
+.index-note > summary {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 14px;
+  min-height: 49px;
+  padding: 8px 15px 8px calc(var(--note-sprig-width) - var(--note-overhang) + 8px);
+  list-style: none;
+  cursor: pointer;
+  color: #3e3026;
+  background: #f7edd9 url("/resources/images/ui/index-note-paper.webp") left top / 192px 108px repeat;
+}
+.index-note > summary::-webkit-details-marker { display: none; }
+.index-note > summary::before {
+  content: "";
+  position: absolute;
+  left: calc(0px - var(--note-overhang));
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--note-sprig-width);
+  aspect-ratio: 214 / 72;
+  background: url("/resources/images/ui/index-note-sprig.webp") center / contain no-repeat;
+}
+.index-note > summary > strong {
+  font: 700 16px/1.35 "Noto Serif CJK SC", "Songti SC", SimSun, serif;
+}
+.index-note[open] > summary { box-shadow: inset 0 -1px #c3ac8b; }
+.index-note > summary:focus-visible { outline: 2px solid #845626; outline-offset: -2px; }
+/* Let one continuous sheet show through the toolbar, table and secondary disclosures. */
+.index-note :is(.module-toolbar, .module-subbar, .table-shell, .table-column-tools,
+                .departed-panel, .raw-block, .rng-panel) {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.index-note :is(.module-subbar, .table-title, .pagination, .departed-panel, .raw-block) {
+  border-bottom: 1px solid var(--note-rule);
+}
+.index-note .data-table th:not([data-observed]), .index-note .rng-tables h3 {
+  background-color: var(--note-sheet);
+  background-image: var(--note-grain);
+  border-bottom-color: var(--note-rule);
+}
+.index-note :is(.global-fact, .stage-facts > div, .rng-meta, .rng-tables th) {
+  background-color: var(--note-control);
+  border-color: var(--note-rule);
+}
+.index-note :is(.rng-meta, .rng-tables th, .global-fact small, .stage-facts small) { color: var(--note-muted); }
+.index-note :where(.data-table) td { border-bottom-color: var(--note-rule); }
+.index-note :is(.check, .table-title strong, .table-column-tools, .frame-meta,
+                .module-subbar > span:last-child, .departed-panel > summary span) { color: var(--note-muted); }
+.index-note :is(.button, .pagination button, .pagination select, .pagination input,
+                .table-column-tools button, .departed-panel select, .number-setting input, .detail-button, .meta-frame) {
+  color: var(--note-ink);
+  background-color: var(--control-paper);
+  border-color: var(--note-rule);
+}
+.index-note :is(.button, .detail-button, .pagination button, .table-column-tools button):hover:not(:disabled) {
+  border-color: #a18a72;
+  background-color: #e9dccb;
+}
+.index-note .button.primary { color: #fffaf2; background-color: #7b6552; border-color: #7b6552; }
+.index-note .button.primary:hover:not(:disabled) { background-color: #695342; }
+.index-note .module-data > .module-toolbar:first-child { margin-top: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .index-note[open]::details-content { animation: index-note-reveal 180ms ease-out; }
+  @keyframes index-note-reveal {
+    from { opacity: 0; translate: 0 -3px; }
+    to { opacity: 1; translate: 0 0; }
+  }
+}
+@media (max-width: 660px) {
+  .index-note { --note-overhang: 8px; --note-sprig-width: 70px; scroll-margin-top: 105px; }
+  .index-note > summary { gap: 6px; padding-right: 9px; }
+}
+@media (forced-colors: active) {
+  .index-note, .index-note .data-table th:not([data-observed]), .index-note .rng-tables h3 { background-image: none; }
+  .index-note > summary { padding-left: 12px; background-image: none; }
+  .index-note > summary::before { display: none; }
+  .index-note[open] > summary { border-bottom: 1px solid CanvasText; }
+}
