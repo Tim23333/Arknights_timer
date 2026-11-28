@@ -1,0 +1,39 @@
+/* Established editor motion, scoped to the companion-owned layers. */
+/* A dialog panel travels a bounded distance. Let the transition reverse
+   from its current position when the user dismisses it during landing. */
+dialog[class*="dshwv-"].tl-motion-layer[data-state] > .tl-motion-panel { animation: none; }
+[class*="dshwv-"].tl-motion-layer[data-state] > .tl-motion-panel {
+  opacity: 1;
+  transform: translateY(0);
+  --dialog-drop: clamp(-64px, -6vh, -32px);
+  --dialog-spring: cubic-bezier(.2, .85, .28, 1.15);
+  transition: transform 440ms var(--dialog-spring), opacity 150ms ease-out;
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  [class*="dshwv-"].tl-motion-layer[data-state] > .tl-motion-panel {
+    /* Samples of a damped spring, with a single visible overshoot of 7%. */
+    --dialog-spring: linear(0, .097, .306, .539, .744, .899, .999, 1.052,
+      1.072, 1.070, 1.056, 1.039, 1.023, 1.011, 1.002, .997, .995, .995, .995, .997, 1);
+  }
+}
+@starting-style {
+  [class*="dshwv-"].tl-motion-layer[data-state="open"] > .tl-motion-panel {
+    opacity: 0;
+    transform: translateY(var(--dialog-drop));
+  }
+  dialog[class*="dshwv-"].tl-motion-layer[data-state="open"] > .tl-dialog-backdrop { opacity: 0; }
+}
+[class*="dshwv-"].tl-motion-layer[data-state="closing"] > .tl-motion-panel {
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: transform 140ms ease-out, opacity 140ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  [class*="dshwv-"].tl-motion-layer[data-state] > .tl-motion-panel {
+    transform: none;
+    --dialog-drop: 0px;
+    transition: opacity 140ms linear;
+  }
+}
+[class*="dshwv-"].tl-motion-layer[data-state="closing"] { pointer-events: none; }
+

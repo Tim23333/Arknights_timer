@@ -1,0 +1,80 @@
+.pet-menu {
+  position: fixed;
+  inset: auto; margin: 0;
+  width: min(232px, calc(100vw - 24px));
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 22px 12px 12px;
+  background:
+    linear-gradient(rgb(255 255 255 / 48%), rgb(255 255 255 / 48%)),
+    #f7edd9 url("/plugins/breeze/resources/index-note-paper.webp") left top / 192px 108px repeat;
+}
+.pet-menu::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  pointer-events: none;
+}
+.pet-menu header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 9px; }
+.pet-menu header strong { color: var(--breeze-ink); font-size: 23px; }
+.pet-menu #pet-dismiss {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #ba9989;
+  border-radius: 50%;
+  color: var(--breeze-ink);
+  background: #fffaf4;
+}
+.pet-menu #pet-dismiss:is(:hover, :focus-visible) {
+  border-color: var(--breeze-berry);
+  color: white;
+  background: var(--breeze-berry);
+}
+.pet-mode-switch {
+  min-width: 0;
+  margin: 0 0 10px;
+  padding: 5px 8px 8px;
+  border: 1px solid #c9beaf;
+  border-radius: 8px;
+}
+.pet-mode-switch legend { padding: 0 5px; color: var(--breeze-ink); font-size: 12px; font-weight: 700; }
+.pet-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.pet-links button { min-height: 36px; font-size: 13px; }
+.pet-links [aria-current="page"] { color: white; background: var(--breeze-berry); border-color: var(--breeze-berry); }
+
+.pet-menu button { color: var(--breeze-ink); background: var(--breeze-field); border: 1px solid #d5cbbd; border-radius: 6px; cursor: pointer; }
+.pet-menu button:focus-visible { outline: 2px solid var(--breeze-berry); outline-offset: 1px; }
+.pet-settings-entry { width: 100%; min-height: 32px; margin-top: 8px; }
+.dshwv-menu #pet-layout-transfer { margin: 8px 0; color: var(--breeze-ink); font-size: 12px; }
+#pet-layout-transfer summary { cursor: pointer; }
+#pet-layout-transfer p { max-width: 30ch; white-space: normal; line-height: 1.5; }
+#pet-import-status { font-size: 12px; overflow-wrap: anywhere; }
+body:has(dialog[open]) .dshwv-root { visibility: hidden; }
+@media print { .dshwv-root, .pet-menu { display: none; } }
+
+.pet-floating-clock {
+  position: fixed;
+  z-index: 9998;
+  box-sizing: border-box;
+  width: min(var(--clock-width, 220px), 100vw, calc(100dvh * 220 / 122));
+  aspect-ratio: 220 / 122;
+  padding: 12px 18px;
+  display: grid;
+  place-items: center;
+  container: breeze-clock / size;
+  border: 4px solid var(--breeze-ink);
+  border-radius: 50%;
+  background: var(--breeze-paper);
+  box-shadow: 0 3px 10px #50373524;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.pet-floating-clock:active { cursor: grabbing; }
+.pet-floating-clock:focus-visible { outline: 2px solid var(--breeze-berry); }
+.pet-floating-clock[hidden] { display: none; }
+@media print { .pet-floating-clock { display: none; } }
