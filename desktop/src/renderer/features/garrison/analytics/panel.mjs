@@ -306,12 +306,11 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
     const sampleCoverage = {
       old: '当前保留同一回合的上一次有效样本。',
       interrupted: '保留最近一次有效统计。结算状态待确认。',
-      phase: '已收到当前回合和阶段。扣血、漏怪、协防和 Boss 伤害需要相应采样才会填入。',
     }[mode];
     const coverage = [sampleCoverage, protocolFailure(value?.capture?.protocol_status, value?.capture?.protocol_code)]
       .filter(Boolean).join(' ');
     const labelNode = get('report-source'), coverageMessage = get('report-coverage');
-    const hideSource = mode === 'waiting' || mode === 'current' || mode === 'ended';
+    const hideSource = ['waiting', 'phase', 'current', 'ended'].includes(mode);
     if (labelNode.hidden !== hideSource) labelNode.hidden = hideSource;
     if (labelNode.textContent !== label) labelNode.textContent = label;
     if (coverageMessage.hidden !== !coverage) coverageMessage.hidden = !coverage;

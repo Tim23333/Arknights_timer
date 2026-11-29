@@ -201,10 +201,19 @@ async function run(name, states) {
       const enclosingScroll = locator.locator('xpath=ancestor::*[contains(concat(" ",normalize-space(@class)," ")," table-scroll ")][1]');
       const options = {path:path.join(out,'1280-'+name+'-'+label+'.png'),animations:'disabled',caret:'hide'};
       if (await enclosingScroll.count()) {
-        // Wide rows can extend outside their scrollport, into unrelated desktop artwork.
-        const row = await locator.boundingBox(), viewport = await enclosingScroll.boundingBox();
-        const x = Math.max(row.x, viewport.x);
-        await page.screenshot({...options, clip:{x,y:row.y,width:Math.min(row.x+row.width,viewport.x+viewport.width)-x,height:row.height}});
+        // Fonts, portraits and the expanded row can move the target after the
+        // initial scroll. Measure both axes from the same settled layout.
+        const clip = await locator.evaluate(node => {
+          node.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+          const row = node.getBoundingClientRect();
+          const port = node.closest('.table-scroll').getBoundingClientRect();
+          const x = Math.ceil(Math.max(0,row.left,port.left));
+          const y = Math.ceil(Math.max(0,row.top,port.top));
+          return {x, y, width:Math.floor(Math.min(innerWidth,row.right,port.right))-x,
+            height:Math.floor(Math.min(innerHeight,row.bottom,port.bottom))-y};
+        });
+        assert.ok(clip.width > 0 && clip.height > 0, `${name} ${label}: ${JSON.stringify(clip)}`);
+        await page.screenshot({...options, clip});
       } else await locator.screenshot(options);
     };
     await snap(bossName,'boss-forecast');
@@ -342,6 +351,10 @@ async function run(name, states) {
     await page.emulateMedia({reducedMotion:'reduce'});
     await page.waitForFunction(()=>document.querySelector('.beta-round-frame').hasAttribute('data-paused'));
     assert.equal(await frame.locator('.beta-meteor-star').first().isVisible(),false);
+    stream.send({...states.alpha, betaReport:null});
+    await page.waitForFunction(()=>document.getElementById('beta-report-source').textContent.includes('等待战报统计'));
+    assert.equal(await sourceLabel.isVisible(), false);
+    assert.equal(await coverage.isVisible(), false);
     await checkProtocolSettings(page,stream);
     assert.deepEqual(errors,[]);
     return {eighth,missing,bossName:'歼灭机甲',full,partial,reset,reportRounds:15,errors};
