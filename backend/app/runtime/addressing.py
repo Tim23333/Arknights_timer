@@ -1,7 +1,11 @@
 """AddressingRuntime orchestration, independent of native window controls."""
 
 from __future__ import annotations
+import logging
+import math
+
 from tools.enemy_health.guest_addressing import GuestBattleClock
+from ..errors import code_for_reason
 
 from .common import AUTO_REFRESH_STEP_TIMEOUT_MS
 from .common import GUEST_READY_TIMEOUT_MS
@@ -10,8 +14,20 @@ from .common import STAGE_READY_POLL_MS
 from .common import STAGE_READY_STABLE_SAMPLES
 from .common import _tlog
 from PySide6.QtCore import QTimer
-import math
 from .workers import GuestAddressWorker
+
+_LOG = logging.getLogger(__name__)
+_CLOCK_FIELDS = ('battle.connected', 'battle.gameTime', 'battle.fixedFrame')
+_PENDING_SCENES = {'no_active_battle', 'scene_pending', 'scene_transition', 'battle_not_ready',
+                   'confirming_battle', 'awaiting_owner_ack', 'awaiting_observation',
+                   'awaiting_clock_sample', 'awaiting_clock_publication'}
+
+
+def _release_guest_clock(clock: GuestBattleClock) -> None:
+    try:
+        clock.close()
+    except Exception:
+        _LOG.warning("旧时钟连接释放失败", exc_info=True, extra={'evt': 'runtime.addressing.release'})
 
 
 class AddressingRuntime:
@@ -118,31 +134,82 @@ class AddressingRuntime:
         once: bool = False,
     ) -> None:
         """主线程：处理 guest 定位结果（由 Signal 从后台线程调度）。"""
-        self._guest_addressing_active = False
         if gen != self._guest_addressing_gen:
             if clock is not None:
-                try:
-                    clock.close()
-                except Exception:
-                    pass
+                _release_guest_clock(clock)
             return
+        self._guest_addressing_active = False
         if ok and clock is not None:
             clock.require_lifecycle_ack()
-            old_clock, self._guest_clock = (self._guest_clock, clock)
+            old_clock = self._guest_clock
             self._provider.configure_guest(clock)
+            self._guest_clock = clock
+            self._guest_verifying_gen = gen
             if old_clock is not None and old_clock is not clock:
-                try:
-                    old_clock.close()
-                except Exception:
-                    pass
+                _release_guest_clock(old_clock)
             if self._toast is not None:
-                self._toast.show("自动寻址成功，已启用 guest 时钟", semantic="success")
+                self._toast.show("已定位，等待游戏时钟和逻辑帧", semantic="info")
+            QTimer.singleShot(GUEST_READY_TIMEOUT_MS, self, lambda: self._guest_verification_timeout(gen, clock))
         else:
             if not once:
+                # Suspend this attempt without changing the next startup preference.
                 self._auto_addressing_enabled = False
+            code = 'CAPTURE.SOURCE_UNAVAILABLE'
+            _LOG.warning("自动寻址失败：%s", (err or "无法连接模拟器")[:200],
+                         extra={'evt': 'runtime.addressing.locate', 'code': code})
             if self._toast is not None:
-                _tlog("自动寻址失败:", err or "无法连接模拟器")
-                self._toast.show("自动寻址失败", level="error", semantic="error")
+                self._toast.show("自动寻址失败", level="error", semantic="error", code=code)
+
+    def _awaiting_guest_sample(self, gen: int, clock: GuestBattleClock) -> bool:
+        return (not self._closing and self._general_enabled and self._guest_clock is clock
+                and self._guest_addressing_gen == gen == self._guest_verifying_gen)
+
+    def _guest_verification_timeout(self, gen: int, clock: GuestBattleClock) -> None:
+        if not self._awaiting_guest_sample(gen, clock):
+            return
+        cause = clock.verification_status()
+        policy = self._field_policy.snapshot()
+        if not all(policy.enabled(field) for field in _CLOCK_FIELDS):
+            cause, reason, code = 'not_collected', "请开启连接状态、游戏时钟和逻辑帧的采集", 'CAPTURE.NOT_COLLECTED'
+        elif not all(policy.enabled(field, 'display') for field in _CLOCK_FIELDS):
+            cause, reason, code = 'display_disabled', "请开启连接状态、游戏时钟和逻辑帧的显示", None
+        else:
+            if cause in _PENDING_SCENES:
+                code = 'CAPTURE.SCENE_PENDING'
+            elif cause in ('short_read', 'decode_failed', 'lifecycle_read_failed'):
+                code = 'CAPTURE.READ_FAILED'
+            else:
+                code = code_for_reason(cause) or 'CAPTURE.SOURCE_UNAVAILABLE'
+            reason = {
+                "no_active_battle": "等待进入关卡，尚未读到游戏时钟",
+                "game_process_changed": "游戏进程已更换，请重新寻址",
+                "clock_binding_lost": "游戏时钟连接已失效，请重新寻址",
+                "binding_invalid": "关卡状态校验未通过，尚未读到游戏时钟",
+                "unsupported_layout": "当前版本的关卡状态无法确认，尚未读到游戏时钟",
+            }.get(cause, "尚未读到游戏时钟和逻辑帧，继续等待")
+        informational = code in (None, 'CAPTURE.SCENE_PENDING', 'CAPTURE.NOT_COLLECTED')
+        level = 'info' if informational else 'warn'
+        _LOG.log(logging.INFO if informational else logging.WARNING, "%s（%s）", reason, cause,
+                 extra={'evt': 'runtime.addressing.verify', 'code': code})
+        if self._toast is not None:
+            self._toast.show(reason, semantic=level, level=level, code=code)
+
+    def _confirm_guest_clock(self, gen: int, clock: GuestBattleClock, session: str) -> None:
+        if not self._awaiting_guest_sample(gen, clock):
+            return
+        api = self._websocket_api
+        if api is None or api.session_id != session:
+            return
+        # Use the same display projection as the local HTTP state and clock stream.
+        _, sample = api.wait_local_update('clock', -1, timeout=0)
+        if not sample or sample.get('meta', {}).get('sessionId') != session or sample.get('connected') is not True:
+            return
+        frame, seconds = sample.get('fixedFrame'), sample.get('gameTime')
+        if type(frame) is not int or frame < 0 or type(seconds) not in (int, float) or not math.isfinite(seconds):
+            return
+        self._guest_verifying_gen = None
+        if self._toast is not None:
+            self._toast.show("自动寻址成功，已读到游戏时钟和逻辑帧", semantic="success")
 
     def _adb_serial_or_default(self) -> str:
         """返回 guest 寻址用的 adb serial（沿用 enemy_reader 配置，回落到 config.json）。

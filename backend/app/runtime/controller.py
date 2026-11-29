@@ -73,6 +73,7 @@ class BackendRuntime(
     gameTimeReset = Signal()
     battleLifecycle = Signal(object, str, object)
     guestRelocateRequested = Signal()
+    guestSamplePublished = Signal(int, object, str)
     websocketServiceStatus = Signal(dict)
     garrisonSnapshotChanged = Signal()
     garrisonProtocolChanged = Signal()
@@ -121,10 +122,12 @@ class BackendRuntime(
         self.gameTimeReset.connect(self._on_game_time_reset_main)
         self.battleLifecycle.connect(self._on_battle_lifecycle)
         self.guestRelocateRequested.connect(self._maybe_relocate_guest_clock)
+        self.guestSamplePublished.connect(self._confirm_guest_clock, Qt.ConnectionType.QueuedConnection)
         self.websocketServiceStatus.connect(self._on_websocket_service_status)
         self.rngRuntimeStatus.connect(self._on_rng_runtime_status)
         self._guest_clock = None
         self._guest_addressing_gen = 0
+        self._guest_verifying_gen = None
         self._guest_addressing_active = False
         self._guest_worker = None
         self._websocket_api = None

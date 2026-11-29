@@ -1006,18 +1006,17 @@ class WebSocketApi:
                 result[topic]["rateHz"] = min(result[topic]["rateHz"], 5.0)
         return result
 
-    def publish_timer(self, cache: dict[str, Any], *, source_session_id: str | None = None) -> None:
+    def publish_timer(self, cache: dict[str, Any], *, source_session_id: str | None = None) -> bool:
         expected_session = self.session_id if source_session_id is None else source_session_id
         # All three accepted views commit as one operation against begin_session.
         # Existing helpers use this same RLock; no game/device IO occurs here.
         with self._lock:
-            if expected_session == self._session_id:
-                self._publish_timer_locked(cache, expected_session)
+            return expected_session == self._session_id and self._publish_timer_locked(cache, expected_session)
 
     def _publish_timer_locked(self, cache, expected_session):
         timer = copy.deepcopy(cache)
         if timer.get("policy_generation", self._policy_provider().generation) != self._policy_provider().generation:
-            return
+            return False
         with self._lock:
             current_state = self._snapshots.get("battle", {}).get("state", "unknown")
         update = {
@@ -1048,7 +1047,7 @@ class WebSocketApi:
             for spec in FIELD_REGISTRY.values() if spec.domain == "battle" and spec.group == "timer"}
         self._merge_battle(update)
         if expected_session != self._session_id:
-            return
+            return False
         self._refresh_global_clock(update, policy)
         with self._local_changed:
             if (expected_session == self._session_id
@@ -1059,6 +1058,8 @@ class WebSocketApi:
                 self._local_clock = self._project_topic('battle', update, policy, 'collect')
                 self._local_revisions['clock'] += 1
                 self._local_changed.notify_all()
+                return True
+        return False
 
     def _refresh_global_clock(self, clock, policy):
         """Reuse the accepted main clock even while shared entity IO is stopped.

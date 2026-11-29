@@ -106,6 +106,7 @@ class GuestBattleClock:
         self._consecutive_fails = 0
         #: 最近一次 locate() 失败的原因（诊断用）
         self.last_error: str = ""
+        self.last_read_reason: str | None = None
         self.lifecycle = None
         self.lifecycle_tracker = None
         self._lifecycle_due = 0.0
@@ -121,6 +122,7 @@ class GuestBattleClock:
         self._lifecycle_require_ack = False
         self._lifecycle_ack = None
         self._lifecycle_channel = None
+        self._scene_observation = 'awaiting_observation'
         self._closed = False
 
     # ---------- 定位 ----------
@@ -257,6 +259,18 @@ class GuestBattleClock:
                 return []
             before = (self.lifecycle_tracker.ready, self.lifecycle_tracker.active)
             events = self.lifecycle_tracker.observe(value)
+            if value is None:
+                self._scene_observation = 'observation_failed'
+            elif value['transiting']:
+                self._scene_observation = 'scene_transition'
+            elif value['battle'] is None:
+                self._scene_observation = 'no_active_battle'
+            elif not value['ready']:
+                self._scene_observation = 'battle_not_ready'
+            elif not self.lifecycle_tracker.ready:
+                self._scene_observation = 'confirming_battle'
+            else:
+                self._scene_observation = 'battle_ready'
             if events:
                 self._lifecycle_battle_revision += 1
             # Retry the owner handoff after a transient invalid observation.
@@ -275,6 +289,31 @@ class GuestBattleClock:
 
     def lifecycle_ready(self):
         return self.lifecycle_token(require_ack=False) is not None
+
+    def verification_status(self) -> str:
+        """Describe the latest existing observation without reading the device."""
+        with self._lifecycle_lock:
+            if not self.static_fields:
+                return 'clock_binding_lost'
+            read_reason = getattr(self, 'last_read_reason', None)
+            if read_reason in ('short_read', 'decode_failed'):
+                return read_reason
+            if self.lifecycle is None:
+                return 'awaiting_clock_sample'
+            error = self.lifecycle_error
+            if error:
+                # Only existing stable reason codes may reach diagnostic logs.
+                if error.isascii() and len(error) <= 64 and error.replace('_', '').isalpha():
+                    return error
+                return 'lifecycle_read_failed'
+            if self._scene_observation != 'battle_ready':
+                return self._scene_observation
+            if time.monotonic() - self._lifecycle_sampled >= 1.0:
+                return 'observation_stale'
+            identity = (self._lifecycle_battle_revision, self.lifecycle_tracker.active)
+            if self._lifecycle_require_ack and self._lifecycle_ack != identity:
+                return 'awaiting_owner_ack'
+            return 'awaiting_clock_publication'
 
     def lifecycle_token(self, *, require_ack=True):
         """Non-IO validity token, invalidated on unknown/exit/new battle/close."""
@@ -313,23 +352,29 @@ class GuestBattleClock:
             视为地址失效（游戏进程可能已重启），需重新 locate()。
         """
         if self._closed or not self.static_fields:
+            self.last_read_reason = 'clock_binding_lost'
             self.last_error = "static_fields 未锁定（需先 locate()）"
             return None
         token = self.lifecycle_token() if self.lifecycle is not None else None
         if self.lifecycle is not None and token is None:
             # Known menu/exit or unknown lifecycle must not publish the static
             # clock left behind by the previous battle as a current reading.
+            self.last_read_reason = 'scene_pending'
             self.last_error = '等待当前关卡就绪或生命周期读取确认'
             return None
+        self.last_read_reason = None
         raw = self.mc.read(self.frame_addr, self.CLOCK_READ_SIZE)
         if self._closed or (self.lifecycle is not None and token != self.lifecycle_token()):
+            self.last_read_reason = 'scene_pending'
             self.last_error = '时钟读取期间关卡状态失效或变化'
             return None
         if not raw or len(raw) < self.CLOCK_READ_SIZE:
+            self.last_read_reason = 'short_read'
             self.last_error = f"时钟块读取失败（frame_addr={hex(self.frame_addr)}）"
             return self._on_read_fail()
         decoded = self._decode_clock_snapshot(raw)
         if decoded is None:
+            self.last_read_reason = 'decode_failed'
             self.last_error = "时钟块解码失败（time 越界）"
             return self._on_read_fail()
         self._consecutive_fails = 0

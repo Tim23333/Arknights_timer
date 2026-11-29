@@ -14,6 +14,7 @@ import logging
 import math
 import socket
 import threading
+from time import monotonic
 from .workers import GuestAddressWorker
 
 
@@ -259,6 +260,7 @@ class LifecycleRuntime:
 
     def _memory_worker(self) -> None:
         failed = False
+        next_verification = 0.
         while not self._stop_event.is_set():
             if not self._general_enabled:
                 self._stop_event.wait(0.25)
@@ -267,11 +269,17 @@ class LifecycleRuntime:
                 api = self._websocket_api
                 source_session = api.session_id if api is not None else None
                 self._provider.set_capture_policy(self._field_policy.snapshot())
-                self._provider.refresh_sample()
+                verifying = getattr(self, "_guest_verifying_gen", None)
+                reader = self._guest_clock
+                sampled = self._provider.refresh_sample()
                 if api is not None and self._general_enabled:
-                    api.publish_timer(
+                    published = api.publish_timer(
                         self._provider.get_game_data(), source_session_id=source_session
                     )
+                    if (verifying is not None and published and sampled['ok'] and reader is self._guest_clock
+                            and verifying == self._guest_addressing_gen and monotonic() >= next_verification):
+                        next_verification = monotonic() + .25
+                        self.guestSamplePublished.emit(verifying, reader, source_session)
                 clock = self._guest_clock
                 if (
                     self._auto_addressing_enabled

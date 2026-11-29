@@ -324,6 +324,71 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.window._guest_worker = None
         self.window._guest_addressing_active = False
 
+    def test_guest_success_requires_a_current_published_pair_and_accepts_paused_zero(self):
+        clock = Mock()
+        clock.last_read_reason = 'scene_pending'
+        clock.verification_status.return_value = 'no_active_battle'
+        clock.read_battle_clock.return_value = None
+        gen = self.window._guest_addressing_gen
+        with patch.object(self.window._toast, 'show') as notice:
+            self.window._on_guest_addressed(gen, True, '', clock, once=True)
+            self.assertEqual(notice.call_args.kwargs['semantic'], 'info')
+            self.window._provider.set_capture_policy(self.window._field_policy.snapshot())
+            self.assertFalse(self.window._provider.refresh_sample()['ok'])
+            api = self.window._websocket_api
+            api.publish_timer(self.window._provider.get_game_data())
+            self.window._confirm_guest_clock(gen, clock, api.session_id)
+            self.assertNotEqual(notice.call_args.kwargs['semantic'], 'success')
+            for reason in ('no_active_battle', 'awaiting_clock_publication', 'short_read'):
+                with self.subTest(reason=reason), self.assertLogs('app.runtime.addressing', level='INFO') as events:
+                    clock.verification_status.return_value = reason
+                    self.window._guest_verification_timeout(gen, clock)
+                    expected = 'CAPTURE.READ_FAILED' if reason == 'short_read' else 'CAPTURE.SCENE_PENDING'
+                    self.assertEqual(events.records[-1].code, expected)
+                    self.assertEqual(notice.call_args.kwargs['code'], expected)
+                    self.assertEqual(notice.call_args.kwargs['semantic'], 'warn' if reason == 'short_read' else 'info')
+            disconnected = {'meta': {'sessionId': api.session_id}, 'connected': False,
+                            'gameTime': 0., 'fixedFrame': 0}
+            with patch.object(api, 'wait_local_update', return_value=(1, disconnected)):
+                self.window._confirm_guest_clock(gen, clock, api.session_id)
+            self.assertEqual(self.window._guest_verifying_gen, gen)
+            clock.read_battle_clock.return_value = (0, 0.0)
+            self.window._confirm_guest_clock(gen, clock, 'stale-session')
+            self.window._confirm_guest_clock(gen, object(), api.session_id)
+            self.window._confirm_guest_clock(gen - 1, clock, api.session_id)
+            self.assertNotEqual(notice.call_args.kwargs['semantic'], 'success')
+            # Exercise the actual memory-worker -> accepted local clock -> queued
+            # Qt confirmation. The API check must work with the external WS off.
+            stop = Mock()
+            stop.is_set.side_effect = (False, True)
+            with patch.object(self.window, '_stop_event', stop):
+                worker = threading.Thread(target=self.window._memory_worker)
+                worker.start()
+                worker.join(timeout=2)
+                self.assertFalse(worker.is_alive())
+            public = self.request('api/state')['clock']
+            self.assertEqual((public['gameTime'], public['fixedFrame']), (0.0, 0))
+            self.assertEqual(notice.call_args.kwargs['semantic'], 'success')
+            self.window._confirm_guest_clock(gen, clock, api.session_id)
+            self.assertEqual(sum(c.kwargs['semantic'] == 'success' for c in notice.call_args_list), 1)
+
+    def test_guest_clock_diagnostics_follow_reason_across_message_changes(self):
+        clock = Mock()
+        clock.read_battle_clock.return_value = None
+        clock.last_error = '诊断说明已经更新'
+        provider = self.window._provider
+        provider.configure_guest(clock)
+        provider.set_capture_policy(self.window._field_policy.snapshot())
+        clock.last_read_reason = 'scene_pending'
+        with self.assertNoLogs('app.services.timer_provider', level='WARNING'):
+            self.assertFalse(provider.refresh_sample()['ok'])
+        clock.last_read_reason = 'short_read'
+        with self.assertLogs('app.services.timer_provider', level='WARNING') as events:
+            self.assertFalse(provider.refresh_sample()['ok'])
+            self.assertFalse(provider.refresh_sample()['ok'])
+        self.assertEqual([(entry.evt, entry.code) for entry in events.records],
+                         [('runtime.clock.read', 'CAPTURE.READ_FAILED')])
+
     def test_manual_auto_address_failure_preserves_existing_auto_mode(self):
         # A failed manual retry must not turn off the user's persistent mode
         # or discard a clock already adopted by an earlier successful scan.
@@ -333,11 +398,27 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.window._guest_clock = old_clock
         self.window._on_guest_addressed(self.window._guest_addressing_gen, False,
                                         '测试失败', None, once=True)
-        self.assertTrue(self.window._auto_addressing_enabled)
+        self.runtime.refresh()
+        notification = self.request('api/state')['notifications']['items'][-1]
+        self.assertEqual((notification['text'], notification['code']), ('自动寻址失败', 'CAPTURE.SOURCE_UNAVAILABLE'))
         self.assertTrue(self.window._auto_addressing_enabled)
         self.assertTrue(self.window._custom_options.get('auto_addressing', 'enabled'))
         self.assertIs(self.window._guest_clock, old_clock)
         self.window._guest_clock = None
+
+    def test_failed_automatic_addressing_preserves_startup_preference(self):
+        stale_clock = Mock()
+        self.window._guest_addressing_active = True
+        self.window._on_guest_addressed(self.window._guest_addressing_gen - 1, True, '', stale_clock)
+        stale_clock.close.assert_called_once()
+        self.assertTrue(self.window._guest_addressing_active)
+        self.window._on_guest_addressed(self.window._guest_addressing_gen, False, '未连接', None)
+        self.assertTrue(self.window._custom_options.get('auto_addressing', 'enabled'))
+        with patch('app.runtime.addressing.GuestAddressWorker') as worker, \
+             patch.object(self.window, '_connect_scan_worker'):
+            self.window._start_auto_addressing_if_checked()
+            worker.return_value.start.assert_called_once_with()
+        self.window._guest_worker = None
 
     def test_character_overview_merges_retired_history_and_obeys_policy(self):
         # ROOT CAUSE: the WebUI overview was raw JSON and omitted the desktop
