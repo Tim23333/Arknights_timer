@@ -197,6 +197,8 @@ class GarrisonCapture:
         self._names = None
         self._refresh_counts = RefreshCounts()
         self._metrics = None
+        self._capture_rate = CaptureRate()
+        self.record_operations = None
         self._operations = LocalOperations()
         self._frames = CombatFrames()
         self._forecast = EnemyForecast(self._enemy_name)
@@ -236,6 +238,10 @@ class GarrisonCapture:
         with self._lock:
             self._notification_pending = False
             return self._snapshot
+
+    def operations_report(self):
+        with self._lock:
+            return dict(self._metrics) if self._metrics is not None else None
 
     def operations_metrics(self):
         with self._lock:
@@ -484,7 +490,7 @@ class GarrisonCapture:
         self._save_report(value, False, next(self._archive_revisions), deferred)
 
     def _set(self, generation, status, *, reason=None, code=None, value=None,
-             session=None, metrics=None, meta_extra=None):
+             session=None, metric_round=None, meta_extra=None):
         archive = None
         if value is not None:
             self._prepare_report_resume(generation, session, value.get('stageId'), value.get('stageSeed'),
@@ -500,7 +506,11 @@ class GarrisonCapture:
                 ))
             if value is None and self.report_store is not None:
                 self.report_store.shop_history.interrupt()
-            self._metrics = metrics
+            if metric_round is None:
+                self._capture_rate.interrupt(self.record_operations)
+                self._metrics = None
+            else:
+                self._metrics = self._capture_rate.observe_round(**metric_round, on_report=self.record_operations)
             if value is not None:
                 seed = value.pop('stageSeed', None)
                 self._protocol_stage_seed = seed if type(seed) is int else None
@@ -909,7 +919,9 @@ class GarrisonCapture:
         chess_scope = preview_scope = shop_scope = None
         refreshes = self._refresh_counts
         refreshes.break_observation()
-        rate = None
+        # A relaunched sampler begins a separate observation segment, including when
+        # it binds to the same live process and its frame watermark can be retained.
+        connection = object()
         while not self._cancelled(generation):
             started = perf_counter()
             process.stdin.write('sample\n')
@@ -931,7 +943,6 @@ class GarrisonCapture:
                   or any(type(value.get(field)) is not int for field in ('phase', 'round'))):
                 raise ContractError('CONTRACT.SCHEMA_INVALID', '卫戍引擎样本身份或回合字段无效')
             if value.get('error'):
-                rate = None
                 refreshes.break_observation()
                 if self._scene_pending_since is None:
                     self._scene_pending_since = monotonic()
@@ -969,24 +980,32 @@ class GarrisonCapture:
                     session = self._session
                     self._frames.update(session, value)
                     _apply_formation(value)
-                    scope = (*self._frames.scope, value['_clockEpoch'])
+                    # CombatFrames scopes display caches by phase. The same seat's
+                    # guarded battle clock can continue across pause/resume.
+                    scope = (session, value['round'], value.get('observedSeatCode'))
                     if replaced is not None:
                         self._save_report(*replaced, deferred)
-                metrics = None
-                if enemy_bound and value['phase'] in COMBAT_PHASES:
-                    if rate is None:
-                        rate = CaptureRate()
+                metric_round = None
+                phase = value['phase']
+                if enemy_bound and phase in COMBAT_PHASES:
                     enemies = value.get('battleEnemies')
-                    # A repeated frame in this verified combat phase contributes no new frame.
-                    metrics = rate.observe_round(
-                        scope, started=started, finished=perf_counter(),
-                        frame=source_frame(enemies),
-                        consistent=enemies is not None, usable=enemies is not None, paused=False)
-                else:
-                    rate = None
+                    metric_round = dict(
+                        identity=scope, policy=(connection, phase), mode='combat',
+                        clock_epoch=value['_clockEpoch'], clock_frame=source_frame(value.get('battleClock')),
+                        started=started, finished=perf_counter(), frame=source_frame(enemies),
+                        consistent=enemies is not None, usable=enemies is not None, paused=None)
+                elif phase not in COMBAT_PHASES:
+                    phase_mode = ('preparation' if phase in PREPARATION_PHASES else
+                                  {0: 'waiting', 1: 'waiting', 7: 'settlement', 8: 'finished',
+                                   9: 'paused', 100: 'waiting'}.get(phase, 'unknown'))
+                    metric_round = dict(
+                        identity=scope, policy=(connection, phase), mode=phase_mode, frame_expected=False,
+                        started=started, finished=perf_counter(), frame=None,
+                        consistent=False, usable=False, paused=None)
                 if value['phase'] == 8:
                     self._decorate(value)
-                    self._set(generation, 'waiting', reason='scene_finished', value=value, session=session)
+                    self._set(generation, 'waiting', reason='scene_finished', value=value, session=session,
+                              metric_round=metric_round)
                     return False
                 retry_optional = False
                 if value['phase'] in PREPARATION_PHASES and value.get('previewUnits') is None:
@@ -1018,7 +1037,7 @@ class GarrisonCapture:
                     missing_chess_since = None
                 self._decorate(value)
                 refreshes.observe(session, value)
-                self._set(generation, 'active', value=value, session=session, metrics=metrics)
+                self._set(generation, 'active', value=value, session=session, metric_round=metric_round)
                 if retry_optional:
                     return True
                 if not enemy_bound and value['phase'] in COMBAT_PHASES:

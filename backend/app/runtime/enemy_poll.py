@@ -4,6 +4,7 @@ from __future__ import annotations
 from tools.enemy_health import EnemyReader
 
 from ..contracts import reject_unverified_counter
+from ..field_policy import FIELDS_BY_DOMAIN
 from ..services.departure_history import DepartureHistory
 from .common import ENEMY_POLL_SEC
 from .common import _tlog
@@ -70,6 +71,7 @@ class EnemyPollWorker(QThread, EnemyDetailSampling):
             )
         self._active_policy = None
         self._capture_signature = None
+        self._require_character_metrics = character_reader is not None
         self._external_detail_lock = threading.Lock()
         self._external_detail_due = 0.0
         self._external_detail_loading = False
@@ -92,6 +94,7 @@ class EnemyPollWorker(QThread, EnemyDetailSampling):
         self._deadline_misses = 0
         self._effective_frames = EffectiveFrameMetrics()
         self._capture_rate = CaptureRate()
+        self.record_operations = None
 
     def take_latest_snapshot(self):
         """GUI 只取最新帧；忙碌期间产生的旧帧不会在 Qt 队列中堆积。"""
@@ -136,11 +139,15 @@ class EnemyPollWorker(QThread, EnemyDetailSampling):
         if policy is not None:
             # A policy is fixed for the complete enemy+character frame. Invalidate
             # before executing the old device plan, not after disabled reads occur.
-            if self._capture_signature != policy.collected_ids:
+            collected_ids = policy.collected_ids
+            if self._capture_signature != collected_ids:
                 if channel is not None and hasattr(channel, "clear_frame_prefetch"):
                     channel.clear_frame_prefetch()
                 self._stage_global_reader.clear_capture_plan()
-                self._capture_signature = policy.collected_ids
+                self._capture_signature = collected_ids
+                self._require_character_metrics = any(
+                    spec.id in collected_ids for spec in FIELDS_BY_DOMAIN["character"]
+                )
                 with self._detail_lock:
                     self._detail_heavy_cache = None
                 with self._character_detail_lock:
@@ -436,6 +443,8 @@ class EnemyPollWorker(QThread, EnemyDetailSampling):
                 ):
                     frame_retries += 1
                     snap = self._collect_complete_snapshot()
+                if self.isInterruptionRequested():
+                    break
                 snap["frame_retries"] = frame_retries
                 snap["pause_retries"] = (
                     frame_retries if snap.get("paused_snapshot") else 0
@@ -463,9 +472,10 @@ class EnemyPollWorker(QThread, EnemyDetailSampling):
                 snap["io_metrics"] = io_metrics
                 snap["capture_metrics"] = self._capture_rate.observe(
                     snap,
-                    require_character=self.character_reader is not None,
+                    require_character=self._require_character_metrics,
                     started=t0,
                     finished=finished,
+                    on_report=self.record_operations,
                 )
                 snap["full_60hz"] = bool(
                     snap.get("strict_60hz")
@@ -499,6 +509,7 @@ class EnemyPollWorker(QThread, EnemyDetailSampling):
                     # 不补发已经错过的历史帧；从当前时刻重新建立 60Hz 截止线。
                     next_deadline = time.perf_counter()
         finally:
+            self._capture_rate.interrupt(self.record_operations)
             if winmm:
                 winmm.timeEndPeriod(1)
             if (

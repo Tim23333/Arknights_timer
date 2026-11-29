@@ -380,6 +380,9 @@ class LifecycleRuntime:
         self._auto_refresh_wait_gen += 1
         self._stage_reset_wait_gen += 1
         self._source_epoch = getattr(self, "_source_epoch", 0) + 1
+        metrics = getattr(self, '_operations_history', None)
+        if metrics is not None:
+            metrics.end('general')
         self._webui_runtime_snapshot = {}
         history = getattr(self, "_departure_history", None)
         if history is not None and (not ended):

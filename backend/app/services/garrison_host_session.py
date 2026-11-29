@@ -224,7 +224,8 @@ class _OwnedConnection(ProtocolAnalysis):
 class HostSession:
     """One writer. Only a FULL_STATE from an owned flow can establish a match."""
 
-    def __init__(self, *, shop_history=None):
+    def __init__(self, *, shop_history=None, message_rate=None):
+        self._message_rate = message_rate
         self._connections = OrderedDict()
         self._retired = deque(maxlen=32)
         self._closed = deque(maxlen=4)
@@ -304,6 +305,8 @@ class HostSession:
             self._suspended = None
         if self._active is None or self._active is not connection:
             return
+        if self._message_rate is not None:
+            self._message_rate.disconnect()
         final = self.snapshot()
         connection.capture_closed(reason, {})
         if final is not None:
@@ -403,6 +406,8 @@ class HostSession:
             self._promote_standby()
         else:
             self._connections[flow].expire(now)
+        if self._message_rate is not None and self._active is not None and not self._active.has_verified_scope:
+            self._message_rate.disconnect()
         return version != self._version
 
     def _advanced(self, event):
@@ -555,6 +560,8 @@ class HostSession:
 
     def _applied(self, event):
         kind = event['kind']
+        if self._message_rate is not None:
+            self._message_rate.observe(self._active.scope.phase, complete=not event.get('scene_report_error'))
         if kind == 'preparation_pieces' and event['seat'] != self._active.scope.seat:
             return
         if kind in ('boss_uplink', 'boss_rank') and not any(step['rows'] for step in event['steps']):

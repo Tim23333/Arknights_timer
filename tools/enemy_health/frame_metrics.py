@@ -1,13 +1,17 @@
 """Bounded worker-local diagnostics, separate from loop Hz and the WS contract.
 
 Accepted means the domain's read and enclosing frame guard succeeded, not that
-every individual field is available. Mixed pause/running windows are explicitly
-labelled; their wall-time rate must not be reported as a running-only rate.
+every individual field is available. Operations windows end at each observed
+state transition so running rates exclude paused and unknown intervals.
 """
 from collections import Counter
+from dataclasses import dataclass
+from math import ceil, isfinite
 import os
 from time import perf_counter
+from uuid import uuid4
 
+from tools.enemy_health.game_structs import BattleState
 from tools.runtime_log import SUMMARY_INTERVAL_SECONDS
 
 
@@ -120,71 +124,192 @@ class EffectiveFrameMetrics:
         return result
 
 
+@dataclass(frozen=True)
+class FrameCheckpoint:
+    identity: tuple
+    frame: int
+    last_new: float | None
+    witnesses: frozenset
+
+
 class CaptureRate:
-    """Measure final worker rounds before presentation coalesces snapshots."""
+    """Measure final rounds on a single producer's monotonic observation clock."""
 
     WINDOW_SECONDS = 3.0
     MAX_AGE_SECONDS = 2 * WINDOW_SECONDS
+    MIN_PERCENTILE_SAMPLES = 20
+    MAX_PERCENTILE_SAMPLES = 4096
 
     def __init__(self):
         self._identity = None
-        self._frame = None
-        self._started = None
+        self._segment = None
+        self._frame = self._last_new = None
+        self._previous_end = None
         self._report = None
-        self._reset_window()
+        self._battle_key = self._source_epoch = None
+        self._clock_epoch = self._reset_candidate = None
+        self._witnesses = ()
+        self._pending_checkpoint = None
 
-    def _reset_window(self):
-        self._attempts = self._rejected = self._new_frames = 0
+    @property
+    def checkpoint(self):
+        # The caller reads only after the worker stops. Copy witnesses once, never
+        # on the hot path. Witness hashes are already part of the final snapshot.
+        if self._battle_key and self._frame is not None and self._witnesses:
+            return FrameCheckpoint(self._identity, self._frame, self._last_new, frozenset(self._witnesses))
+        return None
+
+    def restore(self, checkpoint):
+        self._pending_checkpoint = checkpoint
+
+    def _open_window(self, started):
+        self._started = started
+        self._rounds = self._failed = self._guard_failed = 0
+        self._new = self._duplicates = self._late = 0
+        self._retried = self._recovered = self._io_rounds = 0
         self._loop_ms = self._io_ms = 0.0
-        self._io_rounds = 0
-        self._mode = None
+        self._durations = []
 
-    def observe(self, snapshot, *, require_character, started, finished):
-        identity = (snapshot.get('_history_epoch'), snapshot.get('policy_generation'), require_character)
-        return self.observe_round(
-            identity, started=started, finished=finished, frame=snapshot.get('fixed_frame'),
-            consistent=snapshot.get('frame_consistent') is True,
-            usable=bool(snapshot.get('ok') and (not require_character or snapshot.get('character_ok'))),
-            paused=snapshot.get('paused_snapshot'), io_ms=(snapshot.get('io_metrics') or {}).get('io_ms'))
+    def _begin(self, started, mode, policy, on_report):
+        self._segment = uuid4().hex
+        self._mode, self._policy = mode, policy
+        self._open_window(started)
+        self._report = dict(segmentId=self._segment, mode=mode, measuredAt=started,
+                            seconds=0., effectiveHz=None, lastNewAt=self._last_new)
+        if on_report is not None:
+            on_report(self._report)
 
-    def observe_round(self, identity, *, started, finished, frame, consistent, usable, paused, io_ms=None):
-        if identity != self._identity:
+    def _seal(self, end, on_report):
+        seconds = end - self._started
+        if not self._rounds or seconds <= 0:
+            return
+        p95 = None
+        if self.MIN_PERCENTILE_SAMPLES <= self._rounds <= self.MAX_PERCENTILE_SAMPLES:
+            p95 = round(sorted(self._durations)[ceil(self._rounds * 0.95) - 1], 2)
+        self._report = {
+            'measuredAt': end, 'seconds': seconds, 'segmentId': self._segment,
+            'mode': self._mode, 'rounds': self._rounds,
+            'newFrames': self._new, 'lastNewAt': self._last_new,
+            'duplicateFrames': self._duplicates, 'lateFrames': self._late,
+            'retryRounds': self._retried, 'recoveredRounds': self._recovered,
+            'failedRounds': self._failed, 'ioRounds': self._io_rounds,
+            'sampleHz': round(self._rounds / seconds, 2),
+            'effectiveHz': round(self._new / seconds, 2) if self._mode in ('running', 'combat') else None,
+            'guardRejectedPercent': round(100 * self._guard_failed / self._rounds, 2),
+            'latestAcceptedFrame': self._frame,
+            'meanLoopMs': round(self._loop_ms / self._rounds, 2),
+            'p95LoopMs': p95,
+            'meanReadMs': round(self._io_ms / self._io_rounds, 2) if self._io_rounds else None,
+        }
+        if on_report is not None:
+            on_report(self._report)
+        self._open_window(end)
+
+    def interrupt(self, on_report=None, *, observation_lost=True):
+        """Finish at the last observed round. Keep the frame baseline for a verified rebind."""
+        if self._segment is None:
+            return
+        self._seal(self._previous_end, on_report)
+        if observation_lost and on_report is not None:
+            on_report(None)
+        self._report = self._segment = self._previous_end = self._reset_candidate = None
+
+    def observe(self, snapshot, *, require_character, started, finished, on_report=None):
+        epoch = snapshot.get('_history_epoch')
+        if epoch != self._source_epoch:
+            self._source_epoch, self._battle_key = epoch, None
+        # A missing optional process fingerprint cannot establish a different battle.
+        if snapshot.get('_history_identity'):
+            self._battle_key = snapshot['_history_identity']
+        io = snapshot.get('io_metrics') or {}
+        # The pause keys and entity guard are independent reads. A failed final
+        # round still covers running time when the battle is known to be playing.
+        paused = snapshot.get('paused_snapshot') if snapshot.get('state') == BattleState.PLAYING else None
+        identity = (epoch, self._battle_key)
+        consistent = snapshot.get('frame_consistent') is True
+        usable = bool(snapshot.get('ok') and (not require_character or snapshot.get('character_ok')))
+        frame = snapshot.get('fixed_frame')
+        accepted = consistent and usable and type(frame) is int and frame >= 0
+        witnesses = snapshot.get('_history_witnesses') or ()
+        saved = self._pending_checkpoint
+        if saved is not None and accepted:
+            self._pending_checkpoint = None
+            if (snapshot.get('_history_identity') and identity == saved.identity and frame >= saved.frame
+                    and not saved.witnesses.isdisjoint(witnesses)):
+                self._identity, self._frame, self._last_new = identity, saved.frame, saved.last_new
+        report = self.observe_round(
+            identity, policy=(snapshot.get('policy_generation'), require_character),
+            started=started, finished=finished, frame=frame,
+            consistent=consistent, usable=usable,
+            paused=paused, mode='finished' if snapshot.get('state') == BattleState.FINISHED else None,
+            retried=bool(snapshot.get('frame_retries') or (snapshot.get('device_frame_attempts') or 0) > 1),
+            io_ms=io.get('io_ms') if io.get('batches', 0) > 0 else None,
+            on_report=on_report)
+        if report is not None and accepted and frame == self._frame:
+            self._witnesses = witnesses if snapshot.get('_history_identity') else ()
+        return report
+
+    def _confirmed_reset(self, epoch, clock, frame):
+        # Device capture reads a guarded combat clock after the guarded entity branch.
+        # Its epoch advances even on one backward sample. Require a second advancing
+        # observation on that new epoch, still below the old accepted watermark.
+        if epoch is None or self._frame is None or frame >= self._frame:
+            self._clock_epoch, self._reset_candidate = epoch, None
+            return False
+        if epoch == self._clock_epoch or type(clock) is not int or not frame <= clock < self._frame:
+            self._reset_candidate = None
+            return False
+        previous = self._reset_candidate
+        self._reset_candidate = (epoch, clock, frame)
+        return previous is not None and previous[0] == epoch and previous[1] < clock and previous[2] < frame
+
+    def observe_round(self, identity, *, started, finished, frame, consistent, usable, paused,
+                      policy=None, mode=None, frame_expected=True, retried=False, io_ms=None,
+                      clock_epoch=None, clock_frame=None, on_report=None):
+        if mode is None:
+            mode = 'paused' if paused is True else 'running' if paused is False else 'unknown'
+        if not (isfinite(started) and isfinite(finished) and 0 <= finished - started <= self.MAX_AGE_SECONDS):
+            self.interrupt(on_report)
+            return None
+        accepted = bool(consistent and usable and type(frame) is int and frame >= 0)
+        reset = identity != self._identity or (
+            accepted and self._confirmed_reset(clock_epoch, clock_frame, frame))
+        gap = self._previous_end is not None and not 0 <= started - self._previous_end <= self.MAX_AGE_SECONDS
+        if self._segment is not None and (reset or gap or policy != self._policy or mode != self._mode):
+            self.interrupt(on_report, observation_lost=gap)
+        if reset:
             self._identity = identity
-            self._frame = self._report = None
-            self._started = started
-            self._reset_window()
-
-        self._attempts += 1
-        self._loop_ms += (finished - started) * 1000.0
-        if io_ms is not None:
+            self._witnesses = ()
+            self._frame = self._last_new = self._reset_candidate = None
+            self._clock_epoch = clock_epoch
+        if self._segment is None:
+            self._begin(started, mode, policy, on_report)
+        self._previous_end = finished
+        self._rounds += 1
+        elapsed_ms = (finished - started) * 1000
+        self._loop_ms += elapsed_ms
+        if self._rounds <= self.MAX_PERCENTILE_SAMPLES:
+            self._durations.append(elapsed_ms)
+        if type(io_ms) in (int, float) and isfinite(io_ms) and io_ms >= 0:
             self._io_ms += io_ms
             self._io_rounds += 1
-        mode = 'paused' if paused is True else 'running' if paused is False else 'unknown'
-        self._mode = mode if self._mode in (None, mode) else 'mixed'
-        if not consistent:
-            self._rejected += 1
-        if (consistent and usable and type(frame) is int and frame >= 0 and (self._frame is None or frame > self._frame)):
+        self._retried += int(retried)
+        self._recovered += int(retried and accepted)
+        observed_frames = frame_expected and mode != 'finished'
+        self._guard_failed += int(not consistent and observed_frames)
+        if not accepted:
+            self._failed += int(observed_frames)
+        elif self._frame is None or frame > self._frame:
             self._frame = frame
-            if paused is False:
-                self._new_frames += 1
-
-        elapsed = finished - self._started
-        if elapsed >= self.WINDOW_SECONDS:
-            self._report = {
-                'measuredAt': finished,
-                'seconds': round(elapsed, 2),
-                'mode': self._mode,
-                'rounds': self._attempts,
-                'sampleHz': round(self._attempts / elapsed, 2),
-                'effectiveHz': round(self._new_frames / elapsed, 2)
-                    if self._mode in ('running', 'mixed') else None,
-                'guardRejectedPercent': round(100 * self._rejected / self._attempts, 2),
-                'latestAcceptedFrame': self._frame,
-                'meanLoopMs': round(self._loop_ms / self._attempts, 2),
-                'meanReadMs': round(self._io_ms / self._io_rounds, 2) if self._io_rounds else None,
-            }
-            self._started = finished
-            self._reset_window()
+            if mode in ('running', 'combat'):
+                self._new += 1
+                self._last_new = finished
+        elif frame == self._frame:
+            self._duplicates += 1
+        else:
+            self._late += 1
+        if finished - self._started >= self.WINDOW_SECONDS:
+            self._seal(finished, on_report)
         return self._report
 
     @classmethod

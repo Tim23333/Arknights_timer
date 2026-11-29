@@ -281,7 +281,7 @@ function selectSettingsView(view) {
     button.classList.toggle('primary', selected);
     byId(button.getAttribute('aria-controls')).hidden = !selected;
   }
-  if (view === 'metrics') operations.render();
+  operations.render();
   if (view === 'general') void detectDependencies();
 }
 
@@ -683,7 +683,7 @@ function render(changed = null) {
   for (const input of document.querySelectorAll("[data-duration]")) if (document.activeElement !== input && data.options?.toast?.duration_ms?.[input.dataset.duration] !== undefined) input.value = data.options.toast.duration_ms[input.dataset.duration];
   if (has("service")) logs.metadata(data.service?.logs);
   if (has("service") || has("garrison") || has("captureEngines")) {
-    operations.update(ui.connected, data.captureEngines, data.service, data.garrison);
+    operations.update(pcStreamOnline, data.captureEngines, data.service, data.garrison);
   }
   if (has('clock') || has('policyGeneration')) renderClock();
   if (has("service") || has("captureEngines")) renderTargetStatus();
@@ -1116,7 +1116,7 @@ async function startLive() {
         renderTargetStatus();
         enemyMiniPublisher?.publish();
       }
-      operations.update(ui.connected, ui.data.captureEngines, ui.data.service, ui.data.garrison);
+      operations.update(pcStreamOnline, ui.data.captureEngines, ui.data.service, ui.data.garrison);
       renderClock();
       renderEntityDetails();
       if (channel === 'clock' && !active) clockPublisher?.update(relayClock, false);
@@ -1185,7 +1185,7 @@ async function startLive() {
       .catch(()=>{}).finally(()=>{heartbeatPending=false;});
   }, 2000);
   document.addEventListener('visibilitychange', renderTargetStatus);
-  window.addEventListener('pagehide', () => { clearTimeout(pcExpiryTimer); document.removeEventListener('visibilitychange', renderTargetStatus); clearInterval(watchTimer); sources.forEach(source => source.close()); clockPublisher?.close(); enemyMiniPublisher?.close(); stageGlobal.destroy(); garrison.destroy(); }, {once: true});
+  window.addEventListener('pagehide', () => { clearTimeout(pcExpiryTimer); document.removeEventListener('visibilitychange', renderTargetStatus); clearInterval(watchTimer); operations.destroy(); sources.forEach(source => source.close()); clockPublisher?.close(); enemyMiniPublisher?.close(); stageGlobal.destroy(); garrison.destroy(); }, {once: true});
   window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 }
 
@@ -1290,7 +1290,7 @@ document.addEventListener("keydown", event => {
 });
 pet.onClockOpen = renderPetClock;
 if (pet.clockVisible()) renderPetClock();
-const operations = createOperationsDrawer(document);
+const operations = createOperationsDrawer(document, () => currentClockSample);
 const logs = createLogs({command, toast,
   visible: operations.logsVisible,
 });

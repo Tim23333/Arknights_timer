@@ -611,21 +611,40 @@ dialog.content-dialog { padding: clamp(8px, 3vw, 32px); overflow: hidden; }
 }
 .operations-switch .button { min-height: 37px; }
 .operations-content { padding: 16px clamp(12px, 3vw, 24px) 24px; }
-.operations-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.operations-summary h3 { margin: 0; font-size: 15px; }
-.operations-status { color: var(--muted); font-size: 12px; }
-.operations-secondary { margin-top: 22px; }
-.operations-metrics-grid {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0;
+#operations-metrics { flex: 1; }
+#operations-empty { height: 100%; display: grid; place-items: center; margin: 0; color: var(--muted); font: inherit; font-size: 14px; font-weight: normal; line-height: 21px; }
+#operations-metrics [hidden] { display: none; }
+#operations-sources { border-block: 1px solid var(--line); }
+.operations-source { display: grid; grid-template-columns: minmax(10rem, 1fr) minmax(12rem, 1fr) minmax(9rem, auto); align-items: baseline; gap: .45rem 1rem; padding: .8rem .25rem; }
+.operations-source + .operations-source { border-top: 1px solid var(--line); }
+.operations-source h3, .operations-trend h3, .operations-diagnostics h4 { margin: 0; color: var(--ops-leather); font-size: 1rem; }
+.operations-source h3 span { color: var(--muted); font-size: .84rem; font-weight: normal; }
+.operations-source p { margin: 0; }
+.operations-source small, .operations-trend figcaption span, #operations-cursor { color: var(--muted); font-size: .82rem; }
+.operations-source strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.operations-trend { margin: 1.25rem 0; }
+.operations-trend figcaption { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: .6rem; }
+#operations-plot { border: 1px solid var(--line); border-radius: 6px; background: var(--ops-sheet); overflow: hidden; }
+#operations-plot:focus-visible { outline: 2px solid var(--ops-accent); outline-offset: 2px; }
+#operations-canvas { display: block; width: 100%; }
+#operations-comparison-legend, #operations-comparison-readout { display: block; margin: .4rem 0; color: var(--muted); font-size: .82rem; font-variant-numeric: tabular-nums; }
+#operations-comparison-plot { display: block; width: 100%; height: 150px; background: var(--ops-sheet); border-radius: 6px; outline: 1px solid var(--line); }
+#operations-comparison-plot:focus-visible { outline: 2px solid var(--ops-accent); }
+#operations-comparison[hidden], #operations-comparison-plot[hidden] { display: none; }
+#operations-cursor { display: block; min-height: 1.35em; margin: .4rem .15rem; font-variant-numeric: tabular-nums; }
+#operations-detail { border-block-start: 1px solid var(--line); padding: .75rem 0; }
+#operations-detail summary { cursor: pointer; width: fit-content; font-weight: 650; color: var(--ops-leather); }
+.operations-diagnostics { margin-top: .85rem; }
+.operations-diagnostics dl { display: grid; grid-template-columns: minmax(6rem, auto) 1fr; gap: .25rem 1rem; margin: .5rem 0; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.operations-diagnostics dt { color: var(--muted); }
+.operations-diagnostics dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .operations-source { grid-template-columns: 1fr auto; }
+  .operations-source small { grid-column: 1 / -1; }
 }
-.operations-metrics-grid > div {
-  display: grid; align-content: start; gap: 4px; padding: 10px; min-width: 0;
-  border: 1px solid var(--line); border-radius: 6px; background: var(--ops-sheet);
+@media (max-width: 460px) {
+  .operations-source { grid-template-columns: 1fr; }
 }
-.operations-metrics-grid dt { font-size: 12px; color: var(--ops-leather); }
-.operations-metrics-grid dd { margin: 0; font-size: 20px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-#operations-metrics > dl:first-of-type > div:first-child { border-left: 3px solid var(--ops-accent); }
-.operations-metrics-grid small { color: var(--muted); font-size: 11px; }
 #operations-logs #page-logs { display: block; }
 #operations-logs #page-logs h1 { display: none; }
 #operations-logs #log-path { overflow-wrap: anywhere; }

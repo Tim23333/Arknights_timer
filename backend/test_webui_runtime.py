@@ -102,6 +102,34 @@ class WebUiRuntimeTests(unittest.TestCase):
                 time.sleep(.005)
             return future.result(timeout=1)
 
+    def test_operations_history_reaches_local_http_without_game_ws(self):
+        from tools.enemy_health.frame_metrics import CaptureRate
+
+        history = self.window._operations_history
+        self.assertFalse(any(self.request('api/operations/metrics')['series'].values()))
+        write = history.bind('general')
+        rate = CaptureRate()
+        base = time.perf_counter() - 11
+        for start, end, frame, paused in [(0, 3, 100, False), (3, 4, 100, False),
+                                          (4, 5, 101, False), (5, 6, 105, False),
+                                          (6, 8, 105, True), (8, 11, 105, False)]:
+            rate.observe_round('battle', started=base + start, finished=base + end, frame=frame,
+                               consistent=True, usable=True, paused=paused, on_report=write)
+        rate.interrupt(write)
+        self.runtime.refresh()
+        state = self.request('api/state')['service']
+        history = self.request('api/operations/metrics')
+        self.assertEqual(state['operationsSessionId'], history['sessionId'])
+        self.assertEqual(state['operationsRevision'], history['revision'])
+        points = history['series']['general']
+        rates = [p['effectiveHz'] for p in points if p.get('seconds', 0) > 0]
+        self.assertEqual(rates, [0.33, 0.67, None, 0.0])
+        self.assertEqual(points[-1]['mode'], 'gap')
+        with self.window._diagnostic_logger.log_path.open(encoding='utf-8') as log:
+            windows = [record['ctx'] for line in log if (record := json.loads(line))['evt'] == 'operations.window']
+        self.assertEqual([(row['source'], row['count'], row['rate']) for row in windows],
+                         [('general', 1, 0.33), ('general', 0, 0)])
+
     def test_health_uses_current_capture_and_keeps_past_warnings_as_history(self):
         raw = {'measuredAt': time.perf_counter(), 'rounds': 25, 'sampleHz': 8.3}
         self.window._general_enabled = True

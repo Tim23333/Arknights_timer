@@ -18,6 +18,7 @@ from ..services.error_notice import ErrorNotifier
 from ..services.frontend_presentation import FrontendPresentation
 from ..services.garrison_capture import GarrisonCapture
 from ..services.garrison_host_capture import HostCapture
+from ..services.operations_history import OperationsHistory
 from ..services.pc_client_check import PcClientCheck
 from ..services.garrison_capture import executable_path
 from ..services.garrison_lifecycle import GarrisonLifecycle
@@ -113,6 +114,7 @@ class BackendRuntime(
         self._quit_when_closed = False
         self._stop_event = threading.Event()
         self._source_epoch = 0
+        self._general_frame_checkpoint = None
         self._rng_source_epoch = 0
         self._provider = TimerDataProvider()
         self._manual_addressing = ManualAddressing(
@@ -155,6 +157,9 @@ class BackendRuntime(
                                           detect=self._pc_check.protocol_state,
                                           diagnostic=diagnostic_logger.emit if diagnostic_logger is not None else None)
         self._garrison = self._device_garrison
+        self._operations_history = OperationsHistory(diagnostic=diagnostic_logger.emit if diagnostic_logger else None)
+        self._device_garrison.record_operations = self._operations_history.bind('device')
+        self._host_garrison.record_operations = self._operations_history.bind('protocol')
         self.garrisonSnapshotChanged.connect(
             self._on_garrison_snapshot_changed, Qt.ConnectionType.QueuedConnection
         )

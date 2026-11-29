@@ -165,6 +165,7 @@ class EngineRuntime:
 
     def _suspend_general_capture(self) -> None:
         self._source_epoch += 1
+        self._operations_history.end('general')
         self._webui_runtime_snapshot = {}
         self._auto_refresh_wait_gen += 1
         self._stage_reset_wait_gen += 1

@@ -331,6 +331,7 @@ def test_live_arrivals_during_ownership_outage_are_isolated_then_replayed(fault,
     from collections import deque
     from backend.app.services.garrison_host_quarantine import HeldFlow
     from backend.app.services.garrison_host_session import HostSession
+    from backend.app.services.garrison_message_rate import HostMessageRate
     from backend.app.services.garrison_packets import Segment
     from backend.test_garrison_host_session import FLOW as MATCH, OTHER, frame, full, scene
 
@@ -393,7 +394,8 @@ def test_live_arrivals_during_ownership_outage_are_isolated_then_replayed(fault,
         if fault == 'owner_raced' and len(checks_after_outage) >= 2:
             return Target('waiting_match', (20, 2.), after.flows)
         return after
-    session = HostSession()
+    rate = HostMessageRate(lambda report: None, clock=lambda: adapter.now)
+    session = HostSession(message_rate=rate)
     def receive(flow, packet, now):
         received.append(flow)
         if session.offer(flow, packet, now):
@@ -405,8 +407,11 @@ def test_live_arrivals_during_ownership_outage_are_isolated_then_replayed(fault,
         session.reset(loss.reason, preserve_transport=loss.preserve_transport)
         return session.suspended_transport
     pcap = SimpleNamespace(devices=lambda: {b'local'}, open=adapter.open)
+    def buffer_release(active):
+        rate.releasing_buffer = active
     HostSource(True, discover=discover, pcap_factory=lambda: pcap, clock=lambda: adapter.now).run(
-        adapter, receive, statuses.append, lambda: pytest.fail(), on_source_loss=interrupt, on_flow_closed=session.drop)
+        adapter, receive, statuses.append, lambda: pytest.fail(), on_source_loss=interrupt, on_flow_closed=session.drop,
+        on_buffer_release=buffer_release)
     assert statuses[:2] == ['waiting_match', 'discovery_unavailable']
     assert snapshots[0][1] == 5 and OTHER not in received
     assert reset_events[0] == 'ownership_discovery_failed'
@@ -414,12 +419,16 @@ def test_live_arrivals_during_ownership_outage_are_isolated_then_replayed(fault,
         assert not lost and reset_events == ['ownership_discovery_failed']
         assert len(snapshots) >= 2 and .38 <= snapshots[1][0] < .57
         assert snapshots[1][1:] == (6, snapshots[0][2])
+        adapter.now += 3.
+        rate.tick()
+        assert rate.latest['catchUp'] and rate.latest['messageHz'] > 0
     else:
         expected = {'owner_changed': 'process_changed', 'owner_raced': 'process_changed',
                     'socket_restarted': 'paused_socket_restarted',
                     'sequence_gap': 'ownership_buffer_sequence_gap', 'queue_full': 'ownership_buffer_limit',
                     'pending_conflict': 'ownership_buffer_conflicting_bytes'}
         assert expected[fault] in reset_events and len(snapshots) == 1 and session.snapshot() is None
+        assert rate.latest is None
 
 
 def test_quarantine_orders_close_after_missing_prefix_and_rejects_contradictory_retransmission():

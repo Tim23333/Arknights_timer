@@ -268,7 +268,8 @@ class HostSource:
             on_status: Callable[[str], None], on_loss: Callable[[], None], *,
             on_tick: Callable[[float], None] | None = None,
             on_flow_closed: Callable[[Flow], None] | None = None, refresh: Event | None = None,
-            on_source_loss: Callable[[SourceLoss], tuple[Flow, int | None, int, tuple] | None] | None = None) -> None:
+            on_source_loss: Callable[[SourceLoss], tuple[Flow, int | None, int, tuple] | None] | None = None,
+            on_buffer_release: Callable[[bool], None] | None = None) -> None:
         """An optional refresh event wakes the reader on a rescan or shutdown."""
         published = None
         wait = (refresh or stop).wait
@@ -299,7 +300,8 @@ class HostSource:
                 wait(_ADAPTER_POLL)
                 continue
             try:
-                self._capture(stop, adapters, on_segment, status, report_loss, on_tick, on_flow_closed, refresh)
+                self._capture(stop, adapters, on_segment, status, report_loss, on_tick, on_flow_closed, refresh,
+                              on_buffer_release)
             except SourceError as exc:
                 report_loss(SourceLoss('adapter_enumeration_failed', driver_status=str(exc)))
                 status(str(exc))
@@ -308,7 +310,8 @@ class HostSource:
             if not stop.is_set():
                 wait(_ADAPTER_POLL)
 
-    def _capture(self, stop, adapters, on_segment, status, on_loss, on_tick, on_flow_closed, refresh):
+    def _capture(self, stop, adapters, on_segment, status, on_loss, on_tick, on_flow_closed, refresh,
+                 on_buffer_release=None):
         target = Target('waiting_game')
         by_tuple = {}
         copies = _RecentCopies()
@@ -386,11 +389,17 @@ class HostSource:
                     if held.error:
                         discard_held(held.error)
                     else:
-                        for name, packet in held.packets():
-                            if stop.is_set():
-                                break
-                            if not copies.is_copy(name, packet, now):
-                                on_segment(held.flow, packet, now)
+                        if on_buffer_release is not None:
+                            on_buffer_release(True)
+                        try:
+                            for name, packet in held.packets():
+                                if stop.is_set():
+                                    break
+                                if not copies.is_copy(name, packet, now):
+                                    on_segment(held.flow, packet, now)
+                        finally:
+                            if on_buffer_release is not None:
+                                on_buffer_release(False)
                         held = None
             if candidate.owner != target.owner:
                 # Discard queued frames when the process exits or the PID is reused.

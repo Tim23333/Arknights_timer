@@ -121,9 +121,11 @@ class WebUiServer:
 
     def __init__(self, state_provider, policy_provider, policy_commit, command,
                  docs, asset_dir=None, port=0, download=None, streams=None, preferences=None,
-                 stream_allowed=None, report_store=None, health=None, pet_root=None, background_root=None):
+                 stream_allowed=None, report_store=None, health=None, pet_root=None, background_root=None,
+                 operations=None):
         self._state = state_provider
         self._health = health or (lambda: {'status': 'ok'})
+        self._operations = operations
         self._policy = policy_provider
         self._commit = policy_commit
         self._command = command
@@ -392,6 +394,8 @@ class WebUiServer:
                         self._send(200, owner._state())
                     elif path == "/api/health":
                         self._send(200, owner._health())
+                    elif path == "/api/operations/metrics" and owner._operations is not None:
+                        self._send(200, owner._operations())
                     elif path == "/api/policy":
                         self._send(200, owner._policy())
                     elif path == "/api/ui/column-order":

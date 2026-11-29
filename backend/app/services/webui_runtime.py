@@ -119,7 +119,7 @@ class WebUiRuntime(QObject):
             download=self.diagnostics.download,
             streams=self._streams, stream_allowed=window._presentation.stream_allowed,
             report_store=getattr(getattr(window, '_garrison', None), 'report_store', None),
-            health=self.health)
+            health=self.health, operations=window._operations_history.snapshot)
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self.refresh)
@@ -457,6 +457,8 @@ class WebUiRuntime(QObject):
                   },
                   "notifications": self.diagnostics.notifications(),
                   "service": {"ws": ws,
+                    "operationsRevision": window._operations_history.revision,
+                    "operationsSessionId": window._operations_history.session_id,
                     "logs": {**self.diagnostics.metadata(),
                              "summary": self.diagnostics.summary(),
                              "errors": self.diagnostics.error_counts(10)},

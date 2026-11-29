@@ -310,6 +310,16 @@ class CaptureRuntime:
         )
         worker = self._enemy_poll
         worker._source_epoch = getattr(self, "_source_epoch", 0)
+        worker._capture_rate.restore(self._general_frame_checkpoint)
+        self._general_frame_checkpoint = None
+        record = self._operations_history.bind('general')
+        epoch = worker._source_epoch
+
+        def record_current(report):
+            if self._source_epoch == epoch:
+                record(report)
+
+        worker.record_operations = record_current
         worker.snapshot.connect(
             lambda snapshot, w=worker: self._on_enemy_snapshot_ready(snapshot, w)
         )
@@ -348,20 +358,22 @@ class CaptureRuntime:
             wait_ms = 35000 if blocking else 0
             if not worker.wait(wait_ms):
                 self._set_status("enemy", "正在等待上一轮敌人读取停止 ...")
-                QTimer.singleShot(250, self._finish_enemy_poll_stop)
+                QTimer.singleShot(250, lambda: self._finish_enemy_poll_stop(worker))
                 return False
+            self._general_frame_checkpoint = worker._capture_rate.checkpoint
             worker.deleteLater()
             self._enemy_poll = None
         return True
 
-    def _finish_enemy_poll_stop(self) -> None:
-        worker = self._enemy_poll
-        if worker is not None and worker.isRunning():
-            QTimer.singleShot(250, self._finish_enemy_poll_stop)
+    def _finish_enemy_poll_stop(self, worker) -> None:
+        if worker is not self._enemy_poll:
             return
-        if worker is not None:
-            worker.wait()
-            worker.deleteLater()
+        if worker.isRunning():
+            QTimer.singleShot(250, lambda: self._finish_enemy_poll_stop(worker))
+            return
+        worker.wait()
+        self._general_frame_checkpoint = worker._capture_rate.checkpoint
+        worker.deleteLater()
         self._enemy_poll = None
         self._set_status("enemy", "监控已停止")
 

@@ -8,6 +8,7 @@ from time import monotonic
 from .garrison_archive_writer import ArchiveWriter
 from .garrison_host_session import HostSession
 from .garrison_host_source import HostSource, SourceLoss, detect_pc_status
+from .garrison_message_rate import HostMessageRate
 
 
 _LOG = logging.getLogger(__name__)
@@ -24,6 +25,8 @@ class HostCapture:
         self.report_store = report_store
         self._notify, self._source, self._detect = notify, source, detect
         self._diagnostic = diagnostic
+        self.record_operations = None
+        self._message_rate = HostMessageRate(self._record_operations)
         self._writer = ArchiveWriter(report_store) if report_store else None
         self._revision = count()
         self._lock = RLock()
@@ -58,6 +61,14 @@ class HostCapture:
 
     def operations_metrics(self):
         return None
+
+    def _record_operations(self, report):
+        if self.record_operations is not None:
+            self.record_operations(report)
+
+    def operations_report(self):
+        with self._lock:
+            return dict(self._message_rate.latest) if self._message_rate.latest is not None else None
 
     def _publish(self, view, status):
         self._status, self._view = status, view
@@ -117,6 +128,8 @@ class HostCapture:
 
     def _reset_session(self, loss):
         self._dirty = False
+        self._message_rate.releasing_buffer = False
+        self._message_rate.disconnect()
         if self._session is None:
             return
         active = self._view if self._status == 'capturing' else None
@@ -233,7 +246,8 @@ class HostCapture:
             if stop.is_set():
                 return
             if self._session is None:
-                self._session = HostSession(shop_history=self.report_store.shop_history if self.report_store else None)
+                self._session = HostSession(shop_history=self.report_store.shop_history if self.report_store else None,
+                                            message_rate=self._message_rate)
             session = self._session
         next_publish = next_archive = 0.
         checkpoint = None
@@ -249,7 +263,10 @@ class HostCapture:
         def tick(now):
             nonlocal next_publish, next_archive, checkpoint
             with self._lock:
-                if stop.is_set() or not self._dirty or now < next_publish:
+                if stop.is_set():
+                    return
+                self._message_rate.tick()
+                if not self._dirty or now < next_publish:
                     return
                 self._dirty = False
                 next_publish = now + .12
@@ -279,9 +296,14 @@ class HostCapture:
                     # The next source tick publishes either the promoted socket or the waiting state.
                     self._dirty = True
 
+        def buffer_release(active):
+            with self._lock:
+                if not stop.is_set():
+                    self._message_rate.releasing_buffer = active
+
         self._source(pc).run(stop, receive, lambda state: self._on_status(stop, state), loss,
                              on_tick=tick, on_flow_closed=flow_closed, refresh=refresh if pc else None,
-                             on_source_loss=loss)
+                             on_source_loss=loss, on_buffer_release=buffer_release)
 
     def close(self):
         with self._lock:

@@ -761,3 +761,71 @@ def test_first_packet_after_ownership_pause_restarts_both_existing_reorder_timer
     else:
         session.offer(FLOW, Segment(FLOW.local, FLOW.remote, up + len(beat), 16, b''), 108.)
         assert session.suspended_transport is None and session.snapshot() is None
+
+def test_host_message_rate_replay_distinguishes_transport_duplicates_pause_and_reconnect():
+    from backend.app.services.garrison_message_rate import HostMessageRate
+
+    now = [0.]
+    published = []
+    rate = HostMessageRate(published.append, clock=lambda: now[0])
+    trace = Replay()
+    trace.session = HostSession(message_rate=rate)
+    trace.send(frame(302, scene(14, 6)))
+    assert rate.latest is None
+    opening = frame(300, full(42, 14, 6))
+    sequence = trace.seq[FLOW]
+    trace.send(opening)
+    session = trace.session.snapshot()['captureSessionId']
+    trace.session.offer(FLOW, Segment(FLOW.remote, FLOW.local, sequence, 16, opening), 100.)
+    trace.send(frame(2, bytes(12)))
+    trace.send(frame(302, scene(14, 6)), OTHER)
+    now[0] = 1.
+    trace.send(frame(302, scene(14, 6)))
+    now[0] = 3.
+    rate.tick()
+    first = rate.latest
+    assert first['messageHz'] == pytest.approx(2 / 3)
+    assert first['messages'] == 2 and first['metricLabel'] == '已解码业务消息'
+    assert first['lastNewAt'] == 1.
+    now[0] = 6.
+    rate.tick()
+    assert rate.latest['messageHz'] == 0 and rate.latest['lastNewAt'] == 1.
+    now[0] = 7.
+    trace.send(frame(302, scene(14, 6)))
+    rate.tick()
+    now[0] = 8.
+    trace.send(frame(302, scene(14, 9)))
+    assert rate.latest['mode'] == 'paused' and rate.latest['messageHz'] is None
+    assert published[-2]['messageHz'] == .5 and published[-2]['seconds'] == 2.
+    paused_segment = rate.latest['segmentId']
+    for now[0] in (11., 14., 17.):
+        rate.tick()
+        assert rate.latest['measuredAt'] == now[0] and rate.latest['segmentId'] == paused_segment
+    assert rate.latest['mode'] == 'paused'
+    trace.send(frame(302, scene(14, 6)))
+    assert rate.latest['segmentId'] != first['segmentId']
+    trace.send(b'', flags=4)
+    assert published[-1] is None and rate.latest is None
+    trace.send(frame(300, full(42, 15, 6)), OTHER)
+    assert trace.session.snapshot()['captureSessionId'] == session
+    assert rate.latest['segmentId'] != first['segmentId'] and rate.latest['messageHz'] is None
+    now[0] += 3.
+    rate.tick()
+    assert rate.latest['messageHz'] == pytest.approx(1 / 3)
+
+
+@pytest.mark.parametrize(('tick', 'end', 'measured'), [(True, 2., True), (False, 2., False), (True, 8., False)])
+def test_disconnect_seals_only_a_witnessed_listening_window(tick, end, measured):
+    from backend.app.services.garrison_message_rate import HostMessageRate
+
+    now = [0.]
+    published = []
+    rate = HostMessageRate(published.append, clock=lambda: now[0])
+    rate.observe(6, complete=True)
+    if tick:
+        now[0] = 1.
+        rate.tick()
+    now[0] = end
+    rate.disconnect()
+    assert published[-1] is None
+    assert [p['messageHz'] for p in published[:-1]] == ([None, .5] if measured else [None])

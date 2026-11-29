@@ -92,15 +92,20 @@ def test_socket_disappearance_with_another_pc_connection_still_open(tmp_path):
     adapter.flows.add(unrelated)
     store = GarrisonReportStore(tmp_path)
     host = HostCapture(notify=lambda: None, report_store=store, source=adapter.source)
+    reports = []
+    host.record_operations = reports.append
     try:
         host.configure((True, True))
         adapter.send(frame(300, full(102, 14, 6)))
         wait_for(lambda: host.snapshot().get('status') == 'active')
         session = host.snapshot()['captureSessionId']
+        assert host.operations_report()['mode'] == 'listening'
+        assert reports[-1]['segmentId'] == host.operations_report()['segmentId']
         adapter.flows = {unrelated}
         last = wait_for(lambda: host.snapshot().get('lastBattle'))
         assert not last['finished'] and last['captureSessionId'] == session
         assert host.snapshot()['status'] == 'waiting'
+        assert host.operations_report() is None and reports[-1] is None
     finally:
         wait_for(host.close)
     assert store.read(session, strict=True)['archive']['finished'] is False

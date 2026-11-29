@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>运维指标 · 交互示意</title>
+<style>
+:root{color-scheme:light;font-family:"Microsoft YaHei UI",system-ui,sans-serif;color:#372f28;background:#e9e0d1}*{box-sizing:border-box}
+body{max-width:850px;margin:6vh auto;padding:0 18px}header,article{background:#fffbf3;border:1px solid #cbbba3}header{padding:18px 24px;background:#ede1cd;border-radius:10px 10px 0 0}h1{font-size:23px;margin:0}article{border-top:0;padding:12px 24px 19px;border-radius:0 0 10px 10px}footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:18px 0;color:#625746;font-size:13px}select{font:inherit;background:#fff8eb;color:inherit;border:1px solid #bfa98c;border-radius:4px;padding:5px}h2{font-size:16px;margin:12px 0 8px}.status{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}.status strong{font-size:23px}.status span,small,figcaption{color:#685b4a;font-size:13px}.row{padding:10px 0;border-bottom:1px solid #ddcfb8}figure{margin:10px 0}canvas{width:100%;height:122px;display:block}canvas:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid #37645b;outline-offset:3px}figcaption{min-height:1.5em;margin-top:2px}details{margin-top:16px;border-top:1px solid #ddcfb8;padding-top:13px}summary{cursor:pointer;font-weight:600}details p{line-height:1.7;font-size:14px}.timeline{display:flex;justify-content:space-between;padding:0 12px 0 34px;color:#625746;font-size:12px}h3{font-size:14px;font-weight:600;margin:12px 0 0}
+</style>
+<header><h1>运维指标</h1></header><article>
+<section id="rows" aria-label="来源状态"></section>
+<h2>采集趋势 <small>最近 5 分钟</small></h2><div id="plots"></div>
+<div class="timeline"><span>20:10</span><span>20:12:30</span><span>20:15</span></div>
+<details><summary>诊断详情</summary><p id="diagnosis"></p></details></article>
+<footer><label for="scene">审核预览 · 模拟场景</label><select id="scene"><option value="live">PC 正常采集</option><option value="quiet">PC 正常静默</option><option value="lost">PC 断联</option><option value="back">PC 同局重连</option><option value="both">双引擎采集</option></select></footer>
+<script>
+const scene=document.querySelector('#scene'), rows=document.querySelector('#rows'), plots=document.querySelector('#plots');
+const n=100, formatTime=i=>new Date(Date.UTC(2000,0,1,20,10,3*(i+1))).toISOString().slice(11,19);
+const descriptions={live:'PC 连接已核验，最近一个窗口收到 18 条有效消息。',quiet:'监听仍在运行。最后 6 个窗口均无新消息，最后一条有效消息在 18 秒前。',lost:'20:13:30 连接中断。此后没有可用观测，正在重连。',back:'20:13:30 连接中断，20:14:00 恢复，同一局战报继续记录。',both:'两个来源独立计数。选取同一时刻，可以对照战斗采集与协议消息的变化。'};
+function chart(series){
+ const fig=document.createElement('figure'), heading=document.createElement('h3'),canvas=document.createElement('canvas'),caption=document.createElement('figcaption');
+ heading.textContent=[series.name,series.metric,series.unit].filter(Boolean).join(' · ');canvas.tabIndex=0;canvas.setAttribute('role','img');canvas.setAttribute('aria-label',heading.textContent+'，按左右键查看各时段');caption.setAttribute('aria-live','polite');
+ fig.append(heading,canvas,caption);plots.append(fig);let active=null;
+ function paint(){
+  const w=canvas.clientWidth,h=122,scale=devicePixelRatio||1;if(!w)return;
+  canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale);
+  const c=canvas.getContext('2d');c.scale(scale,scale);const axis=34,end=w-12,top=22,base=h-8;
+  const x=i=>axis+(end-axis)*(i+1)/n,y=v=>base-(base-top)*v/series.max;
+  c.font='11px system-ui';c.textAlign='right';
+  for(const v of [0,series.max/2,series.max]){
+   c.fillStyle='#675c4e';c.fillText(String(v),axis-7,y(v)+3);c.strokeStyle='#e6dac8';c.beginPath();c.moveTo(axis,y(v));c.lineTo(end,y(v));c.stroke();
+  }
+  c.beginPath();c.lineWidth=2;c.strokeStyle=series.color;let gap=true;
+  series.data.forEach((v,i)=>{if(v===null){gap=true;return}if(gap)c.moveTo(x(i),y(v));else c.lineTo(x(i),y(v));gap=false});c.stroke();
+  for(const [i,label] of series.events){
+   c.lineWidth=1;c.setLineDash([3,4]);c.strokeStyle='#9c634b';c.beginPath();c.moveTo(x(i),top);c.lineTo(x(i),base);c.stroke();c.setLineDash([]);
+   c.textAlign='center';c.fillStyle='#835440';c.fillText(label,x(i),14)
+  }
+  if(active!==null){c.strokeStyle='#635443';c.lineWidth=1;c.beginPath();c.moveTo(x(active),top);c.lineTo(x(active),base);c.stroke();
+   const v=series.data[active];caption.textContent=formatTime(active)+'　'+(v===null?'断联 · 无观测':v+' '+series.unit);
+  }else caption.textContent='';
+ }
+ function select(i){active=i;paint()}
+ function locate(e){const r=canvas.getBoundingClientRect();return Math.max(0,Math.min(n-1,Math.round((e.clientX-r.left-34)/(r.width-46)*n)-1))}
+ canvas.onpointermove=e=>fig.parentNode.querySelectorAll('canvas').forEach(el=>el.pick(locate(e)));
+ canvas.onpointerleave=()=>fig.parentNode.querySelectorAll('canvas').forEach(el=>el.pick(null));
+ canvas.onkeydown=e=>{if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();const i=Math.max(0,Math.min(n-1,(active??n-1)+(e.key==='ArrowLeft'?-1:1)));fig.parentNode.querySelectorAll('canvas').forEach(el=>el.pick(i));};
+ canvas.pick=select;canvas.repaint=paint;paint()
+}
+function render(){
+ const mode=scene.value;rows.replaceChildren();plots.replaceChildren();
+ const pcData=Array.from({length:n},(_,i)=>Math.max(0,Math.round(6+2*Math.sin(i*.17)+2*Math.cos(i*.49))));
+ pcData[n-1]=6;
+ if(mode==='quiet')pcData.fill(0,94);
+ if(mode==='lost'||mode==='back')pcData.fill(null,69,mode==='lost'?100:79);
+ const pc={name:'卫戍 · PC 安全模式',unit:'条/秒',status:mode==='lost'?'正在重连':'监听中',age:mode==='quiet'?'18 秒前':mode==='lost'?'1 分 31 秒前':'1 秒前',data:pcData,max:12,color:'#806044',events:mode==='lost'?[[69,'断联']]:mode==='back'?[[69,'断联'],[79,'恢复']]:[]};
+ const general={name:'通用',metric:'有效新帧产出率',unit:'帧/秒',status:'采集中',age:'1 秒前',data:Array.from({length:n},(_,i)=>Math.round(48+4*Math.sin((i-99)*.25))),max:60,color:'#34675f',events:[]};
+ for(const s of mode==='both'?[general,pc]:[pc]){
+  const row=document.createElement('div');row.className='row';const title=document.createElement('h2');title.textContent=s.name+' · '+s.status;
+  const status=document.createElement('div');status.className='status';const value=document.createElement('strong'),age=document.createElement('span');
+  value.textContent=s.data[n-1]===null?'暂无观测':[s.metric,s.data[n-1]+' '+s.unit].filter(Boolean).join(' ');age.textContent=(s===pc?'最近消息 ':'最近新帧 ')+s.age;
+  status.append(value,age);row.append(title,status);rows.append(row);chart(s)
+ }
+ document.querySelector('#diagnosis').textContent=descriptions[mode]
+}
+scene.onchange=render;window.addEventListener('resize',()=>plots.querySelectorAll('canvas').forEach(el=>el.repaint()));render()
+</script></html>

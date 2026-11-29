@@ -313,28 +313,25 @@
         </section>
         </div>
       <section class="operations-content settings-view" hidden id="operations-metrics" aria-label="采集指标">
-        <div class="operations-summary">
-          <h3>通用引擎</h3>
-          <span class="operations-status" id="operations-status">等待后端连接</span>
+        <p class="operations-empty" id="operations-empty">等待引擎状态</p>
+        <div id="operations-dashboard" hidden>
+          <div id="operations-sources"></div>
+          <figure class="operations-trend">
+            <figcaption><h3>总趋势</h3><span>最近 5 分钟</span></figcaption>
+            <div tabindex="0" id="operations-plot" role="group" aria-label="采集趋势，按左右方向键查看各窗口读数" aria-describedby="operations-cursor">
+              <canvas id="operations-canvas" aria-hidden="true"></canvas>
+            </div>
+            <output id="operations-cursor" aria-live="off"></output>
+          </figure>
+          <figure class="operations-trend" id="operations-comparison" hidden>
+            <figcaption><h3>同起点对比</h3><span>最近 5 分钟内的首窗对齐</span></figcaption>
+            <div id="operations-comparison-legend"></div>
+            <canvas id="operations-comparison-plot" tabindex="0" role="group" aria-label="同起点对比，按左右方向键查看读数" aria-describedby="operations-comparison-readout"></canvas>
+            <output id="operations-comparison-readout" aria-live="polite"></output>
+          </figure>
+          <details id="operations-detail"><summary>诊断详情</summary><div id="operations-diagnostic-rows"></div></details>
         </div>
-        <dl class="operations-metrics-grid">
-          <div><dt>有效新帧产出率</dt><dd id="operations-effective">—</dd><small>同帧校验通过、来源帧递增</small></div>
-          <div><dt>采集轮次频率</dt><dd id="operations-sample">—</dd><small>含该轮内部重试</small></div>
-          <div><dt>帧校验未通过率</dt><dd id="operations-rejected">—</dd><small id="operations-window">等待统计窗口</small></div>
-          <div><dt>最近有效来源帧</dt><dd id="operations-frame">—</dd><small>当前战局与字段策略</small></div>
-          <div><dt>平均采集耗时</dt><dd id="operations-latency">—</dd><small>每轮完成读取与解析</small></div>
-          <div><dt>平均设备读取耗时</dt><dd id="operations-io">—</dd><small>每轮设备读取统计</small></div>
-        </dl>
-        <div class="operations-summary operations-secondary">
-          <h3>卫戍引擎</h3>
-          <span class="operations-status" id="operations-garrison-status">等待后端连接</span>
-        </div>
-        <dl class="operations-metrics-grid">
-          <div><dt>当前阶段</dt><dd id="operations-garrison-phase">—</dd></div>
-          <div><dt>战时敌人来源帧</dt><dd id="operations-garrison-frame">—</dd><small id="operations-garrison-source"></small></div>
-          <div><dt>战时敌人有效新帧产出率</dt><dd id="operations-garrison-effective">—</dd><small>仅统计已确认的战斗阶段</small></div>
-          <div><dt>战时采集轮次频率</dt><dd id="operations-garrison-sample">—</dd><small>涵盖未取得同帧敌人的采集轮次</small></div>
-        </dl>
+        <p id="operations-fetch-error" hidden>趋势读取失败 <button type="button" class="button">重试</button></p>
       </section>
       <div class="operations-content settings-view" id="operations-logs" hidden>
       <section class="page" id="page-logs">

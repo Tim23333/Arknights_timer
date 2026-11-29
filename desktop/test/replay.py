@@ -24,6 +24,9 @@ def run(directory):
         "fields": [{"id": "stage_global.fixedFrame", "display": True, "collect": True}],
     }
     health = {"status": "ok", "logFormat": "jsonl", "subsystems": {}, "sessionId": "offline-qa"}
+    operations = {"sessionId": "offline-qa", "revision": 0, "now": 0,
+                  "series": {"general": [], "device": [], "protocol": []}}
+    metrics_state = {}
 
     def command(name, params):
         if name in {'timer', 'mini'}:
@@ -47,12 +50,13 @@ def run(directory):
                 streams["clock"].publish("clock", dict(sample))
 
     server = WebUiServer(
-        lambda: {"clock": dict(sample), "service": {}, "options": {}, "policyGeneration": 0},
+        lambda: {"clock": dict(sample), "service": {}, "options": {}, "policyGeneration": 0, **metrics_state},
         lambda: policy,
         lambda *_: policy,
         command,
         lambda _: "# 离线验收",
         health=lambda: health,
+        operations=lambda: operations,
         asset_dir=ROOT / 'desktop' if '--regressions' in sys.argv else None,
         pet_root=directory / "pet",
         preferences=WebUiPreferences(directory / "columns.json"),
@@ -72,6 +76,14 @@ def run(directory):
                 feed.clear()
             elif action == "counts":
                 print(json.dumps(server.stream_counts()), flush=True)
+            elif action.startswith("operations "):
+                update = json.loads(action.split(" ", 1)[1])
+                operations = update["history"]
+                metrics_state.update(captureEngines=update["engines"],
+                                     service={"operationsSessionId": operations["sessionId"],
+                                              "operationsRevision": operations["revision"]})
+                for topic, value in metrics_state.items():
+                    streams["modules"].publish(topic, value)
             elif action == "close":
                 break
     finally:
@@ -81,5 +93,6 @@ def run(directory):
 
 
 if __name__ == "__main__":
+    sys.stdin.reconfigure(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="breeze-replay-") as tmp:
         run(Path(tmp))
