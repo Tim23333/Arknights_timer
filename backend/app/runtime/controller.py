@@ -196,7 +196,7 @@ class BackendRuntime(
         self._frame_ts = 0.0
         self._frame_txt = ""
         precise_saved = self._settings.value(
-            "enemy_table/precise_position_enabled", False
+            "enemy_table/precise_position_enabled", self._field_policy.snapshot().enabled("enemy.precise_pos")
         )
         self._enemy_precise_position_enabled = precise_saved is True or str(
             precise_saved

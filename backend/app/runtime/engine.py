@@ -17,7 +17,7 @@ class EngineRuntime:
     def _start_websocket_api(self) -> None:
         """按已加载的持久化开关创建本机 WebSocket 服务。"""
         enabled = bool(
-            (self._custom_options.get("websocket_api") or {}).get("enabled", True)
+            self._custom_options.get("websocket_api", "enabled")
         )
         self._websocket_api = WebSocketApi(
             enabled=enabled,

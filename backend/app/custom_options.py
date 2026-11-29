@@ -27,13 +27,13 @@ DEFAULTS: dict[str, Any] = {
     "capture_engines": {"general_default": True, "garrison_default": False,
                         "protocol_tool": "auto", "garrison_pc_only": False},
     "auto_detect_stage_change": {
-        "enabled": False,
+        "enabled": True,
     },
     "auto_addressing": {
-        "enabled": False,
+        "enabled": True,
     },
     "websocket_api": {
-        "enabled": True,
+        "enabled": False,
     },
     "toast": {
         "enabled": True,

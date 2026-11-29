@@ -93,28 +93,11 @@ class AddressingRuntime:
 
     def _on_auto_addressing_toggled(self, checked: bool) -> None:
         """开关「启用自动寻址」；开启后后台定位 guest 时钟并持续读 frame/time。"""
-        self._auto_addressing_enabled = bool(checked)
+        self._custom_options.set("auto_addressing", "enabled", bool(checked))
         if checked:
-            self._custom_options.set("auto_addressing", "enabled", True)
-            if not self._general_enabled:
-                return
-            if (
-                self._guest_clock is not None
-                or self._guest_addressing_active
-                or self._scan_worker_pending("guest")
-            ):
-                return
-            self._guest_addressing_gen += 1
-            gen = self._guest_addressing_gen
-            self._guest_addressing_active = True
-            if self._toast is not None:
-                self._toast.show("正在自动寻址…", semantic="info")
-            worker = GuestAddressWorker(self._adb_serial_or_default())
-            worker.addressing_gen = gen
-            self._connect_scan_worker("guest", worker)
-            self._guest_worker = worker
-            worker.start()
+            self._start_auto_addressing_if_checked()
         else:
+            self._auto_addressing_enabled = False
             self._guest_addressing_gen += 1
             self._guest_addressing_active = False
             self._request_scan_worker_stop("guest")
@@ -122,7 +105,6 @@ class AddressingRuntime:
                 self._guest_clock.close()
                 self._guest_clock = None
             self._provider.clear_guest()
-            self._custom_options.set("auto_addressing", "enabled", False)
             if self._toast is not None:
                 self._toast.show("已关闭自动寻址", semantic="info")
 
@@ -158,7 +140,6 @@ class AddressingRuntime:
         else:
             if not once:
                 self._auto_addressing_enabled = False
-                self._custom_options.set("auto_addressing", "enabled", False)
             if self._toast is not None:
                 _tlog("自动寻址失败:", err or "无法连接模拟器")
                 self._toast.show("自动寻址失败", level="error", semantic="error")
@@ -186,8 +167,22 @@ class AddressingRuntime:
 
     def _start_auto_addressing_if_checked(self) -> None:
         """启动后若开关仍处于开启态，则触发一次自动寻址（恢复上次会话）。"""
-        if self._auto_addressing_enabled:
-            self._on_auto_addressing_toggled(True)
+        if self._closing:
+            return
+        self._auto_addressing_enabled = bool(self._custom_options.get("auto_addressing", "enabled"))
+        if not self._auto_addressing_enabled or not self._general_enabled:
+            return
+        if self._guest_clock is not None or self._guest_addressing_active or self._scan_worker_pending("guest"):
+            return
+        self._guest_addressing_gen += 1
+        self._guest_addressing_active = True
+        if self._toast is not None:
+            self._toast.show("正在自动寻址…", semantic="info")
+        worker = GuestAddressWorker(self._adb_serial_or_default())
+        worker.addressing_gen = self._guest_addressing_gen
+        self._connect_scan_worker("guest", worker)
+        self._guest_worker = worker
+        worker.start()
 
     def _guest_ready(self) -> bool:
         """guest 侧时间/帧数据源是否已就绪（兼容自动寻址 + 手动寻址）。

@@ -20,14 +20,13 @@ class CustomOptionsTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "custom_options.json"
 
-    def test_defaults_contains_expected_keys(self):
-        self.assertIn("auto_detect_stage_change", DEFAULTS)
-        block = DEFAULTS["auto_detect_stage_change"]
-        self.assertFalse(block["enabled"])
-
-    def test_defaults_auto_addressing_disabled(self):
-        self.assertIn("auto_addressing", DEFAULTS)
-        self.assertFalse(DEFAULTS["auto_addressing"]["enabled"])
+    def test_first_run_capture_defaults(self):
+        opts = CustomOptions(self.path).load()
+        self.assertTrue(opts.get("capture_engines", "general_default"))
+        self.assertFalse(opts.get("capture_engines", "garrison_default"))
+        self.assertTrue(opts.get("auto_detect_stage_change", "enabled"))
+        self.assertTrue(opts.get("auto_addressing", "enabled"))
+        self.assertFalse(opts.get("websocket_api", "enabled"))
 
     def test_defaults_toast_enabled_with_five_level_durations(self):
         self.assertIn("toast", DEFAULTS)
@@ -47,11 +46,13 @@ class CustomOptionsTests(unittest.TestCase):
 
     def test_save_and_load_roundtrip(self):
         data = load(self.path)
-        data["auto_detect_stage_change"]["enabled"] = True
+        data["auto_detect_stage_change"]["enabled"] = False
+        data["websocket_api"]["enabled"] = True
         save(self.path, data)
 
         reloaded = load(self.path)
-        self.assertTrue(reloaded["auto_detect_stage_change"]["enabled"])
+        self.assertFalse(reloaded["auto_detect_stage_change"]["enabled"])
+        self.assertTrue(reloaded["websocket_api"]["enabled"])
 
     def test_malformed_engine_section_falls_back_without_discarding_other_settings(self):
         save(self.path, {"capture_engines": "old-format", "toast": {"enabled": False}})
@@ -80,29 +81,29 @@ class CustomOptionsTests(unittest.TestCase):
     def test_custom_options_get_set_and_persist(self):
         opts = CustomOptions(self.path)
         opts.load()
-        self.assertFalse(opts.get("auto_detect_stage_change", "enabled"))
+        self.assertTrue(opts.get("auto_detect_stage_change", "enabled"))
 
-        opts.set("auto_detect_stage_change", "enabled", True)
+        opts.set("auto_detect_stage_change", "enabled", False)
 
         # 内存即时生效
-        self.assertTrue(opts.get("auto_detect_stage_change", "enabled"))
+        self.assertFalse(opts.get("auto_detect_stage_change", "enabled"))
 
         # 已写盘，可被另一个实例读回
         opts2 = CustomOptions(self.path)
         opts2.load()
-        self.assertTrue(opts2.get("auto_detect_stage_change", "enabled"))
+        self.assertFalse(opts2.get("auto_detect_stage_change", "enabled"))
 
     def test_auto_addressing_get_set_and_persist(self):
         opts = CustomOptions(self.path)
         opts.load()
-        self.assertFalse(opts.get("auto_addressing", "enabled"))
-
-        opts.set("auto_addressing", "enabled", True)
         self.assertTrue(opts.get("auto_addressing", "enabled"))
+
+        opts.set("auto_addressing", "enabled", False)
+        self.assertFalse(opts.get("auto_addressing", "enabled"))
 
         opts2 = CustomOptions(self.path)
         opts2.load()
-        self.assertTrue(opts2.get("auto_addressing", "enabled"))
+        self.assertFalse(opts2.get("auto_addressing", "enabled"))
 
     def test_set_notifies_listeners(self):
         opts = CustomOptions(self.path)

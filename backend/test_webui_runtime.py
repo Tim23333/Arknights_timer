@@ -305,6 +305,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertTrue(result["accepted"])
 
     def test_manual_auto_address_runs_once_without_enabling_persistent_setting(self):
+        self.window._custom_options.set('auto_addressing', 'enabled', False)
         # ROOT CAUSE: the existing auto-address checkbox is a persistent retry
         # mode. A one-shot toolbar action must start the same guest locator
         # without silently changing that mode or spawning duplicate workers.
