@@ -4,6 +4,7 @@ const { access, cp, stat, writeFile } = require('node:fs/promises');
 const {createReadStream} = require('node:fs');
 const {createHash} = require('node:crypto');
 const path = require('node:path');
+const {checkPackagedLocales} = require('./scripts/package-locales.cjs');
 const {verifyResources, verifyPackagedFrontend} = require('./scripts/verify-resources.cjs');
 
 const repoRoot = path.resolve(__dirname, '..');
@@ -74,6 +75,7 @@ module.exports = {
             return !/(?:^|\/)(?:__pycache__|\.pytest_cache|test_[^/]+\.py)(?:\/|$)|\.(?:pyc|pyo|pkl)$/.test(relative);
           },
         });
+        await checkPackagedLocales(output, {prune:true});
         await verifyPackagedFrontend(repoRoot, output);
       }
     },

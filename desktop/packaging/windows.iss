@@ -19,7 +19,7 @@ SetupIconFile=..\..\resources\images\app\timeline.ico
 UninstallDisplayIcon={app}\{#AppName}.exe
 OutputDir={#GetEnv("BREEZE_SETUP_OUTPUT")}
 OutputBaseFilename=BreezeToolkit-{#AppVersion}-win-x64-setup
-Compression=zip/5
+Compression=lzma2/normal
 WizardStyle=modern
 
 [Languages]
@@ -31,7 +31,18 @@ Source: "npcap-dependency.ps1"; Flags: dontcopy
 Source: "{#Driver}"; DestName: "vendor-npcap.exe"; Flags: dontcopy
 Source: "{#Driver}"; DestDir: "{app}\resources\dependencies"; DestName: "vendor-npcap.exe"; Flags: ignoreversion
 #endif
-Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#define GameData "resources\backend\_internal\game_data"
+Source: "{#AppFiles}\{#GameData}\*"; DestDir: "{app}\{#GameData}"; Flags: ignoreversion recursesubdirs createallsubdirs setntfscompression
+Source: "{#AppFiles}\*"; Excludes: "\{#GameData}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; Exact language packs shipped by 3.6.4 before the Simplified Chinese release.
+#define RetireLocales(str Prefix, str Codes, str Ext) 'Type: files; Name: "' + Prefix + StringChange(Codes, ' ', Ext + '"' + NewLine + 'Type: files; Name: "' + Prefix) + Ext + '"'
+#define QtTranslations "{app}\resources\backend\_internal\PySide6\translations\"
+#emit RetireLocales('{app}\locales\', 'af am ar bg bn ca cs da de el en-GB en-US es-419 es et fa fi fil fr gu he hi hr hu id it ja kn ko lt lv ml mr ms nb nl pl pt-BR pt-PT ro ru sk sl sr sv sw ta te th tr uk ur vi zh-TW', '.pak')
+#emit RetireLocales(QtTranslations + 'qtbase_', 'ar bg ca cs da de en es fa fi fr gd he hr hu it ja ka kk ko lg lv nl nn pl pt_BR ru sk sv tr uk zh_TW', '.qm')
+#emit RetireLocales(QtTranslations + 'qt_', 'ar bg ca cs da de en es fa fi fr gd gl he hr hu it ja ka kk ko lg lt lv nl nn pl pt_BR pt_PT ru sk sl sv tr uk zh_TW', '.qm')
+#emit RetireLocales(QtTranslations + 'qt_help_', 'ar bg ca cs da de en es fr gl hr hu it ja ka kk ko nl nn pl pt_BR ru sk sl sv tr uk zh_TW', '.qm')
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppName}.exe"

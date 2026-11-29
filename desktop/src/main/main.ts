@@ -6,6 +6,8 @@ import { createWindows } from './windows';
 import { DataDirectory } from './dataDirectory';
 import { HostDiagnostics } from './diagnostics';
 
+app.commandLine.appendSwitch('lang', 'zh-CN');
+
 const startup = new AbortController();
 let connection: Connection | undefined;
 let startTask: Promise<void> | undefined;

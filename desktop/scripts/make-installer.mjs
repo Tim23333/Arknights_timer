@@ -4,6 +4,7 @@ import {copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFil
 import {execFileSync} from 'node:child_process';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import localeChecks from './package-locales.cjs';
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = dirname(desktop);
@@ -55,6 +56,7 @@ try {
     "Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop; " +
     "[IO.Compression.ZipFile]::ExtractToDirectory($env:BREEZE_SETUP_ZIP, $env:BREEZE_SETUP_FILES)"],
     {env, stdio:'inherit'});
+  await localeChecks.checkPackagedLocales(payload);
   execFileSync(compiler, ['/Qp', join(pack, 'windows.iss')], {env, stdio:'inherit', windowsHide:true});
   const name = 'BreezeToolkit-' + version + '-win-x64-setup.exe';
   const destination = local ? join(base, 'local') :

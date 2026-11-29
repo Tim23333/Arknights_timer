@@ -29,6 +29,8 @@ python backend/build_exe.py --onedir --console --skip-test --name breeze-backend
 
 正常输出为 `backend/dist/breeze-backend/`。其中 `breeze-backend.exe` 同时承担后台和按需权限助手职责；不再内嵌或提取第二个寻址 UI。独立后台包需要 Electron 发行流程提供编译 UI、核心资源与插件资源。不要把 sidecar exe 当作完整桌面发行包。
 
+Windows 桌面发行包只包含 Electron 和 Qt 的简体中文翻译。运行 `npm run make:installer` 时会复核 ZIP 的语言文件。安装器采用 LZMA2 压缩，并在支持 NTFS 压缩的卷上对只读游戏数据启用透明压缩。游戏表的路径、文件内容和清单哈希保持一致。
+
 正式发布输出在 `desktop/out/make/zip/win32/x64/`，包含完整桌面 ZIP 和 `.release.json` 字节数/SHA256 清单。用户解压整个 ZIP，打开「微风的工具包.exe」，无需系统 Python 或 Rust。用户数据在可写程序目录旁的 data，应用资源在 resources 中只读提供。
 
 发布校验覆盖资源原始哈希、所有 HTML/宿主入口、源码与构建产物一致性、游戏数据清单、目标目录残留及开发机 ADB 配置排除。移动整个工具包目录后，资源库迁移不会因绝对路径变化重复执行。日志沿用按时间清理和 300MB FIFO 配额。
