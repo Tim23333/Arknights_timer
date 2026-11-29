@@ -54,21 +54,41 @@ var
   HintText: TNewStaticText;
   DriverEdit: TNewEdit;
   BrowseButton, WebsiteButton: TNewButton;
-  PageChecked, ExistingDriver, DriverDone, RebootRequired: Boolean;
+  PageChecked, HelperReady, DriverDone, RebootRequired: Boolean;
+  InitialDriverStatus: Integer;
+  NpcapFailure: String;
 #if Driver != ""
   BundledDriverReady: Boolean;
 #endif
+
+function ExtractNpcapFile(const FileName: String): Boolean;
+begin
+  Result := False;
+  try
+    ExtractTemporaryFile(FileName);
+    Result := True;
+  except
+    Log(Format('Npcap Extract %s: %s', [FileName, GetExceptionMessage]));
+  end;
+end;
 
 function RunHelper(const Action, FileName: String): Integer;
 var
   Args: String;
 begin
+  if not HelperReady then HelperReady := ExtractNpcapFile('npcap-dependency.ps1');
+  if not HelperReady then begin
+    Result := -1;
+    Exit;
+  end;
   Args := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
     ExpandConstant('{tmp}\npcap-dependency.ps1') + '" -Action ' + Action;
   if FileName <> '' then Args := Args + ' -InstallerPath "' + FileName + '"';
   if not Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
-    Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Result) then
+    Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Result) then begin
+    Log(Format('Npcap %s: PowerShell could not start (Win32 %d)', [Action, Result]));
     Result := -1;
+  end;
   Log(Format('Npcap %s: %d', [Action, Result]));
 end;
 
@@ -131,38 +151,60 @@ begin
 #endif
   InstallBox.OnClick := @UpdateControls;
   UpdateControls(nil);
-  ExtractTemporaryFile('npcap-dependency.ps1');
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  if (CurPageID = wpPreparing) and (NpcapFailure <> '') and
+    (Pos(NpcapFailure, WizardForm.PreparingLabel.Caption) = 1) then
+    WizardForm.PreparingLabel.Caption := NpcapFailure;
   if (CurPageID = DriverPage.ID) and (not PageChecked) then begin
     PageChecked := True;
-    ExistingDriver := RunHelper('Detect', '') = 0;
-    if ExistingDriver then begin
+    InitialDriverStatus := RunHelper('Detect', '');
+    if (InitialDriverStatus = 0) or (InitialDriverStatus = 11) then begin
       InstallBox.Caption := '重新安装 Npcap 网卡驱动';
-      HintText.Caption := '检测到系统已有 Npcap。可以直接继续，也可以勾选后重新运行原厂安装程序。';
+      if InitialDriverStatus = 11 then
+        HintText.Caption := 'Npcap 驱动服务已禁用。可勾选重新安装，也可跳过此组件。'
+      else HintText.Caption := '已安装 Npcap。可直接继续，也可勾选重新安装。';
+    end else if InitialDriverStatus <> 10 then begin
+      InstallBox.Caption := '安装或重新安装 Npcap 网卡驱动';
+      HintText.Caption := Format('无法检测 Npcap 状态（%d）。可勾选运行安装向导，也可跳过此组件。', [InitialDriverStatus]);
     end;
   end;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
+#if Driver != ""
+var
+  Code: Integer;
+  Reason: String;
+#endif
 begin
   Result := True;
   if (CurPageID <> DriverPage.ID) or (not InstallBox.Checked) then Exit;
 #if Driver != ""
   if not BundledDriverReady then begin
-    ExtractTemporaryFile('vendor-npcap.exe');
-    BundledDriverReady := RunHelper('Verify', ExpandConstant('{tmp}\vendor-npcap.exe')) = 0;
-  end;
-  if not BundledDriverReady then begin
-    MsgBox('包内文件未通过 Npcap 原厂签名校验。请重新获取安装包，或取消勾选以跳过此组件。', mbError, MB_OK);
-    Result := False;
+    if not ExtractNpcapFile('vendor-npcap.exe') then
+      Reason := '无法解出包内 Npcap 安装文件。'
+    else begin
+      Code := RunHelper('Verify', ExpandConstant('{tmp}\vendor-npcap.exe'));
+      BundledDriverReady := Code = 0;
+      case Code of
+        0: Reason := '';
+        20: Reason := '包内文件未通过 Npcap 原厂签名校验。';
+      else
+        Reason := Format('无法校验包内 Npcap 安装文件（%d）。', [Code]);
+      end;
+    end;
+    if not BundledDriverReady then begin
+      MsgBox(Reason + '请重试，或取消勾选后继续。', mbError, MB_OK);
+      Result := False;
+    end;
   end;
 #else
   if DriverEdit <> nil then begin
     if DriverEdit.Text = '' then begin
-      if (not ExistingDriver) and (RunHelper('Detect', '') = 0) then begin
+      if (InitialDriverStatus = 10) and (RunHelper('Detect', '') = 0) then begin
         InstallBox.Checked := False;
         Exit;
       end;
@@ -173,18 +215,18 @@ begin
 #endif
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function PrepareNpcap: String;
 var
   FileName: String;
   Code: Integer;
 begin
   Result := '';
   if WizardSilent or (not InstallBox.Checked) or DriverDone then Exit;
-  if (not ExistingDriver) and (RunHelper('Detect', '') = 0) then Exit;
+  if (InitialDriverStatus = 10) and (RunHelper('Detect', '') = 0) then Exit;
 #if Driver == ""
   FileName := ExpandConstant('{tmp}\selected-npcap.exe');
   if not CopyFile(DriverEdit.Text, FileName, False) then begin
-    Result := '无法读取选中的 Npcap 安装文件。请返回重新选择，或跳过。';
+    Result := '无法读取选中的 Npcap 安装文件。';
     Exit;
   end;
 #else
@@ -193,15 +235,31 @@ begin
   Code := RunHelper('Install', FileName);
   case Code of
     0: begin
-      DriverDone := RunHelper('Detect', '') = 0;
-      if not DriverDone then Result := '安装向导已结束，但尚未检测到 Npcap。请重试或返回跳过。';
+      Code := RunHelper('Detect', '');
+      DriverDone := Code = 0;
+      case Code of
+        0: Result := '';
+        10: Result := '安装向导已结束，但尚未检测到 Npcap。';
+        11: Result := 'Npcap 驱动服务已禁用。';
+      else
+        Result := Format('无法确认 Npcap 安装状态（%d）。', [Code]);
+      end;
     end;
     3010: begin DriverDone := True; RebootRequired := True; end;
-    20: Result := '文件未通过 Npcap 原厂安装程序签名校验。请返回重新选择。';
-    1, 1223: Result := 'Npcap 安装已取消。可以重试，或返回跳过此组件。';
+    20: Result := '文件未通过 Npcap 原厂签名校验。';
+    1, 1223: Result := 'Npcap 安装已取消。';
   else
-    Result := Format('Npcap 安装未完成（%d）。请重试或返回跳过。', [Code]);
+    Result := Format('Npcap 安装未完成（%d）。', [Code]);
   end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  NpcapFailure := PrepareNpcap;
+  if NpcapFailure <> '' then
+    NpcapFailure := NpcapFailure + #13#10 +
+      '点“上一步”返回后可重试，也可取消勾选 Npcap 继续安装工具包。';
+  Result := NpcapFailure;
 end;
 
 function NeedRestart: Boolean;

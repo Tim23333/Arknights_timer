@@ -31,6 +31,8 @@ python backend/build_exe.py --onedir --console --skip-test --name breeze-backend
 
 Windows 桌面发行包只包含 Electron 和 Qt 的简体中文翻译。运行 `npm run make:installer` 时会复核 ZIP 的语言文件。安装器采用 LZMA2 压缩，并在支持 NTFS 压缩的卷上对只读游戏数据启用透明压缩。游戏表的路径、文件内容和清单哈希保持一致。
 
+调整 Windows 安装流程后，可按 [Npcap 安装向导验收记录](../docs/NPCAP_INSTALLER_ACCEPTANCE.md) 复测驱动成功后的续装、失败重试与跳过。记录附有完整安装包的故障复现步骤和独立测试向导的构建命令。
+
 正式发布输出在 `desktop/out/make/zip/win32/x64/`，包含完整桌面 ZIP 和 `.release.json` 字节数/SHA256 清单。用户解压整个 ZIP，打开「微风的工具包.exe」，无需系统 Python 或 Rust。用户数据在可写程序目录旁的 data，应用资源在 resources 中只读提供。
 
 发布校验覆盖资源原始哈希、所有 HTML/宿主入口、源码与构建产物一致性、游戏数据清单、目标目录残留及开发机 ADB 配置排除。移动整个工具包目录后，资源库迁移不会因绝对路径变化重复执行。日志沿用按时间清理和 300MB FIFO 配额。
