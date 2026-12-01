@@ -290,12 +290,6 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
     # 打包附加数据
     if icon_path.is_file():
         cmd.extend(["--add-data", _add_data_arg(icon_path, ".")])
-    if getattr(args, "test", False):
-        # 测试版标记文件: desktop_app 检测后开启结构化诊断日志与落盘
-        marker = backend_dir / "build" / "TEST_BUILD"
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text("test build\n", encoding="utf-8")
-        cmd.extend(["--add-data", _add_data_arg(marker, ".")])
     # Preserve existing tool data destinations; the new package has an explicit
     # production manifest so synthetic unit fixtures never enter either EXE.
     for entry_path in sorted(tools_dir.iterdir()):
@@ -415,9 +409,6 @@ def main() -> int:
     parser.add_argument("--skip-timer", action="store_true", help="兼容旧构建参数，权限助手已整合到后台服务")
     parser.add_argument("--skip-frontend", action="store_true",
                         help="前端由 Electron 构建流程提供，跳过重复构建")
-    parser.add_argument("--skip-test", action="store_true", help="跳过测试版打包（默认与正式版一起产出）")
-    parser.add_argument("--test", action="store_true",
-                        help="(已废弃, 默认即会同时打包测试版) 仅保留兼容, 效果等同默认行为")
     args = parser.parse_args()
     if not args.name:
         args.name = f"{PRODUCT_NAME}_{VERSION_LABEL}"
@@ -465,26 +456,12 @@ def main() -> int:
         print("=" * 60)
         _ensure_frontend_static(repo_root)
 
-    # 步骤 2: 打包主程序，将寻址工具内嵌进去
     print("\n" + "=" * 60)
-    print("[步骤 2/3] 打包后台服务与无界面权限助手...")
+    print("[INFO] 打包正式后台服务与无界面权限助手...")
     print("=" * 60)
     ret = _build_main_app(backend_dir, repo_root, icon_path, args)
     if ret != 0:
         return ret
-
-    # 步骤 3: 测试版 (结构化诊断日志), 名称加 _Test 后缀, 内嵌标记
-    if not args.skip_test:
-        print("\n" + "=" * 60)
-        print("[步骤 3/3] 打包测试版（结构化诊断日志）...")
-        print("=" * 60)
-        test_args = argparse.Namespace(**vars(args))
-        test_args.test = True        # _build_main_app 据此内嵌 TEST_BUILD 标记
-        test_args.console = False    # 测试版使用 GUI 日志窗口，不弹 CMD
-        test_args.name = args.name if args.name.endswith("_Test") else f"{args.name}_Test"
-        ret = _build_main_app(backend_dir, repo_root, icon_path, test_args)
-        if ret != 0:
-            return ret
 
     print("\n" + "=" * 60)
     print("[OK] 打包完成！")

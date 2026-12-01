@@ -418,93 +418,27 @@ BattleLogger；ReplayController 由 BattleController 字段区 klass 名扫描�
 
 ## 桌面程序打包
 
-### 环境要求
+在 Windows 仓库根目录安装 Python、Node.js 与 Rust 构建依赖后执行：
 
-- Python 3.8+（项目 venv：`.venv`，Python 3.12）
-- 一条命令装齐（含 PyInstaller / numpy / ziglang / UnityPy）：
-  `pip install -r backend/requirements.txt`
-- 清单分组：运行时（PySide6/pymem/psutil/websockets）、资源解包（UnityPy）、
-可选加速（numpy，缺失自动回退纯 Python）、打包构建（pyinstaller/ziglang；
-ziglang 用于在 memsrv.c 改动后重编唯一支持的设备侧 v4 服务，缺失会终止打包）
-
-### 打包命令
-
-```bash
-# 一键打包主程序 + 寻址工具（推荐）
-cd backend
-python build_exe.py
-
-# 只打包主程序（跳过寻址工具）
-python build_exe.py --skip-timer
-
-# 使用 onedir 模式（调试用）
-python build_exe.py --onedir
-
-# 自定义程序名
-python build_exe.py --name MyArknightsTool
-
-# 正式版显示控制台窗口（手动调试用；测试版始终使用独立日志窗口）
-python build_exe.py --console
-
-# 跳过测试版（默认每次都会连打 正式版 + 测试版 两个 exe）
-python build_exe.py --skip-test
-
-# 跳过前端构建（沿用 backend/app/static 现有产物）
-python build_exe.py --skip-frontend
+```powershell
+python -m pip install -r backend/requirements.txt
+npm ci
+npm run make
 ```
 
-测试版说明：默认与正式版一同产出（`ArknightsTimeline_v<版本>_Test.exe`），
-保持无控制台的 windowed 模式并内嵌 `TEST_BUILD` 标记文件；`desktop_app`
-检测到后（或开发时设环境变量 `AK_TEST_BUILD=1`）自动打开独立诊断日志窗口，
-将扫描各阶段、ADB/游戏包版本、端口转发、内存通道和未捕获异常实时显示并同步
-落盘。“一键打包日志”会生成含会话日志、环境诊断、运行状态与偏移版本的 ZIP。
+默认产物是 `desktop/out/make/zip/win32/x64/` 下的一个 Windows x64 正式 ZIP
+和对应的 `.release.json` 校验清单。版本以 `backend/app/version.py` 为准。
+发行流程会构建 Electron 前端、无界面 Python 后台、卫戍 Rust 引擎和 memsrv。
+memsrv 源码更新时，打包用 ziglang 重编；编译失败会终止发行构建。
 
-打包流程：步骤 0 若 `tools/enemy_health/memsrv.c` 有更新会用 ziglang 自动重编
-`bin/memsrv`；v4 是唯一内存后端，编译失败会终止打包。步骤 0.5 构建前端
-排轴工具页面（`frontend/` 下 `npm run build` → `backend/app/static`，
-未装 npm 或构建失败不阻断，沿用已提交产物，`--skip-frontend` 可跳过），
-随后把 static 复制为快照 `build/_static_snapshot`，正式版/测试版统一从快照
-打包（避免打包中途 vite build 清空重写带 hash 的 assets 导致 PyInstaller
-Analysis 与 PKG 之间文件消失而 FileNotFoundError）；步骤 1 打包
-AKTimerTool.exe；步骤 2 打包主程序并把寻址工具内嵌进去（同时自动
-打包 `tools/` 目录含 `enemy_health/bin/memsrv`、敌人名称数据库
-`enemy_handbook_table*.bin`，以及前端页面快照）。
-版本管控：后端版本唯一入口 `backend/app/version.py` 的 `VERSION`（exe 文件名、
-窗口标题、PE 资源均由它生成）；前端版本唯一入口 `frontend/package.json` 的
-`version` 字段（页面标题与页头版本号由 vite 构建时注入，build_exe 步骤 0.5
-与打包完成时打印）。发版时两处各自递增。
-启动时清理 `build/`、`dist/` 失败（通常是已打包 exe 还在运行被占用）会
-直接报错退出，不再静默带病打包。
-主程序标题栏右侧「排轴工具」按钮点击后懒启动 127.0.0.1 随机端口的静态
-HTTP 服务（`ThreadingHTTPServer` 服务 `backend/app/static`，frozen 下读
-`_MEIPASS/backend/app/static`）并用系统浏览器打开页面。
+仅需单独构建正式后台时，可执行
+`python backend/build_exe.py --onedir --console --name breeze-backend`。
+经核验的正式后台可通过 `BREEZE_BACKEND_BUNDLE` 提供给 Electron，发行校验会拒绝
+带有 `TEST_BUILD` 标记的后台。开发诊断可通过 `AK_TEST_BUILD=1` 开启。
 
-### 输出文件
-
-打包完成后，`backend/dist/` 目录下会生成：
-
-| 文件 | 说明 |
-|------|------|
-| `ArknightsTimeline_v<版本>.exe` | 主程序（游戏数据显示工具，已内嵌寻址工具） |
-
-### 分发说明
-
-1. 只需分发 `ArknightsTimeline_v<版本>.exe` 单个文件（寻址工具已内嵌，点击"打开寻址工具"自动提取运行）
-2. 寻址工具需要管理员权限才能读取游戏内存
-3. 敌人监控需要 MuMu 模拟器已启动且 adb root 可用（MuMu 默认支持）；首次扫描后地址缓存保存在 exe 同目录的 `enemy_cache.pkl`
-4. 首次运行可能被 Windows 安全提示拦截，选择"仍要运行"即可
-
-### 测试打包结果
-
-```bash
-cd backend
-python test_packaged_exe.py
-```
-
-该脚本会检查 exe 文件是否存在、大小是否正常，并尝试启动测试。
-
-```
-
+解压完整 ZIP 后运行「微风的工具包.exe」。离线启动验收可执行
+`node desktop/test/portable.cjs <ZIP路径>`。构建环境和可选安装器步骤见
+[发行构建说明](backend/README_BUILD.md)。
 
 ---
 

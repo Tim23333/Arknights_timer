@@ -33,3 +33,12 @@ test('rejects a prebuilt backend containing a developer ADB configuration', asyn
   await fs.writeFile(path.join(monitor, 'config.json'), '{}');
   await assert.rejects(verifyResources(root, root), /本机 ADB 配置/);
 });
+
+test('rejects a prebuilt backend containing the test-build marker', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'breeze-release-test-'));
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  const internal = path.join(root, '_internal');
+  await fs.mkdir(internal);
+  await fs.writeFile(path.join(internal, 'TEST_BUILD'), 'test build\n');
+  await assert.rejects(verifyResources(root, root), /TEST_BUILD/);
+});

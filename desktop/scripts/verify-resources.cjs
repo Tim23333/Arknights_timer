@@ -45,6 +45,10 @@ async function compareAssetTree(source, target, excluded=new Set()) {
 
 async function verifyResources(repoRoot, bundlePath) {
   const internal = path.join(bundlePath, '_internal');
+  const testBuild = await lstat(path.join(internal, 'TEST_BUILD')).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (testBuild) throw new Error('后端发行包包含 TEST_BUILD 标记，请使用正式构建。');
   const localConfig = await lstat(path.join(internal, 'tools/enemy_health/config.json')).catch(error => {
     if (error.code !== 'ENOENT') throw error;
   });

@@ -48,7 +48,7 @@ module.exports = {
       if (!process.env.BREEZE_BACKEND_BUNDLE) {
         execFileSync(process.env.BREEZE_PYTHON || 'python', [
           path.join(backendDir, 'build_exe.py'), '--onedir', '--console', '--no-clean',
-          '--skip-test', '--skip-frontend', '--skip-timer', '--name', bundleName,
+          '--skip-frontend', '--skip-timer', '--name', bundleName,
         ], {cwd: repoRoot, stdio: 'inherit', windowsHide: true});
       }
       for (const relative of [

@@ -19,12 +19,12 @@ Windows x64 完整发行：
 npm run make
 ```
 
-构建机器需要 Rust/cargo、MSVC、Python/PyInstaller，以及 memsrv 构建工具。工具链通过本机 PATH 或显式环境配置，不把开发机工具路径写入发行程序。默认发行流程会构建后台、卫戍 Rust 引擎和 memsrv；已有经过核验的后台包可用 `BREEZE_BACKEND_BUNDLE` 指定。版本以 `backend/app/version.py` 为准。
+构建机器需要 Rust/cargo、MSVC、Python/PyInstaller，以及 memsrv 构建工具。工具链通过本机 PATH 或显式环境配置，不把开发机工具路径写入发行程序。默认发行流程会构建后台、卫戍 Rust 引擎和 memsrv，并生成一个正式 ZIP。已有经过核验的正式后台包可用 `BREEZE_BACKEND_BUNDLE` 指定，发行校验会拒绝包含 `TEST_BUILD` 标记的后台包。版本以 `backend/app/version.py` 为准。
 
 仅构建后台用于诊断：
 
 ```powershell
-python backend/build_exe.py --onedir --console --skip-test --name breeze-backend
+python backend/build_exe.py --onedir --console --name breeze-backend
 ```
 
 正常输出为 `backend/dist/breeze-backend/`。其中 `breeze-backend.exe` 同时承担后台和按需权限助手职责；不再内嵌或提取第二个寻址 UI。独立后台包需要 Electron 发行流程提供编译 UI、核心资源与插件资源。不要把 sidecar exe 当作完整桌面发行包。
