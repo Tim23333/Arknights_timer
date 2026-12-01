@@ -9,7 +9,8 @@ from __future__ import annotations
 import copy
 from collections.abc import Mapping
 
-from ..contracts import contract_specs, public_contract_value
+from ..contracts import contract_specs, public_contract_value, reject_unverified_counter
+from ..errors import code_for_reason
 from ..field_policy import collection_record
 
 
@@ -107,6 +108,7 @@ class StageGlobalStateService:
             incoming = _mapping(records.get(field_id))
             record = dict(incoming) if incoming else collection_record(
                 None, meta.get('latestKnownFrame'), policy.generation, 'unavailable', 'read_failed')
+            unverified = reject_unverified_counter(field_id, record)
             if not policy.enabled(field_id):
                 record = collection_record(None, meta.get('latestKnownFrame'), policy.generation,
                                            'not_collected', 'not_collected')
@@ -119,7 +121,7 @@ class StageGlobalStateService:
             elif record.get('collectionState') not in _SUCCESS | {'historical', 'unavailable', 'not_collected'}:
                 record = collection_record(None, meta.get('latestKnownFrame'), policy.generation,
                                            'unavailable', 'read_failed')
-            elif not consistent and field_id not in _INDEPENDENT:
+            elif not consistent and field_id not in _INDEPENDENT and not unverified:
                 record.update(collectionState='unavailable', reason='inconsistent_capture')
             elif record.get('collectionState') == 'historical':
                 record.update(collectionState='unavailable', reason='source_unavailable')
@@ -128,10 +130,12 @@ class StageGlobalStateService:
             elif (field_id not in _INDEPENDENT and record.get('collectionState') == 'current'
                   and not _valid_record(record, policy, dynamic=True, frame=runtime_frame)):
                 record.update(collectionState='unavailable', reason='inconsistent_capture')
+            record['code'] = code_for_reason(record.get('reason'))
             good = record.get('collectionState') in _SUCCESS
             value = public_contract_value(field_id, values.get(field_id)) if good else None
             if good and value is None and record.get('reason') not in spec['null_reasons']:
-                record.update(collectionState='unavailable', reason='read_failed')
+                record.update(collectionState='unavailable', reason='read_failed',
+                              code=code_for_reason('read_failed'))
             result_values[field_id] = value
             result_records[field_id] = record
         source_frames = {record.get('sourceFrame') for record in result_records.values()
@@ -168,7 +172,7 @@ class StageGlobalStateService:
             row = {'id': item['id'], 'fieldStates': {}}
             states = _mapping(item.get('fieldStates'))
 
-            def leaf(source_key, output_key, value, dynamic=False):
+            def leaf(source_key, output_key, value, dynamic=False, *, row=row, states=states):
                 field_id = f'{domain}.{source_key}'
                 evidence = states.get(field_id)
                 if policy.enabled(field_id) and _valid_record(evidence, policy, dynamic=dynamic, frame=frame):

@@ -1,4 +1,4 @@
-# ArknightsTimeline v3.5.6
+# 微风的工具包 v3.5.6
 
 v3.5.6 修复 v3.5.5 中 RNG 扫描服务完成所有权转移后仍引用已删除 Qt Signal 的问题。
 

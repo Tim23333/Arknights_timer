@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>微风的工具包</title><link rel="icon" href="/resources/images/app/toolkit-icon.png"><link rel="stylesheet" href="/shared/theme/layout.css">
+  <link rel="stylesheet" href="/features/garrison/workspace.css">
+  <link rel="stylesheet" href="/shared/components/goldFoil.css">
+  <link rel="stylesheet" href="/features/garrison/analytics/report.css">
+  <link id="tl-confirm-dialog-style" rel="stylesheet" href="/shared/components/confirmDialog.css">
+  <link rel="stylesheet" href="/shared/theme/workspace.css">
+  <link rel="stylesheet" href="/shared/components/indexNote.css">
+  <link rel="stylesheet" href="/shared/components/workspaceBackground.css">
+  <script type="module" src="/app/breeze.mjs"></script>
+  <script type="module" src="/app/workbench.mjs"></script>
+  <link rel="stylesheet" href="/shared/components/switch.css">
+  <link rel="stylesheet" href="/shared/components/ledgerDisclosure.css">
+</head>
+<body class="illustrated-workspace">
+    <nav class="pet-menu" id="pet-menu" aria-label="工作台" popover="auto">
+      <header>
+        <strong>工作台</strong>
+        <button type="button" id="pet-dismiss" aria-label="收起工作台" title="收起工作台">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true" focusable="false">
+            <path d="m6 6 12 12M18 6 6 18"/>
+          </svg>
+        </button>
+      </header>
+      <fieldset class="pet-mode-switch">
+        <legend>模式切换</legend>
+        <div class="pet-links">
+          <button type="button" data-page="overview" aria-current="page">通用模式</button>
+          <button type="button" data-page="garrison">卫戍模式</button>
+        </div>
+      </fieldset>
+      <button type="button" class="pet-settings-entry" data-action="settings" aria-haspopup="dialog" aria-controls="settings-dialog">其他设置</button>
+      <p id="pet-import-status" role="status" hidden></p>
+    </nav>
+  <div class="shell">
+    <div class="app"><header class="topbar">
+      <button type="button" class="brand-home" data-page="overview"><img src="/resources/images/app/toolkit-icon.png" width="34" height="34" alt=""><span class="brand-wordmark-foil"><img class="brand-wordmark" src="/resources/images/app/toolkit-wordmark.webp" width="136" height="32" alt="微风的工具包"></span></button>
+      <div class="top-command">
+        <button type="button" class="top-button" id="pet-workbench-fallback" popovertarget="pet-menu" hidden>工作台</button>
+        <button type="button" class="top-button top-primary" id="adb-select" data-action="adb" title="ADB 连接尚未确认" aria-label="选择 ADB，连接尚未确认" aria-haspopup="dialog">
+          <svg class="adb-lamp" width="12" height="12" viewBox="-6 -6 12 12" aria-hidden="true" focusable="false">
+            <circle class="adb-wave" r="6"/>
+            <circle class="adb-core" r="5.6"/>
+          </svg><span id="target-select-label">选择 ADB</span></button>
+        <div class="top-group" role="group" aria-label="公告与帮助文档">
+          <button type="button" class="top-button" data-action="announcements" aria-haspopup="dialog">公告</button>
+          <button class="top-button" data-action="guide">使用教程</button>
+          <button class="top-button" data-action="api">WS 接口说明</button>
+        </div>
+        <div class="top-group overview-tools" role="group" aria-label="寻址与刷新">
+          <button class="top-button" data-action="auto-address-once">自动寻址</button>
+          <button class="top-button" data-action="timer">旧版寻址工具</button>
+          <button class="top-button" data-action="full-refresh">全量刷新</button>
+        </div>
+        <button class="top-button" data-action="timeline">排轴工具</button>
+        <button class="top-button" data-action="cache">导出本局缓存</button>
+        <button type="button" class="top-button top-settings" data-action="settings" title="设置" aria-label="设置" aria-haspopup="dialog" aria-controls="settings-dialog">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M10 4.6 10.3 2.2 13.7 2.2 14 4.6 15.9 5.3 17.7 3.8 20.2 6.3 18.7 8.2 19.4 10 21.8 10.3 21.8 13.7 19.4 14 18.7 15.8 20.2 17.7 17.7 20.2 15.9 18.7 14 19.4 13.7 21.8 10.3 21.8 10 19.4 8.2 18.7 6.3 20.2 3.8 17.7 5.3 15.8 4.6 14 2.2 13.7 2.2 10.3 4.6 10 5.3 8.1 3.8 6.3 6.3 3.8 8.1 5.3Z"/>
+            <circle cx="12" cy="12" r="3.3"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+    <main class="content">
+      <section class="page active" id="page-overview"><div class="page-heading overview-heading"><h1>数据总览</h1><div class="page-stat"><span>当前关卡</span><strong id="stage-name">—</strong></div></div>
+        <div class="overview-jump-list" id="modules">
+          <details class="index-note" id="overview-global" data-attribute-lamps><summary><strong>关卡全局状态</strong></summary>
+            <div class="overview-module-content module-data" id="module-global">
+              <div class="module-toolbar"><button class="button primary" data-action="enemy-scan">扫描全局与敌我</button><button class="button" data-action="enemy-stop">停止共享监控</button><span class="global-clock"><strong id="global-time">—</strong><span id="global-frame">逻辑帧 —</span></span></div>
+              <div class="module-subbar"><span id="global-meta"></span></div>
+              <div class="global-facts" id="global-facts"></div>
+              <div class="global-facts" id="global-counters" role="group" aria-label="资源与敌人计数"></div>
+              <details class="raw-block"><summary>完整波次条件与活动等待</summary><pre class="raw-data" id="global-wave-detail"></pre></details>
+              <details class="raw-block" id="global-wave-panel">
+                <summary>下一波敌人配置 <span id="global-wave-status">等待采样</span></summary>
+                <div class="table-shell"><div class="table-scroll"><table class="data-table" id="global-wave-table"><thead></thead><tbody></tbody></table></div></div>
+              </details>
+              <details class="raw-block" id="global-map-panel">
+                <summary>二维地图与当前布局</summary>
+                <p id="global-map-empty" class="empty-state">等待地图</p>
+                <div id="global-perspective-map" hidden></div>
+                <div class="global-map-scroll" hidden><div class="global-map-canvas"><div class="global-board" id="global-board" hidden></div><div class="global-markers" id="global-markers" aria-hidden="true"></div></div></div>
+              </details>
+            </div>
+          </details>
+          <details class="index-note" id="overview-enemies" data-attribute-lamps><summary><strong>敌人监控</strong></summary><div class="overview-module-content module-data" id="module-enemies"><div class="module-toolbar"><button class="button primary" data-action="enemy-scan">重新扫描</button><button class="button" data-action="enemy-stop">停止监控</button><button class="button" data-action="stage-export">导出关卡/出怪</button><button class="button quiet" data-action="enemy-columns">可选显示字段设置</button><button class="button quiet" data-action="enemy-precision">小数位设置</button><button class="button quiet" data-action="enemy-fit">列宽自适应</button><button class="button quiet" data-action="mini">迷你模式</button></div><div class="module-subbar"><label class="check"><input id="hide-departed" type="checkbox" role="switch" checked>主表隐藏离场敌方</label></div><div class="table-shell"><div class="table-title"><strong>敌人信息</strong><span id="enemy-meta"></span></div><div class="table-scroll"><table class="data-table" id="enemy-table"><thead></thead><tbody></tbody></table></div></div>
+            <details class="departed-panel" id="departed-enemies"><summary>已离场敌人 <span id="departed-count">0 条</span></summary>
+              <div class="module-subbar"><label>筛选 <select id="departed-filter" aria-label="离场敌人筛选"><option value="all">全部</option><option value="death">已确认阵亡／生命归零</option><option value="other">其他或原因未知</option><option value="unknown">原始原因未观测</option><option value="finish:0">未结束（0）</option><option value="finish:1">到达出口（1）</option><option value="finish:2">生命归零（2）</option><option value="finish:3">坠落（3）</option><option value="finish:4">撤退／撤出（4）</option><option value="finish:5">死亡式撤出（5）</option><option value="finish:6">静默撤出（6）</option><option value="finish:7">其他原因（7）</option><option value="finish:8">无伤害来源的生命归零（8）</option><option value="finish:9">被替换（9）</option><option value="finish:10">自身重生（10）</option><option value="finish:11">自身移动式重生（11）</option><option value="finish:12">外部移动式重生（12）</option></select></label><span id="departed-status">历史记录，不是实时属性</span></div>
+              <div class="table-scroll"><table class="data-table" id="enemy-departed-table"><thead></thead><tbody></tbody></table></div>
+            </details>
+            </div></details>
+          <details class="index-note" id="overview-characters" data-attribute-lamps><summary><strong>干员监控</strong></summary><div class="overview-module-content module-data" id="module-characters"><div class="module-toolbar"><button class="button primary" data-action="character-scan">扫描干员</button><button class="button" data-action="character-stop">停止监控</button><button class="button quiet" data-action="character-columns">可选显示字段设置</button><button class="button quiet" data-action="character-precision">小数位设置</button><button class="button quiet" data-action="character-fit">列宽自适应</button><button class="button quiet" data-action="character-overview">全局总伤饼图</button></div><div class="module-subbar"><label class="check"><input id="show-tokens" type="checkbox" role="switch" checked>显示召唤物/装置</label><label class="check" title="控制全局总伤字段的实际采集；与运行设置中的字段策略同步"><input id="collect-global-damage" type="checkbox" role="switch" data-capture-field="character.global_total_damage">采集全局总伤</label><label class="check" title="启用额外的敌人生命高速差分，从开启时开始统计；默认关闭以节省性能。敌人生命读取失败时无法完成该统计。"><input id="collect-unattributed-damage" type="checkbox" role="switch" data-capture-field="character.unattributed_damage">无来源总伤</label><span id="character-status">等待扫描</span></div><div class="table-shell"><div class="table-title"><strong>干员信息</strong><span id="character-meta"></span></div><div class="table-scroll"><table class="data-table" id="character-table"><thead></thead><tbody></tbody></table></div></div></div></details>
+          <details class="index-note" id="overview-deploy"><summary><strong>关卡与操作</strong></summary><div class="overview-module-content module-data" id="module-deploy"><div class="module-toolbar"><button class="button primary" data-action="deploy-scan">扫描关卡及操作</button><button class="button" data-action="deploy-stop">停止</button><button class="button" data-action="deploy-export">导出 JSON</button></div><div class="stage-facts" id="stage-facts"></div><div class="table-shell"><div class="table-title"><strong>操作记录</strong></div><div class="table-scroll"><table class="data-table" id="deploy-table"><thead></thead><tbody></tbody></table></div></div></div></details>
+          <details class="index-note" id="overview-rng"><summary><strong>随机数追踪</strong></summary><div class="overview-module-content module-data" id="module-rng"><div class="module-toolbar"><button class="button primary" data-action="rng-scan">扫描随机数</button><button class="button" data-action="rng-stop">停止</button><label class="number-setting">预测数<input id="rng-count" type="number" min="1" max="500" value="18">发</label></div><div class="rng-layout" id="rng-panels"></div></div></details>
+        </div>
+      </section>
+      <section class="page" id="page-garrison" aria-labelledby="garrison-heading">
+        <div class="page-heading garrison-heading">
+          <h1 id="garrison-heading">卫戍模式</h1>
+          <label class="garrison-preview" hidden>界面预览 · 示例数据
+            <select id="garrison-scenario" aria-label="预览场景">
+              <option value="prepare">联机战备</option><option value="solo">单人战备</option>
+              <option value="observe">观战队友二</option><option value="observeOther">观战队友三</option>
+              <option value="bossPrepare">Boss 战备</option><option value="battle">本席战斗</option><option value="assist">协防</option>
+              <option value="boss">合作 Boss</option><option value="result">结算</option>
+              <option value="waiting">等待卫戍关卡</option><option value="old">战斗暂未更新</option>
+              <option value="empty">战斗空场</option>
+            </select>
+          </label>
+        </div>
+        <div id="garrison-current">
+          <div class="garrison-columns">
+            <details class="index-note" id="garrison-shop">
+              <summary><strong id="garrison-shop-title">本席商店</strong></summary>
+              <div class="garrison-shop-header">
+                <dl class="garrison-shop-metrics" id="garrison-shop-metrics">
+                  <div class="garrison-balance"><dt>金币</dt><dd><span class="garrison-coin" aria-hidden="true"></span><strong id="garrison-coin"></strong></dd></div>
+                  <div><dt>商店等级</dt><dd id="garrison-shop-level"></dd></div>
+                  <div class="garrison-refresh-field">
+                    <dt id="garrison-refresh-title">已刷新次数</dt>
+                    <dd class="garrison-refresh-counts">
+                      <div class="garrison-refresh-group">
+                        <em class="garrison-refresh-group-label">回合内</em>
+                        <span class="garrison-observed-count"><span>已观察</span><strong id="garrison-observed-refresh"></strong></span>
+                        <span title="本回合付费刷新（每次消耗 1 金币）"><span>付费</span><strong id="garrison-paid-refresh"></strong></span>
+                        <span title="本回合免费刷新（每次消耗 0 金币）"><span>免费</span><strong id="garrison-free-refresh"></strong></span>
+                      </div>
+                      <div class="garrison-refresh-group">
+                        <em class="garrison-refresh-group-label">总计</em>
+                        <span class="garrison-observed-count"><span>已观察</span><strong id="garrison-observed-refresh-total"></strong></span>
+                        <span title="本局累计付费刷新"><span>付费</span><strong id="garrison-paid-refresh-total"></strong></span>
+                        <span title="本局累计免费刷新"><span>免费</span><strong id="garrison-free-refresh-total"></strong></span>
+                      </div>
+                    </dd>
+                  </div>
+                  <div><dt>冻结状态</dt><dd><span class="garrison-freeze-icon" id="garrison-freeze" role="img"></span></dd></div>
+                </dl>
+              </div>
+              <div class="module-toolbar"><button type="button" class="button" id="garrison-shop-history" aria-haspopup="dialog">刷新记录</button></div>
+              <ul class="garrison-goods" id="garrison-goods" aria-label="商店商品"></ul>
+            </details>
+            <details class="index-note" id="garrison-hand">
+              <summary><strong id="garrison-hand-title">本席手牌</strong></summary>
+              <ul class="garrison-goods garrison-hand-cards" id="garrison-hand-cards" aria-label="本席手牌与道具"></ul>
+            </details>
+            <details class="index-note" id="garrison-lineup">
+              <summary><strong id="garrison-lineup-title">战备阵容</strong></summary>
+              <div class="table-scroll"><table id="garrison-lineup-table" class="data-table" aria-label="战备阵容"><thead></thead><tbody></tbody></table></div>
+            </details>
+            <details class="index-note garrison-map-panel" id="garrison-map-panel">
+              <summary><strong id="garrison-map-title">战区地图</strong></summary>
+              <div class="garrison-map" id="garrison-map" hidden></div>
+            </details>
+          </div>
+          <details class="index-note garrison-enemy-section" id="garrison-preview-panel">
+            <summary><strong id="garrison-preview-title">战备敌人预告</strong></summary>
+            <div class="module-toolbar garrison-table-actions garrison-preview-actions">
+              <details id="garrison-preview-column-picker" class="garrison-column-picker">
+                <summary class="button quiet">可选显示字段设置</summary>
+                <div class="garrison-column-options" id="garrison-preview-column-options"></div>
+              </details>
+              <select class="button quiet" id="garrison-preview-round" aria-label="选择预告回合">
+                <option value="">选择回合</option>
+              </select>
+              <input type="search" class="button quiet" id="garrison-preview-search" placeholder="搜索敌人名称或 ID" aria-label="搜索敌人名称或 ID">
+              <label class="check"><input type="checkbox" role="switch" id="garrison-prep-reminder">战备提醒</label>
+            </div>
+            <div class="table-scroll"><table id="garrison-preview-table" class="data-table" aria-labelledby="garrison-preview-title"><thead></thead><tbody></tbody></table></div>
+          </details>
+          <details class="index-note garrison-enemy-section" id="garrison-battle-panel" data-attribute-lamps>
+            <summary><strong id="garrison-enemies-title">战时敌人信息</strong></summary>
+            <div class="module-subbar"><span id="garrison-enemy-meta"></span></div>
+            <div id="garrison-table-actions" class="module-toolbar garrison-table-actions" hidden>
+              <details id="garrison-column-picker" class="garrison-column-picker">
+                <summary class="button quiet">可选显示字段设置</summary>
+                <div class="garrison-column-options" id="garrison-column-options"></div>
+              </details>
+            </div>
+            <div class="table-scroll"><table id="garrison-enemy-table" class="data-table" aria-labelledby="garrison-enemies-title"><thead></thead><tbody></tbody></table></div>
+            <p class="empty-state" id="garrison-battle-message"></p>
+          </details>
+          <details class="index-note garrison-enemy-section" id="garrison-analytics">
+            <summary><strong>卫戍战报</strong></summary>
+            <div class="beta-report">
+              <div class="module-toolbar beta-toolbar">
+                <span id="beta-report-source" hidden></span>
+                <label class="button" for="beta-report-input">导入 JSON</label>
+                <input id="beta-report-input" class="beta-file" type="file" accept="application/json,.json" multiple aria-label="导入对局 JSON">
+                <button type="button" class="button" id="beta-report-live" disabled>回到实时</button>
+                <button type="button" class="button" id="beta-report-export" disabled>导出 JSON</button>
+                <button type="button" class="button" id="beta-report-image" disabled>导出战报图片</button>
+                <button type="button" class="button" id="beta-shop-history" aria-haspopup="dialog">商店记录</button>
+                <button type="button" class="button" id="beta-popout" hidden>独立简报</button>
+                <label class="check" id="beta-passthrough-label" hidden><input type="checkbox" role="switch" id="beta-passthrough">简报鼠标穿透</label>
+              </div>
+              <p id="beta-report-message" class="beta-message" role="status" hidden></p>
+              <p id="beta-report-coverage" class="beta-message" hidden></p>
+              <div class="module-toolbar beta-tabs" role="tablist" aria-label="卫戍战报内容">
+                <button class="button primary" role="tab" type="button" aria-controls="beta-rounds" id="beta-tab-rounds" aria-selected="true">回合记录</button>
+                <button class="button" role="tab" type="button" aria-controls="beta-history" id="beta-tab-history" aria-selected="false" tabindex="-1">历史对局</button>
+              </div>
+              <section id="beta-rounds" role="tabpanel" aria-labelledby="beta-tab-rounds">
+                <div class="table-scroll" id="beta-rounds-table-host"></div>
+              </section>
+              <section id="beta-history" role="tabpanel" aria-labelledby="beta-tab-history" hidden>
+                <div class="module-toolbar beta-toolbar">
+                  <button type="button" class="button" id="beta-open-directory">记录目录</button>
+                  <button type="button" class="button" id="beta-history-refresh">刷新列表</button>
+                  <label>对局 <select id="beta-history-selection"></select></label>
+                  <button type="button" class="button" id="beta-history-open" disabled>载入</button>
+                </div>
+                <div class="table-scroll" id="beta-history-table-host"></div>
+              </section>
+            </div>
+          </details>
+        </div>
+        <details class="index-note garrison-enemy-section" id="garrison-record">
+          <summary><strong id="garrison-record-title">本席操作记录</strong></summary>
+            <div class="module-toolbar">
+              <label class="number-setting">操作类型 <select class="button" id="garrison-operation-filter"><option value="">全部操作</option></select></label>
+            </div>
+            <div id="garrison-operation-rounds"></div>
+        </details>
+      </section>
+    </main></div>
+  </div>
+  <dialog class="tl-dialog-layer content-dialog settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
+    <div class="tl-dialog-backdrop" data-dialog-dismiss data-dismiss-settings></div>
+    <section class="tl-dialog content-window settings-window">
+      <header class="settings-header"><h2 id="settings-title">运行设置</h2><button class="close-button" type="button" data-dialog-dismiss data-dismiss-settings aria-label="关闭运行设置" autofocus>×</button></header>
+      <div class="operations-switch settings-nav" role="group" aria-label="设置分类">
+        <button type="button" class="button primary" data-settings-view="general" aria-controls="settings-general" aria-pressed="true">常规设置</button>
+        <button type="button" class="button" data-settings-view="metrics" aria-controls="operations-metrics" aria-pressed="false">运维指标</button>
+        <button type="button" class="button" data-settings-view="logs" aria-controls="operations-logs" aria-pressed="false">实时日志</button>
+      </div>
+        <div class="settings-column settings-view" id="settings-general">
+        <section class="settings-module garrison-engine-settings" id="settings-engines" aria-labelledby="garrison-engine-title">
+          <h2 id="garrison-engine-title" class="settings-module-title">采集引擎</h2>
+          <div class="garrison-engine-row">
+            <strong>通用引擎</strong>
+            <label class="setting-line"><span>当前启用</span><input type="checkbox" role="switch" data-engine="general" data-engine-key="enabled" aria-label="通用引擎当前启用" disabled></label>
+            <label class="setting-line"><span>启动时默认开启</span><input type="checkbox" role="switch" data-engine="general" data-engine-key="default" aria-label="通用引擎启动时默认开启" disabled></label>
+          </div>
+          <div role="group" aria-labelledby="garrison-settings-label">
+            <div class="garrison-engine-row">
+              <strong id="garrison-settings-label">卫戍引擎</strong>
+              <label class="setting-line"><span>当前启用</span><input type="checkbox" role="switch" data-engine="garrison" data-engine-key="enabled" aria-label="卫戍引擎当前启用" disabled></label>
+              <label class="setting-line"><span>启动时默认开启</span><input type="checkbox" role="switch" data-engine="garrison" data-engine-key="default" aria-label="卫戍引擎启动时默认开启" disabled></label>
+            </div>
+            <div class="garrison-engine-sub">
+              <label class="setting-line"><span><strong>仅检测 PC</strong><small>开启后只检测 PC 客户端，关闭时检测模拟器。</small></span><input type="checkbox" role="switch" data-engine="garrison" data-engine-key="pc_only" aria-label="仅检测 PC" disabled></label>
+              <div role="group" aria-labelledby="protocol-tool-label">
+                <strong id="protocol-tool-label">抓包方式</strong>
+                <label class="setting-line"><span>tcpdump<small>包内优先，缺失时用设备自带</small></span><input type="radio" name="protocol-tool" value="auto" data-protocol-tool aria-label="抓包方式：tcpdump"></label>
+                <label class="setting-line"><span>内置抓包器<small>tcpdump 不可用时改用它</small></span><input type="radio" name="protocol-tool" value="builtin" data-protocol-tool aria-label="抓包方式：内置抓包器"></label>
+                <label class="setting-line"><span>安全模式<small>使用 Npcap 监听本机网卡上的游戏连接。安全模式不支持部分数据抓取，但是采集模式更加安全。</small></span><input type="radio" name="protocol-tool" value="safe" data-protocol-tool aria-label="抓包方式：安全模式"></label>
+              </div>
+              <p id="pc-detection-help" hidden>当前仅检测 PC 连接。选择安全模式可采集本局。</p>
+            </div>
+          </div>
+        </section>
+        <section class="settings-module" id="settings-fields" aria-labelledby="settings-ws-title">
+          <h2 class="settings-module-title" id="settings-ws-title">本地 WebSocket 服务</h2>
+          <label class="setting-line ws-service-toggle"><span><strong>启用本地 WS 服务</strong><small>允许客户端连接本机游戏接口。关闭服务后，微风的工具包仍按下方策略采集并在本地显示数据。</small></span><input id="ws-toggle" type="checkbox" role="switch"></label>
+          <div class="ws-check"><div><strong>WS 可达性与字段值自检</strong><p>直接连接本机游戏接口，验证后端已同意发布的字段。未采集、字段不可用、无场上对象与连接失败分别报告，心跳不算通过。</p></div><button class="button primary" data-action="ws-check" id="ws-check">检测可达性</button></div><div class="ws-check-results" id="ws-check-results" aria-live="polite">尚未检测</div><h3 class="settings-subtitle">采集字段</h3>
+          <p class="settings-explanation">按字段决定是否采集、是否在本地显示，以及是否通过 WebSocket 发布给订阅客户端。</p>
+          <div class="policy-note"><strong>采集关</strong><span>停止字段解析与合成，跳过专属读取链；共享基础块仍可能因其他字段读取。采集、展示与 WS 发布分别生效。</span></div><div class="policy-filters"><label>搜索字段<input id="field-search" type="search" placeholder="名称、字段或模块"></label><span id="field-count">—</span></div><div class="table-shell"><div class="policy-scroll"><table class="policy-table"><thead><tr><th>字段 / 来源</th><th>采集</th><th>本地展示</th><th>WS 发布</th><th>依赖与粒度</th></tr></thead><tbody id="field-body"></tbody></table></div></div></section>
+        <section class="settings-module" id="settings-other" aria-labelledby="settings-other-title">
+          <h2 class="settings-module-title" id="settings-other-title">运行偏好</h2>
+          <label class="setting-line"><span><strong>自动检测关卡变化</strong></span><input type="checkbox" role="switch" data-setting="auto_detect_stage_change" data-key="enabled"></label>
+          <label class="setting-line"><span><strong>自动寻址</strong></span><input type="checkbox" role="switch" data-setting="auto_addressing" data-key="enabled"></label>
+
+          <section class="toast-preferences" aria-labelledby="toast-preferences-title">
+            <h3 class="settings-subtitle" id="toast-preferences-title">气泡式弹窗</h3>
+            <label class="setting-line toast-toggle"><span><strong>显示操作提示</strong><small>关闭后，网页操作失败时仍会提示。点 × 可关闭气泡。</small></span><input type="checkbox" role="switch" id="toast-enabled" checked></label>
+            <p class="settings-explanation" id="toast-time-help">停留时间可填 10～120000 毫秒（1 秒 = 1000 毫秒）。鼠标悬停在提示上，或用键盘选中其关闭按钮时，该条提示会暂停计时。按回车或移开焦点保存设置，对随后出现的提示生效。</p>
+            <div class="toast-levels">
+                <section class="toast-level" data-level="info">
+                  <h4>普通提示</h4><p id="toast-info-help">操作完成、数据更新等常规反馈。</p>
+                  <label for="toast-info-time">停留时长</label>
+                  <div class="toast-time"><input id="toast-info-time" aria-label="普通提示停留时长（毫秒）" aria-describedby="toast-time-help toast-info-default" type="number" min="10" max="120000" step="1" value="8000" data-duration="info"><span>毫秒</span></div>
+                  <div class="toast-level-footer"><small id="toast-info-default">默认 8 秒</small><button class="button quiet" type="button" data-toast-preview="info" aria-label="预览普通提示">预览</button></div>
+                </section>
+                <section class="toast-level" data-level="warn">
+                  <h4>警告提示</h4><p id="toast-warn-help">如对象已更新，需要重新选择。</p>
+                  <label for="toast-warn-time">停留时长</label>
+                  <div class="toast-time"><input id="toast-warn-time" aria-label="警告提示停留时长（毫秒）" aria-describedby="toast-time-help toast-warn-default" type="number" min="10" max="120000" step="1" value="10000" data-duration="warn"><span>毫秒</span></div>
+                  <div class="toast-level-footer"><small id="toast-warn-default">默认 10 秒</small><button class="button quiet" type="button" data-toast-preview="warn" aria-label="预览警告提示">预览</button></div>
+                </section>
+                <section class="toast-level" data-level="error">
+                  <h4>错误提示</h4><p id="toast-error-help">如请求失败，提示会给出失败原因。</p>
+                  <label for="toast-error-time">停留时长</label>
+                  <div class="toast-time"><input id="toast-error-time" aria-label="错误提示停留时长（毫秒）" aria-describedby="toast-time-help toast-error-default" type="number" min="10" max="120000" step="1" value="15000" data-duration="error"><span>毫秒</span></div>
+                  <div class="toast-level-footer"><small id="toast-error-default">默认 15 秒</small><button class="button quiet" type="button" data-toast-preview="error" aria-label="预览错误提示">预览</button></div>
+                </section>
+            </div>
+          </section>
+        </section>
+        <section class="settings-module" id="settings-dependencies" aria-labelledby="settings-dependencies-title">
+          <h2 class="settings-module-title" id="settings-dependencies-title">依赖管理</h2>
+          <div class="dependency-row">
+            <div><h3 class="settings-subtitle">Npcap</h3><p class="settings-explanation">卫戍安全模式使用的 Windows 网卡驱动。</p></div>
+            <div class="dependency-actions">
+              <button type="button" class="button" id="npcap-detect">检测状态</button>
+              <button type="button" class="button primary" id="npcap-install">安装 Npcap</button>
+            </div>
+          </div>
+          <p class="dependency-status" id="npcap-status" role="status">尚未检测</p>
+        </section>
+        </div>
+      <section class="operations-content settings-view" hidden id="operations-metrics" aria-label="采集指标">
+        <p class="operations-empty" id="operations-empty">等待引擎状态</p>
+        <div id="operations-dashboard" hidden>
+          <div id="operations-sources"></div>
+          <figure class="operations-trend">
+            <figcaption><h3>总趋势</h3><span>最近 5 分钟</span></figcaption>
+            <div tabindex="0" id="operations-plot" role="group" aria-label="采集趋势，按左右方向键查看各窗口读数" aria-describedby="operations-cursor">
+              <canvas id="operations-canvas" aria-hidden="true"></canvas>
+            </div>
+            <output id="operations-cursor" aria-live="off"></output>
+          </figure>
+          <figure class="operations-trend" id="operations-comparison" hidden>
+            <figcaption><h3>同起点对比</h3><span>最近 5 分钟内的首窗对齐</span></figcaption>
+            <div id="operations-comparison-legend"></div>
+            <canvas id="operations-comparison-plot" tabindex="0" role="group" aria-label="同起点对比，按左右方向键查看读数" aria-describedby="operations-comparison-readout"></canvas>
+            <output id="operations-comparison-readout" aria-live="polite"></output>
+          </figure>
+          <details id="operations-detail"><summary>诊断详情</summary><div id="operations-diagnostic-rows"></div></details>
+        </div>
+        <p id="operations-fetch-error" hidden>趋势读取失败 <button type="button" class="button">重试</button></p>
+      </section>
+      <div class="operations-content settings-view" id="operations-logs" hidden>
+      <section class="page" id="page-logs">
+        <div class="page-heading"><h1>实时日志</h1><span id="log-mode">等待后端</span></div>
+        <div class="module-toolbar log-toolbar">
+          <a class="button" id="logs-window" href="/logs.html" target="_blank" rel="noopener">独立窗口</a>
+          <button class="button" data-log-command="logs-export" data-format="text">导出完整日志</button>
+          <button class="button" data-log-command="logs-export" data-format="zip">一键打包诊断 ZIP</button>
+          <button class="button" data-log-command="logs-environment">刷新环境信息</button>
+          <button class="button" data-log-command="logs-folder">打开日志目录</button>
+          <button class="button quiet" id="logs-clear">清空显示</button>
+        </div>
+        <div class="module-subbar"><label class="check"><input id="logs-paused" type="checkbox" role="switch">暂停显示</label><label class="check"><input id="logs-follow" type="checkbox" role="switch" checked>跟随最新</label><label>搜索<input id="logs-search" type="search" placeholder="日志内容 / 模块 / 异常"></label></div>
+        <p class="log-path" id="log-path"></p><p id="log-task-status" role="status">网页缓存最近 10000 行；导出包含本次运行的完整落盘日志。</p>
+        <div class="log-export" id="logs-export" hidden>
+          <a class="button primary log-download" id="logs-download" aria-describedby="logs-download-hint">下载导出副本</a>
+          <span class="log-export-note" id="logs-download-hint">下载位置由浏览器设置决定，日志目录中的原文件仍会保留。</span>
+        </div>
+        <div class="table-shell"><div class="table-scroll log-scroll"><table class="data-table log-table" id="log-table"><thead><tr><th>序号</th><th>日志</th></tr></thead><tbody></tbody></table></div></div>
+      </section>
+      </div>
+    </section>
+  </dialog>
+  <dialog class="tl-dialog-layer content-dialog" id="overlay" aria-labelledby="drawer-title">
+    <div class="tl-dialog-backdrop" data-dialog-dismiss></div>
+    <section class="tl-dialog content-window drawer">
+      <header class="drawer-header"><h2 id="drawer-title">详情</h2><button type="button" class="close-button" data-dialog-dismiss aria-label="关闭详情" autofocus>×</button></header>
+      <div class="drawer-tabs" id="drawer-tabs"></div>
+      <div class="drawer-body" id="drawer-body"></div>
+    </section>
+  </dialog>
+  <aside class="toast-stack" id="toast-stack" aria-live="polite" aria-label="操作提示"><div class="toast-list" id="toast-list"></div></aside>
+</body>
+</html>

@@ -226,7 +226,7 @@ class EnemyPathingApiTests(unittest.TestCase):
         enemy = SimpleNamespace(
             lifecycle="active", pathing=_pathing(sample_frame=100))
         holder = SimpleNamespace(_enemy_last=[enemy])
-        CoachWindow._invalidate_enemy_pathing_cells(holder)
+        CoachWindow._invalidate_cached_pathing(holder)
         self.assertFalse(enemy.pathing["available"])
         self.assertIsNone(enemy.pathing["route"])
         self.assertEqual(enemy.pathing["reason"], "frame_inconsistent")

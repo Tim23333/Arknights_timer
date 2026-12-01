@@ -1,278 +1,40 @@
-# Arknights Timeline 桌面程序打包指南
+# 无界面后台与 Electron 发行包
 
-## 问题背景
+正式入口、目录和资源归属见 [Electron 统一前端](../docs/architecture/ELECTRON_FRONTEND.md)。Python 后台只运行 QtCore 事件循环及采集服务；用户界面、寻址向导、日志和迷你窗口由 Electron 提供。
 
-之前的打包方式会导致用户在没有安装 Python 的电脑上无法使用"打开寻址工具"功能，因为程序会尝试调用系统 Python 解释器来运行 `ak_timer_ui.py` 脚本。
+在仓库根目录执行：
 
-## 解决方案
-
-现在打包脚本会将寻址工具内嵌到主程序中，只生成一个 exe 文件：
-- `ArknightsTimeline_v<版本>.exe` - 主程序（包含内嵌的寻址工具）
-
-用户只需分发一个 exe 文件即可，点击"打开寻址工具"按钮时，程序会自动从内嵌资源中提取并运行寻址工具。
-
-## 环境准备
-
-### 1. 安装 Python 依赖
-
-```bash
-pip install -r requirements.txt
+```powershell
+python -m pip install -r backend/requirements.txt
+npm ci
+npm run build
+npm start
 ```
 
-### 2. 安装 PyInstaller
+可通过 `BREEZE_PYTHON` 指定 Python 解释器。独立后台开发使用 `python backend/run.py --webui --webui-port 8774`；`--desktop-host` 和 ready-file/父进程管道由 Electron 内部配置，手工启动不使用这个参数。
 
-```bash
-pip install pyinstaller
+Windows x64 完整发行：
+
+```powershell
+npm run make
 ```
 
-### 3. 可选依赖（推荐）
+构建机器需要 Rust/cargo、MSVC、Python/PyInstaller，以及 memsrv 构建工具。工具链通过本机 PATH 或显式环境配置，不把开发机工具路径写入发行程序。默认发行流程会构建后台、卫戍 Rust 引擎和 memsrv；已有经过核验的后台包可用 `BREEZE_BACKEND_BUNDLE` 指定。版本以 `backend/app/version.py` 为准。
 
-```bash
-pip install numpy
+仅构建后台用于诊断：
+
+```powershell
+python backend/build_exe.py --onedir --console --skip-test --name breeze-backend
 ```
 
-numpy 可以显著加速内存扫描过程。
+正常输出为 `backend/dist/breeze-backend/`。其中 `breeze-backend.exe` 同时承担后台和按需权限助手职责；不再内嵌或提取第二个寻址 UI。独立后台包需要 Electron 发行流程提供编译 UI、核心资源与插件资源。不要把 sidecar exe 当作完整桌面发行包。
 
-## 打包步骤
+Windows 桌面发行包只包含 Electron 和 Qt 的简体中文翻译。运行 `npm run make:installer` 时会复核 ZIP 的语言文件。安装器采用 LZMA2 压缩，并在支持 NTFS 压缩的卷上对只读游戏数据启用透明压缩。游戏表的路径、文件内容和清单哈希保持一致。
 
-### 版本号
+调整 Windows 安装流程后，可按 [Npcap 安装向导验收记录](../docs/NPCAP_INSTALLER_ACCEPTANCE.md) 复测驱动成功后的续装、失败重试与跳过。记录附有完整安装包的故障复现步骤和独立测试向导的构建命令。
 
-发布前只需修改 `backend/app/version.py` 中这一行：
+正式发布输出在 `desktop/out/make/zip/win32/x64/`，包含完整桌面 ZIP 和 `.release.json` 字节数/SHA256 清单。用户解压整个 ZIP，打开「微风的工具包.exe」，无需系统 Python 或 Rust。用户数据在可写程序目录旁的 data，应用资源在 resources 中只读提供。
 
-```python
-VERSION = "3.6.1"
-```
+发布校验覆盖资源原始哈希、所有 HTML/宿主入口、源码与构建产物一致性、游戏数据清单、目标目录残留及开发机 ADB 配置排除。移动整个工具包目录后，资源库迁移不会因绝对路径变化重复执行。日志沿用按时间清理和 300MB FIFO 配额。
 
-打包脚本会自动把版本写入默认 EXE 文件名、Windows 文件属性、主页面顶部标题和
-测试版诊断日志顶部。当前默认输出为 `ArknightsTimeline_v3.6.1.exe` 与
-`ArknightsTimeline_v3.6.1_Test.exe`；`--name` 仍可覆盖输出文件名。
-
-默认一次生成正式版和带独立诊断日志窗口的测试版。主程序可使用普通 Windows
-权限运行 ADB/memsrv 监控。宿主进程寻址工具会按需申请管理员权限；若使用
-宿主地址读取模式，可右键以管理员身份运行主程序。
-
-### 方法一：使用打包脚本（推荐）
-
-```bash
-cd backend
-python build_exe.py
-```
-
-打包完成后，输出文件在 `backend/dist/` 目录下。脚本会自动：
-1. 先打包寻址工具为临时 exe
-2. 将寻址工具内嵌到主程序中
-3. 清理临时文件
-
-### 方法二：使用 PyInstaller 直接打包
-
-如果需要更精细的控制，可以手动分步打包：
-
-#### 步骤 1：打包寻址工具
-
-```bash
-pyinstaller --noconfirm --clean \
-  --name AKTimerTool \
-  --onefile --windowed \
-  --icon aaa.ico \
-  --paths ../tools/timer \
-  --add-data "aaa.ico;." \
-  --hidden-import ak_memory_reader \
-  --hidden-import pymem \
-  --hidden-import numpy \
-  ../tools/timer/ak_timer_ui.py
-```
-
-#### 步骤 2：打包主程序（内嵌寻址工具）
-
-```bash
-pyinstaller --noconfirm --clean \
-  --name ArknightsTimeline \
-  --onefile --windowed \
-  --icon aaa.ico \
-  --paths .. \
-  --add-data "aaa.ico;." \
-  --add-data "../tools;tools" \
-  --add-data "data;backend/data" \
-  --add-data "app/static;backend/app/static" \
-  --add-data "dist/AKTimerTool.exe;tools" \
-  --hidden-import tools.timer.ak_memory_reader \
-  --hidden-import tools.deploy_tracker.ak_deploy_reader \
-  --hidden-import pymem \
-  --hidden-import PySide6 \
-  run.py
-```
-
-## 打包参数说明
-
-| 参数 | 说明 |
-|------|------|
-| `--onefile` | 打包为单个 exe 文件（推荐） |
-| `--onedir` | 打包为目录模式（调试用） |
-| `--windowed` | 不显示控制台窗口 |
-| `--console` | 正式版显示控制台窗口（手工调试用；不改变测试版） |
-| `--skip-timer` | 跳过打包寻址工具（仅 build_exe.py） |
-
-### 测试版诊断日志
-
-```bash
-python build_exe.py --test
-```
-
-测试版也使用 `--windowed`，不会弹出黑色 CMD 窗口。程序启动后会自动显示独立的
-“测试版诊断日志”窗口，持续记录扫描、ADB、内存通道、实体名称/ID/属性解析状态和
-未捕获异常。复现问题后点击“一键打包日志”，即可在
-`%LOCALAPPDATA%\ArknightsTimeline\logs` 生成可发送的 ZIP 诊断包。
-
-## 输出文件
-
-```
-backend/dist/
-├── ArknightsTimeline_v3.4.4_pre.exe        # 正式版（版本随 VERSION 变化）
-└── ArknightsTimeline_v3.4.4_pre_Test.exe   # 测试版（独立诊断日志窗口）
-```
-
-## 测试打包结果
-
-```bash
-python test_packaged_exe.py
-```
-
-该脚本会：
-1. 检查 exe 文件是否存在
-2. 显示文件大小
-3. 尝试启动程序测试
-
-## 分发指南
-
-### 给用户分发
-
-1. 只需将 `backend/dist/ArknightsTimeline_v<版本>.exe` 分发给用户
-2. 用户可以直接运行，无需其他文件
-
-### 用户使用说明
-
-1. 双击 `ArknightsTimeline_v<版本>.exe` 启动主程序
-2. 点击"打开寻址工具"按钮启动内存扫描（定位游戏时间/帧数地址）
-3. 首次点击时，程序会自动提取寻址工具到临时目录
-4. **注意**：寻址工具需要管理员权限才能读取游戏内存
-5. 敌人监控：MuMu 模拟器进关卡且场上有敌人后，点击"开始扫描"（约 1-3 分钟，
-   仅首次/换关卡需要），完成后自动准实时展示所有敌人信息
-
-## 常见问题
-
-### Q: 打开寻址工具时提示"未找到内嵌的寻址工具"
-
-**原因**：打包过程中出现问题，寻址工具未正确内嵌
-
-**解决**：重新运行 `python build_exe.py` 打包
-
-### Q: 寻址工具无法启动，提示权限错误
-
-**原因**：pymem 需要管理员权限才能读取其他进程的内存
-
-**解决**：
-1. 右键点击 `ArknightsTimeline_v<版本>.exe`，选择"以管理员身份运行"
-2. 或在程序启动后，当系统提示权限时选择"是"
-
-### Q: 杀毒软件拦截 exe 文件
-
-**原因**：PyInstaller 打包的 exe 可能被误报为病毒
-
-**解决**：
-1. 添加到杀毒软件白名单
-2. 或在 Windows 安全提示中选择"仍要运行"
-3. 或使用 `--onedir` 模式打包（减少误报概率）
-
-### Q: 程序启动后界面显示异常
-
-**原因**：可能是显卡驱动或系统主题问题
-
-**解决**：
-1. 更新显卡驱动
-2. 使用 `python build_exe.py --test`，在独立诊断日志窗口查看错误信息并打包 ZIP
-3. 检查系统 DPI 设置
-
-### Q: 点击"打开寻址工具"没有反应
-
-**原因**：可能是临时目录权限问题或杀毒软件拦截
-
-**解决**：
-1. 检查 `%TEMP%\ArknightsTimeline` 目录是否存在
-2. 尝试以管理员权限运行主程序
-3. 检查杀毒软件是否拦截了临时文件创建
-
-## 开发调试
-
-### 使用 onedir 模式
-
-```bash
-python build_exe.py --onedir
-```
-
-打包后会在 `backend/dist/ArknightsTimeline/` 目录下生成所有文件，便于调试。
-
-### 正式版显示控制台
-
-```bash
-python build_exe.py --console
-```
-
-该参数仅用于正式版的手工调试。排查用户电脑上的问题时优先分发测试版，测试版始终
-保持无控制台窗口，并使用独立诊断日志窗口。
-
-### 查看 PyInstaller 日志
-
-打包过程中，PyInstaller 会生成详细日志在 `backend/build/` 目录下。
-
-## 技术细节
-
-### 内嵌原理
-
-打包过程分两步：
-1. 先将 `ak_timer_ui.py` 打包为独立的 `AKTimerTool.exe`
-2. 再将 `AKTimerTool.exe` 作为数据文件打包到主程序中
-
-运行时：
-```python
-if getattr(sys, "frozen", False):
-    # 从内嵌资源中提取寻址工具
-    embedded_exe = Path(sys._MEIPASS) / "tools" / "AKTimerTool.exe"
-
-    # 提取到用户临时目录
-    temp_dir = Path(tempfile.gettempdir()) / "ArknightsTimeline"
-    temp_exe = temp_dir / "AKTimerTool.exe"
-    shutil.copy2(embedded_exe, temp_exe)
-
-    # 运行提取后的 exe
-    subprocess.Popen([str(temp_exe)])
-```
-
-### 模块依赖关系
-
-```
-ArknightsTimeline_v<版本>.exe (~85 MB)
-├── PySide6 (GUI)
-├── pymem (内存读取: 时间/帧数)
-├── tools/timer/ak_memory_reader.py
-├── tools/deploy_tracker/ak_deploy_reader.py
-├── tools/enemy_health/ (敌人监控: adb + TCP 通道)
-│   ├── bin/memsrv (设备侧内存服务, aarch64)
-│   └── data/tables/enemy_handbook_table*.bin (敌人名称数据库)
-└── tools/AKTimerTool.exe (内嵌)
-    ├── tkinter (GUI)
-    ├── pymem (内存读取)
-    ├── numpy (可选，加速扫描)
-    └── ak_memory_reader.py
-```
-
-### 临时文件管理
-
-- 寻址工具提取到 `%TEMP%\ArknightsTimeline\AKTimerTool.exe`
-- 每次启动时检查文件是否已存在且大小一致
-- 如果一致则跳过提取，避免重复写入
-- 临时文件会在系统清理临时目录时自动删除
-
-## 版本历史
-
-- **v1.0**：初始版本，单 exe 打包
-- **v2.0**：分离主程序和寻址工具，解决 Python 依赖问题
+离线窗口验收不触发真实 UAC 或游戏读取。发布前仍需按实际目标环境确认管理员授权、模拟器及联机采集链路。

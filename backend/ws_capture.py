@@ -15,6 +15,7 @@ import re
 import sys
 import time
 from collections import Counter
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -136,7 +137,6 @@ class NdjsonWriter:
         return len(record.encode("utf-8"))
 
     def close(self) -> None:
-        self._output.flush()
         self._output.close()
 
 
@@ -175,14 +175,17 @@ async def capture(
     """
     state = MonitorState()
     writer = NdjsonWriter(output_path)
-    game = ops = None
+    cleanup = AsyncExitStack()
+    cleanup.callback(writer.close)
     try:
         game = await _connect_with_cancellation(GAME_URL, stop_requested)
         if game is None:
             return state
+        cleanup.push_async_callback(game.close)
         ops = await _connect_with_cancellation(OPS_URL, stop_requested)
         if ops is None:
             return state
+        cleanup.push_async_callback(ops.close)
 
         async def record(source: str, raw: str) -> None:
             message = json.loads(raw)
@@ -215,13 +218,11 @@ async def capture(
                 on_update(state.summary())
                 next_update = time.monotonic() + 0.2
     finally:
-        if on_update is not None:
-            on_update(state.summary())
-        writer.close()
-        if game is not None:
-            await game.close()
-        if ops is not None:
-            await ops.close()
+        try:
+            if on_update is not None:
+                on_update(state.summary())
+        finally:
+            await cleanup.aclose()
     return state
 
 
@@ -281,7 +282,7 @@ def run_window(duration_seconds: float, output_path: Path) -> None:
     class MonitorWindow(QMainWindow):
         def __init__(self) -> None:
             super().__init__()
-            self.setWindowTitle("Arknights Timer · WebSocket 监控")
+            self.setWindowTitle("微风的工具包 · WebSocket 监控")
             self.resize(1300, 860)
             self._worker = CaptureWorker(self)
             self._worker.updated.connect(self.update_view)

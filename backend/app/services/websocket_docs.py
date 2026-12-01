@@ -7,7 +7,7 @@ from .websocket_api import TOPIC_DEFAULTS, TOPIC_LIMITS
 
 def api_documentation(address="ws://127.0.0.1:8765"):
     """Generate the actual registered field paths and negotiated topic limits."""
-    sections = [f"# Timeline WebSocket v2\n\n游戏接口 `{address}/v2/game`；运维接口 `{address}/v2/ops`。",
+    sections = [f"# 微风的工具包 WebSocket v2\n\n游戏接口 `{address}/v2/game`；运维接口 `{address}/v2/ops`。",
         "## 三个独立开关\n\n采集关：不解析、不派生、不合成该字段，跳过独占额外内存读取；共享块仍可能读取。"
         "展示关：仅从本地展示投影移除。发布关：仅从 WS 投影移除。采集关优先于展示与发布。"
                     "本地详情页与 PySide6 一致，不继承主表隐藏列；详情分组展示与基础采集开关仍生效。"
@@ -15,7 +15,9 @@ def api_documentation(address="ws://127.0.0.1:8765"):
         "## 帧与读取状态\n\n`data.meta.sourceFrame` 是来源逻辑帧，`acceptedFrame` 是整轮守卫结束帧；"
         "`latestKnownFrame` 是完成时计时器缓存的最新已知帧，无法确定时为 null，绝不反向改写来源帧。"
         "`policyGeneration` 是接受该数据的策略代际。每个实体的 `fieldStates[字段ID]` 提供"
-        "`sourceFrame/latestKnownFrame/acceptedFrame/generation/collectionState/reason`。"
+        "`sourceFrame/latestKnownFrame/acceptedFrame/generation/collectionState/reason/code`。"
+        "`code` 是稳定错误码（见 `docs/webui/ERRORS.md`），`reason` 保留为兼容字段；"
+        "客户端应先读 `code`，缺失时回落 `reason`。"
         "状态为 current（本次读取）、static（已验证静态元数据）、historical（最后已知历史值）、"
         "not_collected（未采集）、unavailable（不可用）。static 的 sourceFrame 可为 null，"
         "不意味着实时属性已采样；historical 保留原来源帧，不改标为最新帧。"
@@ -36,10 +38,25 @@ def api_documentation(address="ws://127.0.0.1:8765"):
         "`WebSocketApi.publish_fields(domain, values, ...)` 提交完整接受批次；不得传原始指针。"
         "实体域 enemy/character/enemy_detail/character_detail 必须传非空字符串 entity_id，"
         "字段位于 data.items[]，并分别服从采集、展示和发布策略。",
+        "## 卫戍协议\n\n可选订阅 `garrison`，更新消息为 `garrison.updated`。"
+        "`captureSessionId` 是独立的卫戍对局身份，通用模式会话切换不改变它。"
+        "客户端同步域使用 `observedAt`，`sourceFrame` 为 null。"
+        "`players`、`shop`、`lineup`、`enemyPreview` 按各自的 fieldStates 发布。"
+        "预告配置行提供 `enemyId`、`count`、`actionIndex`、`typeCode`。"
+        "已初始化且确认归属的预览可额外提供 `preview.sourceFrame`、生命、属性和技能。"
+        "未匹配到配置的已验证预览行仅提供标识及预览详情。卫戍引擎关闭时，此主题报告 disabled。",
         "## 传输与背压\n\n首次订阅快照与确认、错误和完整操作历史回复使用有界可靠 FIFO；"
         "实时帧按主题只保留最新待发快照，不挤掉可靠回复。可靠待发超过 32 条时，"
         "仅该过载连接以 1013 关闭，请重新连接和订阅；断线期间不保证送达。"
         "序号在实际发送时递增，发送前仍检查会话与策略代际。",
+        "## 错误码与健康检查\n\n卫戍快照的 `meta` 同时发布 `code` 与 `reason`："
+        "`code` 来自固定码表（见 `docs/webui/ERRORS.md`），不随文案改写，可直接聚合；"
+        "`reason` 保留为兼容字段，取值与历史版本一致。客户端应先读 `code`，缺失时回落 `reason`。"
+        "`GET /api/health` 返回子系统状态（garrison/general/adb/logs）、最近错误码计数与"
+        "日志写入统计，只读取内存快照，不触发设备探测。"
+        "`GET /api/state` 的 `service.logs` 增加 `summary`（写入/丢弃/抑制计数）与 "
+        "`errors`（错误码与次数、首次/末次时间）。日志落盘为 JSON Lines 单一格式，"
+        "`session.jsonl` 是唯一事实来源，文本日志与诊断包内 `session.log` 均为其投影。",
         "## 主题频率"]
     for topic, default in TOPIC_DEFAULTS.items():
         lower, upper = TOPIC_LIMITS[topic]

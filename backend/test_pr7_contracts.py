@@ -43,6 +43,31 @@ def test_lifecycle_unknown_does_not_fabricate_exit_or_readiness():
     assert tracker.ready
 
 
+def test_guest_verification_reports_observed_failure_and_recovers_after_owner_ack(monkeypatch):
+    from tools.enemy_health import guest_addressing
+    clock = guest_addressing.GuestBattleClock.__new__(guest_addressing.GuestBattleClock)
+    clock._init_lifecycle_state()
+    clock.static_fields = 1
+    clock.lifecycle = Mock()
+    clock.lifecycle_tracker = LifecycleTracker()
+    clock._lifecycle_due = clock._lifecycle_sampled = 0.
+    clock._lifecycle_process_due = float('inf')
+    clock.lifecycle_error = ''
+    clock.require_lifecycle_ack()
+    clock.lifecycle.sample.side_effect = (RuntimeError('binding_invalid'), state(battle=None), state(), state())
+    now = [0.]
+    monkeypatch.setattr(guest_addressing.time, 'monotonic', lambda: now[0])
+    for t, cause in [(1., 'binding_invalid'), (2., 'no_active_battle'), (3., 'confirming_battle'),
+                     (4., 'awaiting_owner_ack')]:
+        now[0] = t
+        clock.poll_lifecycle()
+        assert clock.verification_status() == cause
+        assert clock.lifecycle_token() is None
+    assert clock.acknowledge_lifecycle(clock.lifecycle_token(require_ack=False))
+    assert clock.verification_status() == 'awaiting_clock_publication'
+    assert clock.lifecycle_token() is not None
+
+
 def test_same_level_new_instance_exits_once_and_requires_stable_readiness():
     tracker = LifecycleTracker()
     tracker.observe(state()); tracker.observe(state())

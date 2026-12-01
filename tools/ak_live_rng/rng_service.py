@@ -44,7 +44,8 @@ from tracker import EngineTracker
 
 if getattr(sys, "frozen", False):
     # 打包环境: 缓存放 exe 同目录 (__file__ 指向 _MEIPASS 临时目录, 每次启动即丢失)
-    CACHE_FILE = os.path.join(os.path.dirname(sys.executable), "ak_rng_cache.pkl")
+    from backend.app.storage_paths import portable_root
+    CACHE_FILE = os.path.join(portable_root(), "ak_rng_cache.pkl")
 else:
     CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "ak_rng_cache.pkl")   # 定位地址缓存

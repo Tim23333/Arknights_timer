@@ -9,10 +9,24 @@ from backend.ws_capture import (
     MonitorState,
     _connect_with_cancellation,
     _contains_internal_address,
+    capture,
 )
 
 
 class MonitorStateTests(unittest.TestCase):
+    def test_output_failure_still_closes_both_monitor_connections(self):
+        from unittest.mock import AsyncMock, patch
+        game, ops = AsyncMock(), AsyncMock()
+        game.recv.return_value = ops.recv.return_value = '{}'
+        with patch('backend.ws_capture.NdjsonWriter') as writer, patch(
+                'backend.ws_capture._connect_with_cancellation', side_effect=[game, ops]):
+            writer.return_value.write.return_value = 2
+            writer.return_value.close.side_effect = OSError('flush failed')
+            with self.assertRaises(OSError):
+                asyncio.run(capture(1, DEFAULT_OUTPUT_DIR, stop_requested=lambda: True))
+        game.close.assert_awaited_once()
+        ops.close.assert_awaited_once()
+
     def test_default_runtime_storage_is_under_user_data_root(self):
         self.assertEqual(DEFAULT_OUTPUT_DIR.name, "websocket-monitor")
         self.assertTrue(DEFAULT_OUTPUT_DIR.is_absolute())

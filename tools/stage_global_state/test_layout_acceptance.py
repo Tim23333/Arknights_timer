@@ -4,14 +4,23 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from tools.stage_global_state.counters import COUNTER_FIELDS
 from tools.stage_global_state.reader import StageGlobalReader
 from tools.stage_global_state.memory import ReadFailure
 
 
-def prepared_reader(*, version='9.9.9', identity_error=None):
+counter_policy = SimpleNamespace(enabled=lambda field, layer: field == 'stage_global.totalEnemies')
+layout_policy = SimpleNamespace(enabled=lambda field, layer: field not in {
+    f'stage_global.{key}' for key in COUNTER_FIELDS
+})
+
+
+def prepared_reader(*, version='9.9.9', identity_error=None, counter_verified=None):
     mc = SimpleNamespace(process_instance=('boot', 100), package='com.hypergryph.arknights',
-                         version_name=version, shell=Mock(side_effect=AssertionError('version query not needed')))
-    channel = object()
+                         version_name=version, pid=123, adb_serial='127.0.0.1:16384',
+                         shell=Mock(side_effect=AssertionError('version query not needed')),
+                         process_apk_matches=Mock(return_value=counter_verified))
+    channel = SimpleNamespace(sock=object())
     owner = SimpleNamespace(mc=mc, _chan=channel, bc_addr=0x10000, log=lambda _: None)
     memory = Mock(mc=mc, channel=channel)
     memory.identity.side_effect = identity_error
@@ -23,7 +32,7 @@ def prepared_reader(*, version='9.9.9', identity_error=None):
     with patch('tools.stage_global_state.reader.OptionalMemoryAccess', return_value=memory), \
          patch('tools.stage_global_state.reader.MemoryAccess', return_value=memory), \
          patch('tools.stage_global_state.reader.WaveStateReader'):
-        stage.prepare()
+        stage.prepare(policy=counter_policy if counter_verified is not None else layout_policy)
     return stage, owner, memory
 
 
@@ -32,6 +41,7 @@ def test_prepare_accepts_verified_layout_without_querying_package_version(versio
     stage, owner, memory = prepared_reader(version=version)
     assert stage.prepare_reason == ''
     owner.mc.shell.assert_not_called()
+    owner.mc.process_apk_matches.assert_not_called()
     memory.identity.assert_called_once_with(owner.bc_addr, 'BattleController')
     stage._validate_binding.assert_called_once_with(initial=True)
     assert stage._transport_ready()
@@ -71,3 +81,35 @@ def test_transport_reconnect_rebinds_without_a_package_version_query():
     assert stage.runtime_memory.channel is owner._chan
     assert stage.memory.channel is owner._chan
     owner.mc.shell.assert_not_called()
+
+
+@pytest.mark.parametrize('change', ('process', 'socket'))
+def test_counters_require_proof_for_the_current_process_and_socket(change):
+    stage, owner, memory = prepared_reader(counter_verified=True)
+    owner.mc.process_apk_matches.assert_called_once()
+    memory.integer.return_value = 12
+    field = 'stage_global.totalEnemies'
+    result = stage.sample(counter_policy)
+    assert result['values'][field] == 12
+    assert result['field_states'][field]['collectionState'] == 'current'
+    memory.integer.reset_mock()
+
+    if change == 'process':
+        owner.mc.process_instance = ('boot', 200)
+    else:
+        owner._chan.sock = object()
+    result = stage.sample(counter_policy)
+    assert result['values'][field] is None
+    assert result['field_states'][field]['reason'] == 'source_unverified'
+    memory.integer.assert_not_called()
+    owner.mc.process_apk_matches.assert_called_once()
+
+
+def test_counters_stay_unavailable_after_a_mismatched_apk():
+    stage, owner, memory = prepared_reader(counter_verified=False)
+    owner.mc.process_apk_matches.assert_called_once()
+    assert stage.prepare_reason == ''
+    for key in COUNTER_FIELDS:
+        assert stage.counters.availability_reason(key, memory) == 'source_unverified'
+    assert stage.sample(counter_policy)['values']['stage_global.totalEnemies'] is None
+    memory.integer.assert_not_called()

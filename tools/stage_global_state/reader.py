@@ -9,6 +9,7 @@ from time import monotonic
 from tools.enemy_health import game_structs as gs
 from tools.runtime_log import StateLog
 from .engine_clock import EngineClock, read_pause
+from .counters import COUNTER_FIELDS, CounterReadLog, StageCounters
 from .memory import MemoryAccess, ReadFailure
 from .optional_memory import OptionalMemoryAccess
 from .wave_state import WaveStateReader
@@ -22,6 +23,7 @@ FIELDS = (
     "isPaused",
     "speedLevel",
     "timeScale",
+    *COUNTER_FIELDS,
     "mode",
     "currentWave",
     "nextWave",
@@ -49,6 +51,7 @@ class StageGlobalReader:
         self.reader = enemy_reader
         self.lifecycle_verified = bool(lifecycle_verified)
         self.profiler = StageProfiler()
+        self.counters = StageCounters()
         self.invalidate()
 
     def invalidate(self):
@@ -70,6 +73,7 @@ class StageGlobalReader:
         self.stage_info = None
         self._static_frames = {}
         self._wave_state_log = StateLog()
+        self._counter_log = CounterReadLog()
 
     def _log_wave_failure(self, error):
         """Bounded local diagnostics; no addresses/traceback enter public fields."""
@@ -100,6 +104,11 @@ class StageGlobalReader:
             return False
 
     def _needed(self, policy, key):
+        if key in COUNTER_FIELDS and self.counters.availability_reason(key, self.memory):
+            return False
+        return self._requested(policy, key)
+
+    def _requested(self, policy, key):
         return self._enabled(policy, "stage_global." + key) or (
             key in ("state", "isPaused", "speedLevel", "timeScale")
             and self._enabled(policy, "battle." + key)
@@ -114,7 +123,7 @@ class StageGlobalReader:
             return
         # Preparing is optional when all consumers disable capture. Never scan
         # merely because an external client subscribed to a topic.
-        if not any(self._needed(policy, key) for key in FIELDS):
+        if not any(self._requested(policy, key) for key in FIELDS):
             return
         memory = getattr(reader, "mc", None)
         channel = getattr(reader, "_chan", None)
@@ -136,6 +145,8 @@ class StageGlobalReader:
                     self.engine.memory = self.runtime_memory
                 if self.wave is not None:
                     self.wave.memory = self.memory
+            if any(self._requested(policy, key) for key in COUNTER_FIELDS):
+                self.counters.verify_source(self.memory)
             if (
                 self._needed(policy, "timeScale")
                 and (not self._engine_attempted or (
@@ -166,6 +177,8 @@ class StageGlobalReader:
             if self._needed(policy, "timeScale"):
                 self._prepare_engine()
             self._validate_binding(initial=True)
+            if any(self._requested(policy, key) for key in COUNTER_FIELDS):
+                self.counters.verify_source(self.memory)
             self.wave = WaveStateReader(
                 self.memory, self.bc, self.scheduler, lifecycle_verified=self.lifecycle_verified
             )
@@ -258,6 +271,7 @@ class StageGlobalReader:
             raise ReadFailure("binding_invalid")
         if m.pointer(scheduler + gs.SchedulerFields.BATTLE_CONTROLLER) != self.bc:
             raise ReadFailure("binding_invalid")
+        return raw
 
     def base_map(self, cached):
         """Concentrate the sole top-row→bottom-row conversion here."""
@@ -441,8 +455,12 @@ class StageGlobalReader:
         }
 
     def sample(self, policy=None, snapshot=None):
+        counter_errors = {}
         try:
-            return self.profiler.call('sample', lambda: self._sample(policy, snapshot))
+            result = self.profiler.call('sample', lambda: self._sample(policy, snapshot, counter_errors))
+            self._counter_log.report(getattr(self.reader, 'log', None),
+                                     result['field_states'], counter_errors)
+            return result
         finally:
             self.profiler.report(getattr(self.reader, 'log', None))
 
@@ -512,13 +530,14 @@ class StageGlobalReader:
         finally:
             memory.end_sample()
 
-    def _sample(self, policy=None, snapshot=None):
+    def _sample(self, policy=None, snapshot=None, counter_errors=None):
         values, states, runtime = {}, {}, {}
         enabled = {key: self._enabled(policy, "stage_global." + key) for key in FIELDS}
         for key in FIELDS:
+            source_reason = self.counters.availability_reason(key, self.memory) if key in COUNTER_FIELDS else ""
             states["stage_global." + key] = {
                 "collectionState": "unavailable" if enabled[key] else "not_collected",
-                "reason": "read_failed" if enabled[key] else "not_collected",
+                "reason": (source_reason or "read_failed") if enabled[key] else "not_collected",
             }
             values["stage_global." + key] = None
         result = {"values": values, "field_states": states, "runtime": runtime}
@@ -540,17 +559,17 @@ class StageGlobalReader:
                 self.prepare_reason = getattr(error, 'reason', 'read_failed')
         if self.memory is None or self.prepare_reason:
             for key in FIELDS:
-                if enabled[key]:
+                if enabled[key] and needed[key]:
                     states["stage_global." + key]["reason"] = self.prepare_reason
             for key in ("state", "stateCode", "isPaused", "speedLevel", "timeScale"):
                 runtime[key] = None
             return result
         try:
-            self._validate_binding()
+            controller_block = self._validate_binding()
         except (ReadFailure, OSError, struct.error) as error:
             reason = getattr(error, "reason", "read_failed")
             for key in FIELDS:
-                if enabled[key]:
+                if enabled[key] and needed[key]:
                     states["stage_global." + key]["reason"] = reason
             runtime.update(
                 state=None, stateCode=None, isPaused=None, speedLevel=None, timeScale=None
@@ -640,6 +659,21 @@ class StageGlobalReader:
             return self.engine.sample()
 
         capture("timeScale", scale)
+        def counter_value(key):
+            try:
+                return self.counters.read(key, self.memory, self.bc, self.scheduler,
+                                          controller_block=controller_block)
+            except ReadFailure:
+                raise
+            except Exception as error:
+                # Isolate an optional decoder/transport fault to this field.
+                # Neither exception text (may contain addresses) nor old values go on the wire.
+                if counter_errors is not None:
+                    counter_errors[key] = type(error).__name__
+                raise ReadFailure("read_failed") from error
+
+        for key in COUNTER_FIELDS:
+            capture(key, lambda key=key: counter_value(key))
         capture(
             "mapId",
             lambda: self.memory.string(self.memory.pointer(self.level + gs.LevelDataFields.MAP_ID)),

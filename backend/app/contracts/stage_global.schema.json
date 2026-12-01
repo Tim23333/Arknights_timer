@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:timeline:stage-global:1",
-  "title": "Timeline 关卡全局状态兼容增量合同",
+  "title": "微风的工具包关卡全局状态兼容增量合同",
   "description": "Three topics carry optional projected fields. Null is meaningful only with a successful field record and its explicit reason. No memory addresses are public. Movement state does not imply physical displacement.",
   "type": "object",
   "properties": {
@@ -56,6 +56,29 @@
     "runtime": {
       "type": "object",
       "properties": {
+        "currentCost": {
+          "type": ["integer", "null"],
+          "description": "当前玩家的可用部署费用。"
+        },
+        "totalEnemies": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "调度器的关卡统计总数。"
+        },
+        "killedEnemies": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "调度器计入关卡进度的有效击败数。"
+        },
+        "missedEnemies": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "调度器的有效漏怪计数，按客户端计数规则更新。"
+        },
+        "lifePoints": {
+          "type": ["integer", "null"],
+          "description": "当前战斗中玩家一方剩余的目标生命点。"
+        },
         "state": {
           "type": [
             "string",
@@ -245,6 +268,13 @@
         },
         "reason": {
           "type": "string"
+        },
+        "code": {
+          "description": "稳定错误码（见 docs/webui/ERRORS.md）；reason 保留为兼容字段。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "sampledAt": {
           "type": [
@@ -1102,6 +1132,86 @@
       }
     },
     {
+      "x-field-id": "stage_global.currentCost",
+      "x-paths": [
+        "runtime.currentCost"
+      ],
+      "title": "当前费用",
+      "x-capture-group": "player_resources",
+      "x-dependencies": [],
+      "x-source-fields": {},
+      "x-topic": "stage_global",
+      "x-defaults": {
+        "collect": true,
+        "display": true,
+        "publish": true
+      }
+    },
+    {
+      "x-field-id": "stage_global.totalEnemies",
+      "x-paths": [
+        "runtime.totalEnemies"
+      ],
+      "title": "敌人总数",
+      "x-capture-group": "enemy_counts",
+      "x-dependencies": [],
+      "x-source-fields": {},
+      "x-topic": "stage_global",
+      "x-defaults": {
+        "collect": true,
+        "display": true,
+        "publish": true
+      }
+    },
+    {
+      "x-field-id": "stage_global.killedEnemies",
+      "x-paths": [
+        "runtime.killedEnemies"
+      ],
+      "title": "已击败敌人数",
+      "x-capture-group": "enemy_counts",
+      "x-dependencies": [],
+      "x-source-fields": {},
+      "x-topic": "stage_global",
+      "x-defaults": {
+        "collect": true,
+        "display": true,
+        "publish": true
+      }
+    },
+    {
+      "x-field-id": "stage_global.missedEnemies",
+      "x-paths": [
+        "runtime.missedEnemies"
+      ],
+      "title": "漏怪数",
+      "x-capture-group": "enemy_counts",
+      "x-dependencies": [],
+      "x-source-fields": {},
+      "x-topic": "stage_global",
+      "x-defaults": {
+        "collect": true,
+        "display": true,
+        "publish": true
+      }
+    },
+    {
+      "x-field-id": "stage_global.lifePoints",
+      "x-paths": [
+        "runtime.lifePoints"
+      ],
+      "title": "剩余生命点",
+      "x-capture-group": "player_resources",
+      "x-dependencies": [],
+      "x-source-fields": {},
+      "x-topic": "stage_global",
+      "x-defaults": {
+        "collect": true,
+        "display": true,
+        "publish": true
+      }
+    },
+    {
       "x-field-id": "stage_global.mode",
       "x-paths": [
         "mode"
@@ -1288,6 +1398,7 @@
   ],
   "x-reasons": [
     "read_failed",
+    "source_unverified",
     "unsupported_layout",
     "binding_invalid",
     "inactive_coroutine",

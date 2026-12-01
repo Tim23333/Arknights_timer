@@ -1,7 +1,7 @@
 """Late source results must not cross game/device sessions at equal policy generation."""
 import os
 import unittest
-from types import SimpleNamespace
+from backend.runtime_test_support import RuntimeStub as SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -24,7 +24,7 @@ class SourceSessionTests(unittest.TestCase):
         api.begin_session.assert_called_once()
         self.assertEqual(api.invalidate_domains.call_args.args[1], 'session_changed')
         self.assertIn('rng', api.invalidate_domains.call_args.args[0])
-        window.lbl_enemy_status.setText.assert_called_once()
+        self.assertIn('旧来源不可用', window.status['enemy'])
 
     def test_old_scan_result_is_discarded_before_adoption(self):
         worker = SimpleNamespace(_source_epoch=3, result=(object(), 'old'),
@@ -37,7 +37,7 @@ class SourceSessionTests(unittest.TestCase):
         window._discard_scan_result.assert_called_once_with('deploy', worker.result)
         window._on_deploy_scan_done.assert_not_called()
         self.assertIsNone(window._deploy_scan)
-        window.btn_deploy_scan.setEnabled.assert_called_once_with(True)
+        self.assertIsNone(window._deploy_scan)
 
     def test_old_enemy_poll_cannot_publish_after_reset(self):
         poll = SimpleNamespace(_source_epoch=1, isInterruptionRequested=lambda: False,
@@ -95,7 +95,7 @@ class SourceSessionTests(unittest.TestCase):
             _stop_deploy_poll=Mock(return_value=True), _deploy_reader=None,
             _enemy_reader=Mock(), _enemy_detail_dialog=None, _character_detail_dialog=None,
             _global_damage_detail_dialog=None, _character_overview_dialog=None,
-            _sync_battle_cache_controls=Mock(), _update_adb_button=Mock(), _battle_cache=Mock())
+            _enemy_precise_position_enabled=False, _sync_battle_cache_controls=Mock(), _update_adb_button=Mock(), _battle_cache=Mock())
         for key in ('chk_enemy_precise_position', 'enemy_table', 'enemy_progress',
                     'btn_enemy_scan', 'lbl_enemy_status', 'character_table',
                     'btn_character_scan', 'lbl_character_status', 'rng_pred_table',
@@ -110,7 +110,7 @@ class SourceSessionTests(unittest.TestCase):
                     '_character_skill_lines', '_character_cell_state',
                     '_character_bar_state', '_character_stats_history'):
             setattr(window, key, [])
-        with patch('backend.desktop_app.EnemyReader', return_value=Mock()):
+        with patch('app.runtime.capture.EnemyReader', return_value=Mock()):
             CoachWindow._activate_adb_path(window, 'test-adb', 'test-device')
         self.assertEqual(window._source_epoch, 5)
         api.begin_session.assert_called_once()
@@ -123,7 +123,7 @@ class SourceSessionTests(unittest.TestCase):
         window = SimpleNamespace(_source_epoch=4, _websocket_api=api,
             _cache_current_deploy=Mock(), _cache_rng_from_service=Mock(),
             _stop_enemy_poll=Mock(return_value=False))
-        with patch('backend.desktop_app.QMessageBox.information'):
+        with patch.object(window, '_toast', Mock(), create=True):
             CoachWindow._activate_adb_path(window, 'test-adb')
         self.assertEqual(window._source_epoch, 4)
         api.begin_session.assert_not_called()

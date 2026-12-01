@@ -1,0 +1,38 @@
+/* Read the controlling element's own state so nested ledgers open independently. */
+details > summary, .ledger-disclosure {
+  --ledger-icon: url("/resources/images/ui/ledger-closed.svg");
+}
+details[open] > summary, .ledger-disclosure[aria-expanded="true"] {
+  --ledger-icon: url("/resources/images/ui/ledger-open.svg");
+}
+details > summary::after, .ledger-disclosure::after {
+  content: "";
+  display: inline-block;
+  inline-size: 18px;
+  block-size: 18px;
+  flex: none;
+  vertical-align: middle;
+  background: var(--ledger-icon) center / contain no-repeat;
+}
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details:not(.index-note) > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+details:not(.index-note) > summary::after { margin-inline-start: auto; }
+.ledger-disclosure.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ledger-fold-button {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}

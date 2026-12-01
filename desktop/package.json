@@ -1,0 +1,32 @@
+{
+  "name": "arknights-timeline-desktop",
+  "version": "3.6.4",
+  "productName": "微风的工具包",
+  "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "main": "dist/main/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/launch.mjs",
+    "package": "node scripts/package.mjs package",
+    "make": "node scripts/package.mjs make",
+    "pretest:lifecycle": "tsc -p tsconfig.json",
+    "test:lifecycle": "node --test test/lifecycle.cjs",
+    "pretest:parity": "tsc -p tsconfig.json",
+    "test:parity": "node test/parity.cjs",
+    "pretest:garrison": "tsc -p tsconfig.json",
+    "test:garrison": "node test/garrison-replay.cjs",
+    "dev": "vite --config vite.config.mjs",
+    "test:unification": "node --test test/unification.cjs"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "8.0.1",
+    "@electron-forge/maker-zip": "8.0.1",
+    "@types/node": "22.20.7",
+    "electron": "45.4.1",
+    "playwright-core": "1.65.1",
+    "typescript": "5.9.3"
+  }
+}

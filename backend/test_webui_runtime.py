@@ -13,7 +13,7 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from contextlib import ExitStack, contextmanager
 import threading
 from urllib.request import Request, urlopen
@@ -21,10 +21,36 @@ from urllib.error import HTTPError
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QSettings, QEvent
+from PySide6.QtCore import QSettings, QEvent, QTimer
 from backend import desktop_app
 from backend.app.services.webui_runtime import WebUiRuntime
 from backend.app.services.websocket_api import WebSocketApi
+
+
+class SourceWatcherTests(unittest.TestCase):
+    def test_failed_qt_wakeup_retries_the_same_revision_without_leaving_it_pending(self):
+        runtime = SimpleNamespace(_presentation_revision=1, _module_pending=threading.Event(),
+                                  _stream_stop=Mock(), sourceChanged=Mock())
+        attempts = []
+        backoffs = []
+        def wake():
+            attempts.append(1)
+            if len(attempts) < 8:
+                raise RuntimeError('queued receiver is unavailable')
+        provider = Mock()
+        provider.wait_local_update.return_value = (4, {})
+        runtime.window = SimpleNamespace(_presentation=SimpleNamespace(web_active=True), _websocket_api=provider)
+        runtime.sourceChanged.emit.side_effect = wake
+        runtime._stream_stop.is_set.side_effect = lambda: len(attempts) >= 8
+        runtime._stream_stop.wait.side_effect = backoffs.append
+        with self.assertLogs(WebUiRuntime.__module__, level='WARNING') as logs:
+            WebUiRuntime._watch_source(runtime, 'modules')
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(logs.records[0].code, 'UI.CALLBACK_FAILED')
+        self.assertTrue(all(args.args[1] == 0 for args in provider.wait_local_update.call_args_list))
+        self.assertEqual(len(backoffs), 7)
+        self.assertLessEqual(max(backoffs), 5)
+        self.assertTrue(runtime._module_pending.is_set())
 
 
 class WebUiRuntimeTests(unittest.TestCase):
@@ -35,18 +61,16 @@ class WebUiRuntimeTests(unittest.TestCase):
         test_root.mkdir(exist_ok=True)
         self.directory = tempfile.TemporaryDirectory(prefix="webui-test-", dir=test_root)
         self.stack = ExitStack()
-        options_class = desktop_app.CustomOptions
+        options = desktop_app.CustomOptions(Path(self.directory.name) / 'options.json')
         settings = QSettings(str(Path(self.directory.name) / "qt.ini"), QSettings.Format.IniFormat)
-        self.stack.enter_context(patch.object(desktop_app, "CustomOptions", lambda: options_class(Path(self.directory.name) / "options.json")))
-        self.stack.enter_context(patch.object(desktop_app, "QSettings", lambda *args: settings))
-        for method in ("_start_hook_server", "_start_websocket_api", "_start_workers", "_start_timers"):
-            self.stack.enter_context(patch.object(desktop_app.CoachWindow, method, lambda self: None))
-        self.window = desktop_app.CoachWindow()
-        # Isolate both disk logging and the background persistence owner. Qt
-        # deleteLater used by this fixture is not the application's closeEvent.
-        self.window._diagnostic_logger = desktop_app.DiagnosticLogManager(Path(self.directory.name) / 'logs')
-        self.stack.callback(self.window._diagnostic_logger.close)
+        self.stack.enter_context(patch.dict(os.environ, {'BREEZE_DATA_ROOT': str(Path(self.directory.name) / 'data')}))
+        logger = desktop_app.DiagnosticLogManager(Path(self.directory.name) / 'logs')
+        self.window = desktop_app.BackendRuntime(options=options, settings=settings,
+            diagnostic_logger=logger, start_services=False)
+        self.stack.callback(logger.close)
         self.stack.callback(self.window._departure_history.close)
+        self.stack.callback(self.window._manual_addressing.close)
+        self.stack.callback(lambda: self.window._emulator_pool.shutdown(wait=False, cancel_futures=True))
         self.window._websocket_api = WebSocketApi(False, "test", policy_provider=self.window._field_policy.snapshot)
         self.window._websocket_api.publish_timer({"connected": False, "configured": False, "message": "QA: source workers disabled"})
         self.runtime = WebUiRuntime(self.window, port=0)
@@ -54,8 +78,8 @@ class WebUiRuntimeTests(unittest.TestCase):
 
     def tearDown(self):
         self.runtime.stop()
-        self.window._mini_hotkey_timer.stop()
-        self.window._theme_timer.stop()
+        for timer in self.window.findChildren(QTimer):
+            timer.stop()
         self.window.deleteLater()
         # processEvents() alone does not deliver DeferredDelete outside exec().
         # Dispose the QObject-owned HTTP bridge before restoring test patches.
@@ -77,6 +101,158 @@ class WebUiRuntimeTests(unittest.TestCase):
                 self.app.processEvents()
                 time.sleep(.005)
             return future.result(timeout=1)
+
+    def test_operations_history_reaches_local_http_without_game_ws(self):
+        from tools.enemy_health.frame_metrics import CaptureRate
+
+        history = self.window._operations_history
+        self.assertFalse(any(self.request('api/operations/metrics')['series'].values()))
+        write = history.bind('general')
+        rate = CaptureRate()
+        base = time.perf_counter() - 11
+        for start, end, frame, paused in [(0, 3, 100, False), (3, 4, 100, False),
+                                          (4, 5, 101, False), (5, 6, 105, False),
+                                          (6, 8, 105, True), (8, 11, 105, False)]:
+            rate.observe_round('battle', started=base + start, finished=base + end, frame=frame,
+                               consistent=True, usable=True, paused=paused, on_report=write)
+        rate.interrupt(write)
+        self.runtime.refresh()
+        state = self.request('api/state')['service']
+        history = self.request('api/operations/metrics')
+        self.assertEqual(state['operationsSessionId'], history['sessionId'])
+        self.assertEqual(state['operationsRevision'], history['revision'])
+        points = history['series']['general']
+        rates = [p['effectiveHz'] for p in points if p.get('seconds', 0) > 0]
+        self.assertEqual(rates, [0.33, 0.67, None, 0.0])
+        self.assertEqual(points[-1]['mode'], 'gap')
+        with self.window._diagnostic_logger.log_path.open(encoding='utf-8') as log:
+            windows = [record['ctx'] for line in log if (record := json.loads(line))['evt'] == 'operations.window']
+        self.assertEqual([(row['source'], row['count'], row['rate']) for row in windows],
+                         [('general', 1, 0.33), ('general', 0, 0)])
+
+    def test_health_uses_current_capture_and_keeps_past_warnings_as_history(self):
+        raw = {'measuredAt': time.perf_counter(), 'rounds': 25, 'sampleHz': 8.3}
+        self.window._general_enabled = True
+        self.window._webui_runtime_snapshot = {'capture_metrics': raw}
+        self.window._diagnostic_logger.emit('warn', 'test.past', code='UI.REQUEST_REJECTED')
+        self.runtime.refresh()
+        result = self.request("api/health")
+        self.assertEqual(result['capture'], 'ok')
+        self.assertEqual(result['subsystems']['general']['metrics']['rounds'], 25)
+        self.assertTrue(any(row['code'] == 'UI.REQUEST_REJECTED' for row in result['errors']))
+        raw['measuredAt'] -= 60
+        self.runtime.refresh()
+        self.assertIsNone(self.request("api/health")['subsystems']['general']['metrics'])
+
+    def test_health_distinguishes_waiting_for_a_match_from_missing_root(self):
+        self.window._garrison_enabled = True
+        for reason, code, status in [('scene_unbound', 'CAPTURE.NOT_IN_MATCH', 'ok'),
+                                     ('root_missing', 'ADB.ROOT_MISSING', 'degraded')]:
+            snapshot = {'meta': {'collectionState': 'unavailable', 'reason': reason, 'code': code}}
+            with patch.object(self.window._garrison, 'snapshot', return_value=snapshot):
+                health = self.runtime.health()
+                self.assertEqual(health['status'], status)
+                self.assertEqual(health['subsystems']['garrison']['code'], code)
+
+    def test_garrison_same_capture_state_is_logged_only_once(self):
+        window = self.window
+        with patch.object(window._garrison, "take_pending_snapshot",
+                             return_value={'status': 'active', 'meta': {'collectionState': 'current'}}):
+            for _ in range(4):
+                window._on_garrison_snapshot_changed()
+        events = [row for row in window._diagnostic_logger.snapshot()['items']
+                  if row['record']['evt'] == 'garrison.state']
+        self.assertEqual(len(events), 1)
+
+    def test_engine_notice_uses_real_qt_timer_and_updates_web_journal_without_a_new_frame(self):
+        window = self.window
+        window._garrison_enabled = True
+        snap = {'status': 'active', 'captureSessionId': 'match', 'round': 3, 'meta': {'collectionState': 'current'}}
+        with patch.object(window._garrison, 'snapshot', return_value=snap), \
+                patch.object(window._garrison.protocol, 'lifecycle_status', return_value=('connected', None)):
+            window._refresh_garrison_notice()
+            self.assertTrue(window._garrison_notice_timer.isActive())
+            end = time.monotonic() + 2
+            while not any(item.key == 'garrison-engine' for item in window._toast.items) and time.monotonic() < end:
+                self.app.processEvents()
+                time.sleep(.005)
+            self.assertFalse(window._garrison_notice_timer.isActive())
+        self.runtime.refresh()
+        items = self.request('api/state')['notifications']['items']
+        match = [row for row in items if row.get('key') == 'garrison-engine']
+        self.assertEqual(len(match), 1)
+        self.assertEqual((match[0]['title'], match[0]['text']), ('已连通本局', '正在采集第 3 回合数据。'))
+        item = next(item for item in window._toast.items if item.key == 'garrison-engine')
+        self.assertEqual((item.title, item.text), (match[0]['title'], match[0]['text']))
+
+    def test_actionable_root_and_other_severe_errors_have_one_owner(self):
+        window = self.window
+        window._garrison_enabled = window._webui_only = True
+        def observe(code):
+            window._refresh_garrison_notice({'status': 'unavailable',
+                'meta': {'code': code, 'collectionState': 'unavailable', 'reason': 'read_failed'}})
+        with patch.object(window._enemy_reader.mc, 'adb_serial', 'test-device'):
+            observe('ADB.ROOT_MISSING')
+        observe('ENGINE.ARCH_UNSUPPORTED')
+        observe('ENGINE.ARCH_UNSUPPORTED')
+        window._refresh_garrison_notice({'status': 'active', 'captureSessionId': 'verified',
+                                         'meta': {'collectionState': 'current'}})
+        rows = self.runtime.diagnostics.notifications()['items']
+        keyed = [row for row in rows if row.get('key') == 'garrison-engine']
+        self.assertEqual([row['semantic'] for row in keyed], ['error', 'error', 'success'])
+        self.assertEqual(keyed[0]['code'], 'ADB.ROOT_MISSING')
+        self.assertNotIn('code', keyed[1])
+        self.assertIn('架构', keyed[1]['text'])
+
+    def test_persistent_protocol_crash_has_priority_over_delayed_connection(self):
+        window = self.window
+        window._garrison_enabled = True
+        current = {'status': 'active', 'captureSessionId': 'a', 'meta': {'collectionState': 'current'}}
+        with patch.object(window._garrison.protocol, 'lifecycle_status', return_value=('worker_failed', None)), \
+                patch('app.runtime.engine.time.monotonic', side_effect=[4., 5.2, 100.]):
+            for _ in range(3):
+                window._refresh_garrison_notice(current)
+        keyed = [row for row in self.runtime.diagnostics.notifications()['items'] if row.get('key')]
+        self.assertEqual([(row['title'], row['semantic']) for row in keyed], [('卫戍协议', 'error')])
+        self.assertFalse(window._garrison_notice_timer.isActive())
+        with patch.object(window._garrison.protocol, 'lifecycle_status', return_value=('capturing', 'a')):
+            window._refresh_garrison_notice(current)
+        self.assertEqual(window._toast.items[-1].semantic, 'success')
+        with patch.object(window._garrison.protocol, 'lifecycle_status', return_value=('worker_failed', None)):
+            window._refresh_garrison_notice(current)
+            window._refresh_garrison_notice(current)
+        keyed = [row for row in self.runtime.diagnostics.notifications()['items'] if row.get('key')]
+        self.assertEqual([row['semantic'] for row in keyed], ['error', 'success', 'error'])
+
+    def test_emulator_wait_runs_off_qt_thread_and_stop_discards_pending_result(self):
+        window = self.window
+        started, release = threading.Event(), threading.Event()
+        callers = []
+
+        def delayed(*args, **kwargs):
+            callers.append(threading.get_ident())
+            started.set()
+            release.wait(0.5)
+            return "preview-device"
+
+        window._emulator_watch.observe_failure("device offline")
+        with patch("tools.enemy_health.memcore.probe_default_emulators", side_effect=delayed), \
+                patch.object(window, "_on_enemy_scan") as scan:
+            window._start_emulator_wait()
+            try:
+                window._poll_emulator()
+                self.assertTrue(started.wait(2))
+                self.assertNotEqual(callers, [threading.get_ident()])
+                window._poll_emulator()
+                self.assertEqual(len(callers), 1)
+                window._stop_enemy_poll()
+                release.set()
+                self.app.processEvents()
+                scan.assert_not_called()
+                self.assertFalse(window._emulator_timer.isActive())
+            finally:
+                release.set()
+                window._stop_emulator_wait()
 
     def test_real_window_registry_and_unavailable_clock(self):
         policy = self.request("api/policy")
@@ -157,15 +333,16 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertTrue(result["accepted"])
 
     def test_manual_auto_address_runs_once_without_enabling_persistent_setting(self):
+        self.window._custom_options.set('auto_addressing', 'enabled', False)
         # ROOT CAUSE: the existing auto-address checkbox is a persistent retry
         # mode. A one-shot toolbar action must start the same guest locator
         # without silently changing that mode or spawning duplicate workers.
-        with patch.object(desktop_app, 'GuestAddressWorker') as worker_class, \
+        with patch('app.runtime.addressing.GuestAddressWorker') as worker_class, \
              patch.object(self.window, '_connect_scan_worker'):
             result = self.request('api/command', {'action': 'auto-address-once', 'params': {}})
             self.assertTrue(result['accepted'])
             self.assertTrue(self.window._guest_addressing_active)
-            self.assertFalse(self.window.chk_auto_addressing.isChecked())
+            self.assertFalse(self.window._auto_addressing_enabled)
             self.assertFalse(self.window._custom_options.get('auto_addressing', 'enabled'))
             worker_class.return_value.start.assert_called_once_with()
             with self.assertRaises(HTTPError) as failure:
@@ -175,23 +352,101 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.window._guest_worker = None
         self.window._guest_addressing_active = False
 
+    def test_guest_success_requires_a_current_published_pair_and_accepts_paused_zero(self):
+        clock = Mock()
+        clock.last_read_reason = 'scene_pending'
+        clock.verification_status.return_value = 'no_active_battle'
+        clock.read_battle_clock.return_value = None
+        gen = self.window._guest_addressing_gen
+        with patch.object(self.window._toast, 'show') as notice:
+            self.window._on_guest_addressed(gen, True, '', clock, once=True)
+            self.assertEqual(notice.call_args.kwargs['semantic'], 'info')
+            self.window._provider.set_capture_policy(self.window._field_policy.snapshot())
+            self.assertFalse(self.window._provider.refresh_sample()['ok'])
+            api = self.window._websocket_api
+            api.publish_timer(self.window._provider.get_game_data())
+            self.window._confirm_guest_clock(gen, clock, api.session_id)
+            self.assertNotEqual(notice.call_args.kwargs['semantic'], 'success')
+            for reason in ('no_active_battle', 'awaiting_clock_publication', 'short_read'):
+                with self.subTest(reason=reason), self.assertLogs('app.runtime.addressing', level='INFO') as events:
+                    clock.verification_status.return_value = reason
+                    self.window._guest_verification_timeout(gen, clock)
+                    expected = 'CAPTURE.READ_FAILED' if reason == 'short_read' else 'CAPTURE.SCENE_PENDING'
+                    self.assertEqual(events.records[-1].code, expected)
+                    self.assertEqual(notice.call_args.kwargs['code'], expected)
+                    self.assertEqual(notice.call_args.kwargs['semantic'], 'warn' if reason == 'short_read' else 'info')
+            disconnected = {'meta': {'sessionId': api.session_id}, 'connected': False,
+                            'gameTime': 0., 'fixedFrame': 0}
+            with patch.object(api, 'wait_local_update', return_value=(1, disconnected)):
+                self.window._confirm_guest_clock(gen, clock, api.session_id)
+            self.assertEqual(self.window._guest_verifying_gen, gen)
+            clock.read_battle_clock.return_value = (0, 0.0)
+            self.window._confirm_guest_clock(gen, clock, 'stale-session')
+            self.window._confirm_guest_clock(gen, object(), api.session_id)
+            self.window._confirm_guest_clock(gen - 1, clock, api.session_id)
+            self.assertNotEqual(notice.call_args.kwargs['semantic'], 'success')
+            # Exercise the actual memory-worker -> accepted local clock -> queued
+            # Qt confirmation. The API check must work with the external WS off.
+            stop = Mock()
+            stop.is_set.side_effect = (False, True)
+            with patch.object(self.window, '_stop_event', stop):
+                worker = threading.Thread(target=self.window._memory_worker)
+                worker.start()
+                worker.join(timeout=2)
+                self.assertFalse(worker.is_alive())
+            public = self.request('api/state')['clock']
+            self.assertEqual((public['gameTime'], public['fixedFrame']), (0.0, 0))
+            self.assertEqual(notice.call_args.kwargs['semantic'], 'success')
+            self.window._confirm_guest_clock(gen, clock, api.session_id)
+            self.assertEqual(sum(c.kwargs['semantic'] == 'success' for c in notice.call_args_list), 1)
+
+    def test_guest_clock_diagnostics_follow_reason_across_message_changes(self):
+        clock = Mock()
+        clock.read_battle_clock.return_value = None
+        clock.last_error = '诊断说明已经更新'
+        provider = self.window._provider
+        provider.configure_guest(clock)
+        provider.set_capture_policy(self.window._field_policy.snapshot())
+        clock.last_read_reason = 'scene_pending'
+        with self.assertNoLogs('app.services.timer_provider', level='WARNING'):
+            self.assertFalse(provider.refresh_sample()['ok'])
+        clock.last_read_reason = 'short_read'
+        with self.assertLogs('app.services.timer_provider', level='WARNING') as events:
+            self.assertFalse(provider.refresh_sample()['ok'])
+            self.assertFalse(provider.refresh_sample()['ok'])
+        self.assertEqual([(entry.evt, entry.code) for entry in events.records],
+                         [('runtime.clock.read', 'CAPTURE.READ_FAILED')])
+
     def test_manual_auto_address_failure_preserves_existing_auto_mode(self):
         # A failed manual retry must not turn off the user's persistent mode
         # or discard a clock already adopted by an earlier successful scan.
-        self.window.chk_auto_addressing.blockSignals(True)
-        self.window.chk_auto_addressing.setChecked(True)
-        self.window.chk_auto_addressing.blockSignals(False)
         self.window._auto_addressing_enabled = True
         self.window._custom_options.set('auto_addressing', 'enabled', True)
         old_clock = object()
         self.window._guest_clock = old_clock
         self.window._on_guest_addressed(self.window._guest_addressing_gen, False,
                                         '测试失败', None, once=True)
-        self.assertTrue(self.window.chk_auto_addressing.isChecked())
+        self.runtime.refresh()
+        notification = self.request('api/state')['notifications']['items'][-1]
+        self.assertEqual((notification['text'], notification['code']), ('自动寻址失败', 'CAPTURE.SOURCE_UNAVAILABLE'))
         self.assertTrue(self.window._auto_addressing_enabled)
         self.assertTrue(self.window._custom_options.get('auto_addressing', 'enabled'))
         self.assertIs(self.window._guest_clock, old_clock)
         self.window._guest_clock = None
+
+    def test_failed_automatic_addressing_preserves_startup_preference(self):
+        stale_clock = Mock()
+        self.window._guest_addressing_active = True
+        self.window._on_guest_addressed(self.window._guest_addressing_gen - 1, True, '', stale_clock)
+        stale_clock.close.assert_called_once()
+        self.assertTrue(self.window._guest_addressing_active)
+        self.window._on_guest_addressed(self.window._guest_addressing_gen, False, '未连接', None)
+        self.assertTrue(self.window._custom_options.get('auto_addressing', 'enabled'))
+        with patch('app.runtime.addressing.GuestAddressWorker') as worker, \
+             patch.object(self.window, '_connect_scan_worker'):
+            self.window._start_auto_addressing_if_checked()
+            worker.return_value.start.assert_called_once_with()
+        self.window._guest_worker = None
 
     def test_character_overview_merges_retired_history_and_obeys_policy(self):
         # ROOT CAUSE: the WebUI overview was raw JSON and omitted the desktop
@@ -292,16 +547,16 @@ class WebUiRuntimeTests(unittest.TestCase):
 
     def test_damage_quick_switch_uses_existing_collection_policy_and_real_checkbox(self):
         policy = self.request('api/policy')
-        self.assertFalse(self.window.chk_unattributed_damage.isChecked())
+        self.assertFalse(self.window._field_policy.snapshot().enabled('character.unattributed_damage'))
         result = self.request('api/policy', {'generation': policy['generation'],
             'fields': {'character.unattributed_damage': {'collect': True}}})
         self.assertTrue(result['fields']['character.unattributed_damage']['collect'])
-        self.assertTrue(self.window.chk_unattributed_damage.isChecked())
+        self.assertTrue(self.window._field_policy.snapshot().enabled('character.unattributed_damage'))
         result = self.request('api/policy', {'generation': result['generation'],
             'fields': {'character.unattributed_damage': {'collect': False},
                        'character.global_total_damage': {'collect': False}}})
         self.assertFalse(result['fields']['character.global_total_damage']['collect'])
-        self.assertFalse(self.window.chk_unattributed_damage.isChecked())
+        self.assertFalse(self.window._field_policy.snapshot().enabled('character.unattributed_damage'))
 
     def test_active_planned_enemy_attributes_reach_local_http(self):
         from tools.enemy_health.enemy_reader import EnemyInfo, EnemyReader
@@ -339,7 +594,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         row = self.request('api/state')['characters']['items'][0]
         self.assertEqual(row['globalDamageSummary'], 321)
         self.assertEqual(row['columns']['global_total_damage'], '321.00')
-        self.assertFalse(self.window.chk_unattributed_damage.isChecked())
+        self.assertFalse(self.window._field_policy.snapshot().enabled('character.unattributed_damage'))
 
     def test_one_toast_duration_update_preserves_other_levels(self):
         self.window._custom_options.set("toast", "duration_ms", {"info": 111, "warn": 12345, "error": 999})
@@ -429,7 +684,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertIn('autoRefresh', state['service'])
         with patch.object(self.window, '_wait_guest_ready_then_refresh'):
             self.adb_command('setting', section='auto_detect_stage_change', key='enabled', value=True)
-            self.assertTrue(self.window.chk_auto_refresh.isChecked())
+            self.assertTrue(self.window._auto_refresh_enabled)
             self.assertEqual(self.request('api/state')['service']['autoRefresh']['state'], 'waiting_source')
 
     def test_webui_log_read_has_cursor_and_export_preserves_all_lines(self):
@@ -471,6 +726,9 @@ class WebUiRuntimeTests(unittest.TestCase):
         with ExitStack() as stack:
             probe = stack.enter_context(patch('tools.enemy_health.memcore.probe_adb_executable', return_value=(True, 'ADB version test')))
             query = stack.enter_context(patch('tools.enemy_health.memcore.query_adb_devices', return_value=rows if rows is not None else [{'serial': 'device-a', 'state': 'device'}]))
+            # Root probing is a read-only side query; unit tests never touch a
+            # device, so it must be mocked like every other external call.
+            stack.enter_context(patch('tools.enemy_health.memcore.probe_adb_root', return_value=None))
             persist = stack.enter_context(patch('tools.enemy_health.memcore.save_adb_config', return_value=True))
             activate = stack.enter_context(patch.object(self.window, '_activate_adb_path', return_value=True))
             yield SimpleNamespace(probe=probe, query=query, persist=persist, activate=activate)
@@ -621,6 +879,49 @@ class WebUiRuntimeTests(unittest.TestCase):
             io.activate.assert_not_called()
             io.persist.assert_not_called()
 
+    def test_command_acknowledged_before_state_publication(self):
+        future = concurrent.futures.Future()
+        request = dict(action='frontend', params={}, deadline=time.monotonic() + 4,
+                       future=future)
+        state_during_refresh = []
+        with patch.object(self.runtime, '_command', return_value={'accepted': True}), patch.object(
+                self.runtime, 'refresh', side_effect=lambda: state_during_refresh.append(future.done())):
+            self.runtime._execute(request)
+        self.assertEqual(future.result(), {'accepted': True})
+        self.assertEqual(state_during_refresh, [True])
+
+    def test_timed_out_queued_command_never_executes(self):
+        runtime = SimpleNamespace(request=Mock(), _command=Mock(), refresh=Mock())
+        with patch(WebUiRuntime.__module__ + '.wait'):
+            with self.assertRaises(TimeoutError):
+                WebUiRuntime.call(runtime, 'export', {})
+        WebUiRuntime._execute(runtime, runtime.request.emit.call_args.args[0])
+        runtime._command.assert_not_called()
+
+    def test_running_command_timeout_preserves_late_result_and_logs_failure(self):
+        from backend.app.errors import StorageError, UiError
+        runtime = SimpleNamespace(request=Mock())
+        runtime.request.emit.side_effect = lambda request: request['future'].set_running_or_notify_cancel()
+        with patch(WebUiRuntime.__module__ + '.wait'), self.assertRaises(UiError) as failure:
+            WebUiRuntime.call(runtime, 'export', {})
+        self.assertEqual(failure.exception.code, 'UI.COMMAND_OUTCOME_UNKNOWN')
+        with self.assertLogs(WebUiRuntime.__module__, level='ERROR') as logs:
+            runtime.request.emit.call_args.args[0]['future'].set_exception(
+                StorageError('STORAGE.WRITE_FAILED', 'private-file-name'))
+        self.assertEqual(logs.records[0].evt, 'webui.command.late')
+        self.assertEqual(logs.records[0].code, 'STORAGE.WRITE_FAILED')
+        self.assertNotIn('private-file-name', logs.output[0])
+
+    def test_failed_publication_retries_the_same_versions(self):
+        self.runtime._values_signature = None
+        stream = self.runtime._streams['modules']
+        with patch.object(stream, 'publish', side_effect=ValueError('invalid publication')):
+            with self.assertRaises(ValueError):
+                self.runtime._refresh()
+        self.assertIsNone(self.runtime._values_signature)
+        self.runtime._refresh()
+        self.assertIsNotNone(self.runtime._values_signature)
+
     def test_adb_stopping_timeout_never_switches_and_only_requests_stop_once(self):
         # A genuinely owned old poll worker is not released, simulating a slow
         # socket unwind. Let the real 15 s stop deadline expire; no fake clock.
@@ -660,26 +961,15 @@ class WebUiRuntimeTests(unittest.TestCase):
                     self.window._enemy_poll = None
                     self.window._closing = False
 
-    def test_adb_local_picker_is_async_cancelable_and_does_not_apply(self):
-        from PySide6.QtWidgets import QFileDialog
-        with patch.object(QFileDialog, 'open') as open_picker, self.adb_io() as io:
+    def test_backend_browse_requests_native_picker_without_applying_a_device(self):
+        with self.adb_io() as io:
             job = self.adb_command('adb-browse', path='D:/unused/adb.exe', serial='')
-            self.assertEqual(job['status'], 'running')
-            open_picker.assert_called_once()
-            # ROOT CAUSE: rapid cancellation/deletion of Qt 6.9.2's Windows
-            # native asynchronous dialog logged cleanupThread failed to finish
-            # in the source app. The widget picker avoids that helper thread.
-            self.assertTrue(self.runtime.adb_selection._dialog.testOption(QFileDialog.Option.DontUseNativeDialog))
-            self.runtime.adb_selection._dialog.fileSelected.emit('D:/selected/adb.exe')
-            job = self.adb_command('adb-job', id=job['id'])
             self.assertEqual(job['status'], 'done')
-            self.assertEqual(Path(job['result']['path']), Path('D:/selected/adb.exe'))
-            self.runtime.adb_selection._dialog.accept()
-            job = self.adb_command('adb-browse', path='', serial='')
-            self.assertEqual(self.adb_command('adb-cancel', id=job['id'])['status'], 'cancelled')
-            self.assertIsNone(self.runtime.adb_selection._dialog)
+            self.assertTrue(job['result']['requiresNativePicker'])
+            self.assertEqual(Path(job['result']['path']), Path('D:/unused/adb.exe'))
             io.activate.assert_not_called()
             io.persist.assert_not_called()
+
 
     def test_adb_rejects_stale_job_and_invalid_types(self):
         for action, params in [('adb-job', {'id': 'expired'}), ('adb-cancel', {'id': 'expired'}),

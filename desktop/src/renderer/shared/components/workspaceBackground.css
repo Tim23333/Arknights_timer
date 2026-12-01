@@ -1,0 +1,99 @@
+.background-settings {
+  display: grid;
+  gap: 12px;
+}
+
+.background-settings h3 { margin: 0; color: var(--table-head-ink); font-size: 14px; }
+
+.background-current {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 1fr);
+  align-items: center;
+  gap: 16px;
+}
+
+.background-preview {
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas);
+}
+
+.background-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.background-preview img.is-default { object-position: 42% center; }
+
+.background-settings .background-name {
+  margin: 4px 0 12px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.background-opacity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  align-items: center;
+  font-size: 13px;
+}
+.background-opacity output { font-variant-numeric: tabular-nums; }
+.background-opacity input { grid-column: 1 / -1; width: 100%; margin: 0; min-height: 28px; accent-color: var(--dialog-focus); }
+
+.background-settings .background-dropzone {
+  min-height: 54px;
+  border-style: dashed;
+  font-size: 13px;
+}
+.background-settings .background-dropzone.is-drop-target {
+  outline: 2px dashed var(--dialog-focus);
+  outline-offset: -5px;
+}
+
+.background-settings #background-format,
+.background-settings .background-progress {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.background-history {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.background-history > .empty-state { grid-column: 1 / -1; }
+.background-history .background-history-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  padding: 5px;
+  text-align: left;
+}
+.background-history-item img {
+  grid-column: 1 / -1;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 3px;
+  object-fit: cover;
+  background: var(--canvas);
+}
+.background-history-item span { overflow: hidden; text-overflow: ellipsis; }
+.background-history-item .background-active { color: var(--dialog-focus); }
+.background-history .background-history-item[aria-pressed="true"] { border-color: var(--dialog-focus); }
+
+.background-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.background-actions .button { font-size: 12px; }
+
+@media (max-width: 520px) {
+  .background-current { grid-template-columns: 1fr; gap: 8px; }
+}

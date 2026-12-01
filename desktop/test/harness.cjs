@@ -1,0 +1,180 @@
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const readline = require('node:readline');
+const { spawn } = require('node:child_process');
+const { chromium, _electron } = require('playwright-core');
+const assert = require('node:assert/strict');
+
+const desktop = path.resolve(__dirname, '..');
+const python = process.env.BREEZE_PYTHON || 'python';
+async function fixture({regressions=false,rendererRoot} = {}) {
+  const child = spawn(python, [path.join(__dirname, 'replay.py'), ...(regressions ? ['--regressions'] : [])], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+    env:{...process.env,...(rendererRoot?{BREEZE_UI_ROOT:path.resolve(rendererRoot)}:{})},
+  });
+  const stopped = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  const output = readline
+    .createInterface({ input: child.stdout })
+    [Symbol.asyncIterator]();
+  const read = async () => {
+    const { value, done } = await output.next();
+    assert.ok(!done, 'Replay backend exited');
+    return JSON.parse(value);
+  };
+  const { url } = await Promise.race([
+    read(),
+    stopped.then((code) => {
+      throw new Error('Replay exited before startup: ' + code);
+    })
+  ]);
+  const command = (name) => child.stdin.write(name + '\n');
+  return {
+    url,
+    command,
+    counts: async () => {
+      command('counts');
+      return read();
+    },
+    close: async () => {
+      if (child.exitCode === null && !child.stdin.destroyed)
+        child.stdin.end('close\n');
+      await stopped;
+    }
+  };
+}
+async function removeTestProfile(profile) {
+  const directory = path.resolve(profile);
+  assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
+  assert.ok(path.basename(directory).startsWith('breeze-parity-'));
+  await fs.rm(directory, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 150
+  });
+}
+
+async function open(name, service, size, scale) {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'breeze-parity-'));
+  const flags = [
+    '--user-data-dir=' + profile,
+    '--force-device-scale-factor=' + scale
+  ];
+  let browser, p;
+  try {
+    if (name === 'Electron') {
+      browser = await _electron.launch({
+        executablePath: require('electron'),
+        args: [...flags, desktop],
+        env: {
+          ...process.env,
+          BREEZE_BACKEND_URL: new URL(service.url).origin
+        },
+        timeout: 20000
+      });
+      p = await browser.firstWindow();
+    } else {
+      browser = await chromium.launchPersistentContext(profile, {
+        channel: 'chrome',
+        headless: false,
+        args: flags.slice(1),
+        deviceScaleFactor: scale,
+        viewport: size
+      });
+      p = browser.pages()[0];
+      await p.goto(service.url);
+    }
+    await p.waitForURL(service.url);
+    if (name === 'Electron') {
+      await browser.evaluate(({ BrowserWindow }, size) => {
+        const window = BrowserWindow.getAllWindows()[0];
+        if (window.isMaximized()) window.unmaximize();
+        window.setContentSize(size.width, size.height);
+      }, size);
+      // Windows can round a native non-client border by one DIP at fractional DPI.
+      await p.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve))
+          )
+      );
+      const observed = await p.evaluate(() => ({
+        width: innerWidth,
+        height: innerHeight
+      }));
+      if (observed.width !== size.width || observed.height !== size.height) {
+        await browser.evaluate(
+          ({ BrowserWindow }, target) => {
+            BrowserWindow.getAllWindows()[0].setContentSize(
+              target.width,
+              target.height
+            );
+          },
+          {
+            width: 2 * size.width - observed.width,
+            height: 2 * size.height - observed.height
+          }
+        );
+      }
+    }
+    await p
+      .waitForFunction(
+        ({ width, height, scale }) =>
+          innerWidth === width &&
+          innerHeight === height &&
+          devicePixelRatio === scale,
+        { ...size, scale },
+        { timeout: 5000 }
+      )
+      .catch(async (err) => {
+        const observed = await p.evaluate(() => ({
+          width: innerWidth,
+          height: innerHeight,
+          devicePixelRatio,
+          outerWidth,
+          outerHeight,
+          screen: [screen.availWidth, screen.availHeight]
+        }));
+        throw new Error(
+          'Expected ' +
+            JSON.stringify({ ...size, scale }) +
+            ', got ' +
+            JSON.stringify(observed),
+          { cause: err }
+        );
+      });
+    p.setDefaultTimeout(6000);
+    await p.locator('img.dshwv-img').waitFor({ state: 'visible' });
+    return {
+      p,
+      browser,
+      close: async () => {
+        await browser.close();
+        await removeTestProfile(profile);
+      }
+    };
+  } catch (error) {
+    if (browser) await browser.close();
+    await removeTestProfile(profile);
+    throw error;
+  }
+}
+function quantiles(values) {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  const q = (f) =>
+    sorted.length
+      ? Number(sorted[Math.ceil(sorted.length * f) - 1].toFixed(2))
+      : null;
+  return {
+    count: sorted.length,
+    p50: q(0.5),
+    p95: q(0.95),
+    p99: q(0.99),
+    max: q(1)
+  };
+}
+module.exports = { fixture, open, quantiles, desktop, python };

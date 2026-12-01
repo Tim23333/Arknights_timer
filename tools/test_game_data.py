@@ -7,6 +7,7 @@ import pytest
 from extract_tables import extract_tables
 from tools import game_data
 from tools.game_update.metadata import normalize_metadata
+from tools.game_update import update
 from tools.game_update.update import snapshot_android
 from tools.game_update.coroutines import CONTAINERS, LAYOUTS, METHODS, scheduler_coroutines
 
@@ -17,6 +18,81 @@ def bundle(tmp_path, monkeypatch):
     (root / 'manifest.json').write_text('{"schema_version":1}', encoding='utf-8')
     monkeypatch.setenv(game_data.ENV_NAME, str(root))
     return root
+
+
+def write_catalog_set(root, marker):
+    names = ('garrison', 'garrison_enemy_power', 'garrison_operations', 'garrison_shop_images')
+    paths = [root / 'catalogs' / f'{name}.json' for name in names]
+    for path in paths:
+        update.write_json(path, {'source': marker})
+    update.write_json(root / 'manifest.json', {
+        'schema_version': 1,
+        'files': {path.relative_to(root).as_posix(): {'sha256': game_data.sha256_file(path)}
+                  for path in paths},
+    })
+    return paths
+
+
+def test_update_publishes_previous_garrison_catalogs_with_their_hashes(tmp_path, monkeypatch):
+    repo = tmp_path
+    game, output = repo / 'client', repo / 'output'
+    catalogs = write_catalog_set(output, 'previous')
+    write_catalog_set(repo / 'game_data', 'bundled')
+
+    cli = repo / 'AssetStudio-ArknightsStudio/AssetStudioCLI/bin/Release/net8.0/ArknightsStudioCLI.exe'
+    fields = repo / 'fields.cs'
+    for path in (cli, fields, repo / 'Ark_data/Il2CppDumper.exe', game / 'GameAssembly.dll',
+                 game / 'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat'):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    (game / 'Arknights_Data/StreamingAssets/AB/Windows/anon').mkdir(parents=True)
+
+    def extract(sources, destination):
+        destination.mkdir()
+        (destination / 'hotupdate_meta_table.bin').touch()
+        return {}
+
+    def parse(command, log):
+        if '--out-dir' in command:
+            destination = Path(command[command.index('--out-dir') + 1])
+            for name in ('characters', 'skills', 'enemy_database', 'stage_enemy_usage'):
+                update.write_json(destination / f'{name}.json', {})
+        elif '--out' in command:
+            update.write_json(Path(command[command.index('--out') + 1]), {
+                key: {'one': {'anims': [1]}} for key in ('characters', 'enemies')
+            })
+
+    monkeypatch.setattr(update, 'REPO_ROOT', repo)
+    monkeypatch.setattr(update, 'dump_pc', lambda *args: (fields, {}))
+    monkeypatch.setattr(update, 'snapshot_android', lambda *args: (fields, {'version': 'test'}))
+    monkeypatch.setattr(update, 'build_table_schema', lambda path: {})
+    monkeypatch.setattr(update, 'extract_tables', extract)
+    monkeypatch.setattr(update, 'run', parse)
+    monkeypatch.setattr(update, 'profile', lambda _, platform, source, **kw: {'platform': platform})
+    monkeypatch.setattr('tools.deploy_tracker.char_names.build_char_names', lambda path: {})
+    monkeypatch.setattr('tools.enemy_health.enemy_db.parse_handbook', lambda path: {})
+
+    work = repo / '.cache/update'
+    update.main(['--game', str(game), '--output', str(output), '--work', str(work), '--reuse-extracted'])
+    manifest = game_data.manifest(output)
+    for path in catalogs:
+        assert json.loads(path.read_text(encoding='utf-8')) == {'source': 'previous'}
+        assert manifest['files'][path.relative_to(output).as_posix()]['sha256'] == game_data.sha256_file(path)
+    assert game_data.validate_bundle(output) == []
+
+
+def test_garrison_update_seeds_a_fresh_bundle_but_rejects_corrupt_previous_data(tmp_path, monkeypatch):
+    previous, stage = tmp_path / 'previous', tmp_path / 'stage'
+    (stage / 'catalogs').mkdir(parents=True)
+    bundled = write_catalog_set(tmp_path / 'game_data', 'bundled')
+    monkeypatch.setattr(update, 'REPO_ROOT', tmp_path)
+
+    update.preserve_garrison_catalogs(previous, stage)
+    assert {path.name for path in (stage / 'catalogs').iterdir()} == {path.name for path in bundled}
+    paths = write_catalog_set(previous, 'previous')
+    paths[0].write_text('{}', encoding='utf-8')
+    with pytest.raises(ValueError, match='Invalid garrison catalog hash'):
+        update.preserve_garrison_catalogs(previous, stage)
 
 
 def test_hot_layer_overrides_hash_and_timestamp(tmp_path):

@@ -10,6 +10,57 @@ import websockets
 from backend.app.services.websocket_api import WebSocketApi
 
 
+def test_invalid_unsubscribe_is_rejected_before_any_subscription_is_changed():
+    from unittest.mock import AsyncMock, patch
+    api = WebSocketApi(enabled=False, app_version='test')
+    client = SimpleNamespace(subscriptions={'battle': {}}, pending={})
+    with patch.object(api, '_queue', new_callable=AsyncMock) as reply:
+        asyncio.run(api._command(client, json.dumps({'type': 'unsubscribe', 'topics': ['battle', None]})))
+    assert 'battle' in client.subscriptions
+    assert reply.await_args.args[2]['code'] == 'INVALID_UNSUBSCRIBE'
+
+
+def test_finished_broadcast_cannot_clear_the_next_producers_scheduled_marker():
+    api = WebSocketApi(enabled=False, app_version='test')
+    topic = 'battle'
+    api._scheduled_topics.add(topic)
+    class PublishAfterUnlock:
+        scheduled = False
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            if not self.scheduled and topic not in api._scheduled_topics:
+                self.scheduled = True
+                api._scheduled_topics.add(topic)
+    api._lock = PublishAfterUnlock()
+    asyncio.run(api._broadcast_latest(topic))
+    assert api._lock.scheduled and topic in api._scheduled_topics
+
+
+def test_websocket_service_failure_has_same_code_in_status_and_log():
+    from unittest.mock import AsyncMock, patch
+    api = WebSocketApi(enabled=True, app_version='test', port=0)
+    with patch.object(api, '_serve', AsyncMock(side_effect=OSError('port in use'))):
+        with unittest.TestCase().assertLogs('backend.app.services.websocket_api') as logs:
+            api._run()
+    status = api.status_snapshot()
+    assert status['state'] == 'failed' and status['code'] == 'UI.WEBSOCKET_FAILED'
+    assert logs.records[0].code == status['code'] and logs.records[0].exc_info[0] is OSError
+
+
+def test_garrison_error_code_survives_general_session_change():
+    api = WebSocketApi(enabled=False, app_version="test", port=0)
+    api.publish_garrison({"status": "degraded", "captureSessionId": "capture-1",
+                          "meta": {"collectionState": "unavailable", "reason": "read_failed",
+                                   "code": "ADB.ROOT_MISSING"}})
+    for _ in range(2):
+        value = api.local_snapshot({"garrison"})["garrison"]
+        assert value["captureSessionId"] == "capture-1"
+        assert value["meta"]["code"] == "ADB.ROOT_MISSING"
+        assert value["meta"]["reason"] == "read_failed"
+        api.begin_session()
+
+
 class WebSocketApiTests(unittest.TestCase):
     def setUp(self):
         self.api = WebSocketApi(enabled=True, app_version="test", port=0)

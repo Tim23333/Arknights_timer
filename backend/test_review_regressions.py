@@ -2,7 +2,7 @@
 import os
 import threading
 import json
-from types import SimpleNamespace
+from backend.runtime_test_support import RuntimeStub as SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -39,7 +39,7 @@ def test_first_deployment_state_is_read_in_worker_thread():
             return {'squad': [{'charName': 'offline'}]}
         def close(self): pass
     mc = SimpleNamespace(connect=lambda: 1, close=lambda: None)
-    with patch.object(desktop_app, 'MemCore', return_value=mc), patch.object(desktop_app, 'DeployTrackerReader', Reader):
+    with patch('app.runtime.workers.MemCore', return_value=mc), patch('app.runtime.workers.DeployTrackerReader', Reader):
         worker = desktop_app.DeployScanWorker('offline')
         worker.start()
         assert worker.wait(2000)
@@ -113,17 +113,19 @@ def test_packaging_manifest_matches_embedded_runtime_subset(tmp_path):
     assert json.loads((bundle / 'manifest.json').read_text()) == original
 
 
-def test_desktop_starts_without_forced_windows_elevation():
+def test_desktop_starts_without_forced_windows_elevation(tmp_path):
     calls = []
-    application = SimpleNamespace(setWindowIcon=lambda icon: None,
+    from backend.app.diagnostic_log import DiagnosticLogManager
+    application = SimpleNamespace(setApplicationName=lambda name: calls.append(name),
                                   exec=lambda: calls.append('event_loop'))
-    window = SimpleNamespace(show=lambda: calls.append('show'))
+    owner = SimpleNamespace(open_webui=lambda *args, **kwargs: calls.append('serve'),
+                            close=lambda: calls.append('close'))
     factory = SimpleNamespace(instance=lambda: application)
-    with patch.object(desktop_app, 'TEST_BUILD', False), \
-         patch.object(desktop_app, '_is_admin', return_value=False), \
-         patch.object(desktop_app, 'QApplication', factory), \
-         patch.object(desktop_app, 'CoachWindow', return_value=window), \
+    with patch.object(desktop_app.sys, 'argv', ['backend']), \
+         patch.object(desktop_app, 'QCoreApplication', factory), \
+         patch.object(desktop_app, 'DiagnosticLogManager', lambda: DiagnosticLogManager(tmp_path)), \
+         patch.object(desktop_app, 'BackendRuntime', return_value=owner), \
          patch.object(desktop_app.ctypes.windll.shell32, 'ShellExecuteW') as elevate:
         desktop_app.main()
-    assert calls == ['show', 'event_loop']
+    assert calls == [desktop_app.PRODUCT_NAME, 'serve', 'event_loop', 'close']
     elevate.assert_not_called()

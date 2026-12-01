@@ -1,0 +1,23 @@
+:root {
+  --empty-state-font: 400 14px/1.5 "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+
+.empty-state {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 16px 12px;
+  color: var(--empty-state-ink, var(--muted, #615a51));
+  font: var(--empty-state-font);
+  letter-spacing: normal;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.table-empty-state {
+  position: sticky;
+  inset-inline-start: 0;
+  inline-size: 100%;
+}
+
+table[hidden] + .table-empty-state { display: none; }

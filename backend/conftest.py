@@ -13,13 +13,14 @@ def release_test_windows():
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance()
-    previous = set(app.topLevelWidgets()) if app is not None else set()
+    previous = set(app.topLevelWidgets()) if app is not None and hasattr(app, 'topLevelWidgets') else set()
     yield
     app = QApplication.instance()
     if app is None:
         return
     app.processEvents()
-    for window in set(app.topLevelWidgets()) - previous:
+    current = set(app.topLevelWidgets()) if hasattr(app, 'topLevelWidgets') else set()
+    for window in current - previous:
         window.close()
         window.deleteLater()
     # Outside app.exec(), processEvents() doesn't deliver DeferredDelete.

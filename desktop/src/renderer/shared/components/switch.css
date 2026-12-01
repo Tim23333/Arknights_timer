@@ -1,0 +1,57 @@
+/* Shared by the workbench, standalone logs and the map shadow root. */
+input[type="checkbox"], button[role="switch"] {
+  appearance: none;
+  box-sizing: border-box;
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  width: 34px;
+  height: 20px;
+  flex: 0 0 34px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #807773;
+  border-radius: 999px;
+  background: #847b77;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+input[type="checkbox"]::before, button[role="switch"]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 150ms ease;
+}
+input[type="checkbox"]:checked, button[role="switch"][aria-checked="true"] {
+  background: #994954;
+  border-color: #86404a;
+}
+input[type="checkbox"]:checked::before, button[role="switch"][aria-checked="true"]::before {
+  transform: translateX(14px);
+}
+input[type="checkbox"]:indeterminate::before { transform: translateX(7px); }
+input[type="checkbox"]:focus-visible, button[role="switch"]:focus-visible {
+  outline: 2px solid #ab5b46;
+  outline-offset: 2px;
+}
+input[type="checkbox"]:disabled, button[role="switch"]:disabled { opacity: .48; cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) {
+  input[type="checkbox"], input[type="checkbox"]::before,
+  button[role="switch"], button[role="switch"]::before { transition: none; }
+}
+@media (forced-colors: active) {
+  input[type="checkbox"], button[role="switch"] {
+    forced-color-adjust: none;
+    border-color: ButtonText;
+    background: Canvas;
+  }
+  input[type="checkbox"]::before, button[role="switch"]::before { background: ButtonText; }
+  input[type="checkbox"]:checked, button[role="switch"][aria-checked="true"] { background: Highlight; border-color: Highlight; }
+  input[type="checkbox"]:checked::before, button[role="switch"][aria-checked="true"]::before { background: HighlightText; }
+  input[type="checkbox"]:focus-visible, button[role="switch"]:focus-visible { outline-color: Highlight; }
+}

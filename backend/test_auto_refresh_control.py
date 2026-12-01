@@ -4,6 +4,7 @@ import inspect
 from types import MethodType
 
 import backend.desktop_app as desktop_app
+from app.runtime import addressing as addressing_runtime, lifecycle as lifecycle_runtime
 
 
 class _FakeQTimer:
@@ -29,7 +30,9 @@ class _Provider:
         }
 
 
-class _WindowStub:
+from backend.runtime_test_support import RuntimeStub
+
+class _WindowStub(RuntimeStub):
     def __init__(self):
         self._auto_refresh_enabled = True
         self._auto_refresh_wait_gen = 1
@@ -52,7 +55,8 @@ def _bind(stub, name):
 def test_old_wait_generation_cannot_revive_after_toggle(monkeypatch):
     """关闭后重新开启时，旧 QTimer 轮询不能加入新一代刷新链。"""
     _FakeQTimer.queued = []
-    monkeypatch.setattr(desktop_app, "QTimer", _FakeQTimer)
+    monkeypatch.setattr(addressing_runtime, "QTimer", _FakeQTimer)
+    monkeypatch.setattr(lifecycle_runtime, "QTimer", _FakeQTimer)
     stub = _WindowStub()
     for name in (
         "_auto_refresh_wait_current",
@@ -77,7 +81,8 @@ def test_old_wait_generation_cannot_revive_after_toggle(monkeypatch):
 def test_initial_wait_ignores_cross_stage_moved_latch(monkeypatch):
     """旧局 moved=True 不能让主界面 time=0 的新等待链提前扫描。"""
     _FakeQTimer.queued = []
-    monkeypatch.setattr(desktop_app, "QTimer", _FakeQTimer)
+    monkeypatch.setattr(addressing_runtime, "QTimer", _FakeQTimer)
+    monkeypatch.setattr(lifecycle_runtime, "QTimer", _FakeQTimer)
     stub = _WindowStub()
     stub._provider.moved = True  # TimerDataProvider 的历史锁存值
     _bind(stub, "_auto_refresh_wait_current")
@@ -116,7 +121,8 @@ def test_memory_thread_only_requests_qt_relocation_via_signal():
 def test_stage_reset_waits_for_two_forward_positive_samples(monkeypatch):
     """归0后不能立刻扫描；新局时间/帧稳定前只保留等待链。"""
     _FakeQTimer.queued = []
-    monkeypatch.setattr(desktop_app, "QTimer", _FakeQTimer)
+    monkeypatch.setattr(addressing_runtime, "QTimer", _FakeQTimer)
+    monkeypatch.setattr(lifecycle_runtime, "QTimer", _FakeQTimer)
     stub = _WindowStub()
     stub._closing = False
     stub._stage_reset_wait_gen = 1
@@ -153,7 +159,8 @@ def test_stage_reset_waits_for_two_forward_positive_samples(monkeypatch):
 def test_newer_stage_reset_generation_cancels_old_ready_wait(monkeypatch):
     """连续换关时只有最新 reset generation 能启动扫描。"""
     _FakeQTimer.queued = []
-    monkeypatch.setattr(desktop_app, "QTimer", _FakeQTimer)
+    monkeypatch.setattr(addressing_runtime, "QTimer", _FakeQTimer)
+    monkeypatch.setattr(lifecycle_runtime, "QTimer", _FakeQTimer)
     stub = _WindowStub()
     stub._closing = False
     stub._stage_reset_wait_gen = 1

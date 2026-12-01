@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import json
+import time
 import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -38,6 +39,45 @@ class WebUiServerTests(unittest.TestCase):
     def tearDown(self):
         self.server.stop()
 
+    def test_access_log_omits_local_query_and_resource_names(self):
+        with self.assertLogs('backend.app.services.webui_server', level='DEBUG') as logs:
+            self.request('api/health?client=private-window-name')
+            self.request('private-media-name.png')
+        text = '\n'.join(logs.output)
+        self.assertNotIn('private-window-name', text)
+        self.assertNotIn('private-media-name', text)
+        self.assertIn('404', text)
+
+    def test_unsupported_api_method_returns_the_json_error_contract(self):
+        request = Request(self.url + 'api/policy', method='DELETE')
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(request, timeout=3)
+        with caught.exception as response:
+            self.assertEqual(response.code, 501)
+            self.assertEqual(json.load(response)['code'], 'UI.REQUEST_REJECTED')
+
+    def test_running_command_timeout_carries_its_own_code(self):
+        from backend.app.errors import UiError
+
+        def already_running(action, params):
+            raise UiError('UI.COMMAND_OUTCOME_UNKNOWN')
+
+        self.server._command = already_running
+        status, body, _ = self.request('api/command', {'action': 'export'})
+        self.assertEqual((status, json.loads(body)['code']), (504, 'UI.COMMAND_OUTCOME_UNKNOWN'))
+
+    def test_callback_trace_preserves_location_without_the_request_value(self):
+        def failed_callback(action, params):
+            raise RuntimeError(params['note'])
+        self.server._command = failed_callback
+        with self.assertLogs('backend.app.services.webui_server', level='ERROR') as logs:
+            status, body, _ = self.request('api/command', {'action': 'preview', 'params': {'note': 'private-reference-42'}})
+        self.assertEqual((status, json.loads(body)['code']), (503, 'UI.ACTION_FAILED'))
+        trace = '\n'.join(logs.output)
+        self.assertIn('failed_callback', trace)
+        self.assertIn('RuntimeError', trace)
+        self.assertNotIn('private-reference-42', trace)
+
     def request(self, path, body=None, headers=None, raw=None):
         request_headers = headers or {}
         data = None
@@ -45,11 +85,43 @@ class WebUiServerTests(unittest.TestCase):
             data = raw if raw is not None else json.dumps(body).encode()
             request_headers = {'Content-Type': 'application/json', **request_headers}
         request = Request(self.url + path.lstrip('/'), data=data, headers=request_headers)
-        try:
-            with urlopen(request, timeout=5) as response:
-                return response.status, response.read(), response.headers
-        except HTTPError as error:
-            return error.code, error.read(), error.headers
+        # 全量并发跑测试时，Windows 偶发把本地回环连接判为中止（10053）；
+        # 同一请求重试一次即可区分"真失败"与"本机 socket 抖动"。
+        for attempt in range(2):
+            try:
+                with urlopen(request, timeout=5) as response:
+                    return response.status, response.read(), response.headers
+            except HTTPError as error:
+                return error.code, error.read(), error.headers
+            except (ConnectionError, TimeoutError):
+                if attempt:
+                    raise
+                time.sleep(0.05)
+
+    def test_editor_loads_bundled_scripts_from_its_own_directory(self):
+        from html.parser import HTMLParser
+        from urllib.parse import urljoin, urlsplit
+
+        class Resources(HTMLParser):
+            references = []
+
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if tag == 'script' and attrs.get('src'):
+                    self.references.append(attrs['src'])
+                if tag == 'link' and attrs.get('rel') == 'stylesheet':
+                    self.references.append(attrs['href'])
+
+        status, markup, _ = self.request('/timeline-tool/')
+        self.assertEqual(status, 200)
+        resources = Resources()
+        resources.feed(markup.decode())
+        self.assertTrue(resources.references)
+        for ref in resources.references:
+            path = urlsplit(urljoin(self.url + 'timeline-tool/', ref)).path
+            self.assertTrue(path.startswith(('/timeline-tool/', '/assets/')))
+            self.assertEqual(self.request(path)[0], 200)
+        self.assertEqual(self.request('/timeline-tool/%2e%2e/webui/index.html')[0], 404)
 
     def test_assets_and_state_have_same_origin_and_no_mock_clock(self):
         status, body, headers = self.request('/api/state')
@@ -58,12 +130,12 @@ class WebUiServerTests(unittest.TestCase):
         self.assertEqual(headers['Cache-Control'], 'no-store')
         status, body, headers = self.request('/')
         self.assertEqual(status, 200)
-        self.assertIn('明日方舟 Timeline', body.decode())
+        self.assertIn('<title>微风的工具包</title>', body.decode())
         self.assertIn("frame-ancestors 'none'", headers['Content-Security-Policy'])
-        status, body, _ = self.request('/app.mjs')
+        status, body, _ = self.request('/app/workbench.mjs')
         self.assertEqual(status, 200)
         self.assertIn(b'/api/state', body)
-        status, body, headers = self.request('/tableLayout.mjs')
+        status, body, headers = self.request('/shared/components/tableLayout.mjs')
         self.assertEqual(status, 200)
         self.assertIn(b'createTableLayout', body)
         self.assertIn('text/javascript', headers['Content-Type'])

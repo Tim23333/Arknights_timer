@@ -2,7 +2,7 @@
 import json
 import threading
 from pathlib import Path
-from types import SimpleNamespace
+from backend.runtime_test_support import RuntimeStub as SimpleNamespace
 
 from backend.app.field_policy import PolicyStore, collection_record
 from backend.app.services.departure_history import DepartureHistory
@@ -58,6 +58,8 @@ def write_history(path, policy=None):
 
 def test_paths_follow_source_or_executable_not_cwd_or_bundle(monkeypatch, tmp_path):
     import backend.app.storage_paths as paths
+    monkeypatch.delenv("BREEZE_DATA_ROOT", raising=False)
+    monkeypatch.delenv("BREEZE_PORTABLE_ROOT", raising=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(paths.sys, 'frozen', False, raising=False)
     assert data_root() == Path(paths.__file__).resolve().parents[2] / 'data'

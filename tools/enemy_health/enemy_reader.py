@@ -123,7 +123,8 @@ def summarize_custom_shields(buffs, enemy_id=''):
 
 if getattr(sys, 'frozen', False):
     # 打包模式: _MEIPASS 是每次启动重建的临时目录, 缓存放 exe 旁以便跨启动复用
-    CACHE_FILE = os.path.join(os.path.dirname(sys.executable), 'enemy_cache.pkl')
+    from backend.app.storage_paths import portable_root
+    CACHE_FILE = os.path.join(portable_root(), 'enemy_cache.pkl')
 else:
     CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'enemy_cache.pkl')
 
@@ -5644,7 +5645,6 @@ class EnemyReader:
                    or (self._collect_group('attributes') and ep not in self._attr_cache)]
         if new_eps:
             self._fill_new_enemies_chan(new_eps, infos)
-        self._log_identity_diagnostics(ptrs, infos)
         # bootstrap 可能已经预填名称/属性缓存，因此不能只依赖 new_eps。对规则中声明的
         # 敌人至少探测一次；若 Buff 比实体稍晚挂载，则约每 50 tick 低频重试。
         custom_probe_eps = []
@@ -5684,6 +5684,7 @@ class EnemyReader:
             cdp = _u64(d, gs.AttributesFields.M_CACHED_DATA) if d else 0
             if cdp and self.mc.is_ptr(cdp):
                 self._attr_cache[aep] = cdp
+        self._log_identity_diagnostics(ptrs, infos)
 
         # ---- 技能、触发器和 CD 每个采样帧刷新 ----
         self._skill_sampled.clear()
@@ -6240,8 +6241,9 @@ class EnemyReader:
             return
         missing_ids = [ep for ep in ptrs
                        if not self._names.get(ep, ('', '', ''))[0]]
-        missing_attrs = [ep for ep in ptrs if not self._attr_snapshot.get(ep)]
-        signature = (len(ptrs), len(missing_ids), len(missing_attrs))
+        attrs_requested = self._collect_group('attributes')
+        missing_attrs = [ep for ep in ptrs if not self._attr_snapshot.get(ep)] if attrs_requested else []
+        signature = (len(ptrs), len(missing_ids), len(missing_attrs), attrs_requested)
         now = time.time()
         if (signature == self._identity_diag_signature
                 and now - self._identity_diag_ts < 5.0):
@@ -6252,9 +6254,10 @@ class EnemyReader:
         backend = (f"{getattr(channel, 'mode', None) or '未连接'}"
                    f"/v{getattr(channel, 'srv_version', 0)}")
         if not missing_ids and not missing_attrs:
+            attrs_summary = str(len(ptrs)) if attrs_requested else '未采集'
             self.log(
                 f"[诊断] 实体解析健康：总数 {len(ptrs)}，ID {len(ptrs)}，"
-                f"属性 {len(ptrs)}，通道 {backend}")
+                f"属性 {attrs_summary}，通道 {backend}")
             return
         self.log(
             f"[诊断] 实体解析不完整：总数 {len(ptrs)}，"

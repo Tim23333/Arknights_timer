@@ -6,7 +6,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtWidgets import QApplication
 
 from backend.app.character_ui import (
-    CHARACTER_COLUMN_DEFS, CHARACTER_COLUMN_INDEX, CharacterColumnDialog,
+    CHARACTER_COLUMN_DEFS, CHARACTER_COLUMN_INDEX,
     build_character_overview, default_character_precision,
     format_character_column, precision_column_defs,
 )
@@ -35,17 +35,16 @@ class CharacterUiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_column_dialog_order_list_syncs_with_checks(self):
-        visible = {'hp', 'name'}
-        order = ['hp'] + [col['key'] for col in CHARACTER_COLUMN_DEFS]
-        dlg = CharacterColumnDialog(None, visible, order)
-        self.assertEqual(dlg.ordered_keys(), ['hp', 'name'])
-        dlg.checks['sp'].setChecked(True)      # 新勾选的列追加到末尾
-        self.assertEqual(dlg.ordered_keys(), ['hp', 'name', 'sp'])
-        dlg.checks['hp'].setChecked(False)     # 取消勾选即从顺序中移除
-        self.assertEqual(dlg.ordered_keys(), ['name', 'sp'])
-        self.assertEqual(dlg.values(), {'name', 'sp'})
-        dlg.deleteLater()
+    def test_selected_character_columns_round_trip_in_the_shared_model(self):
+        from backend.app.models.character import load_character_columns, save_character_columns
+        settings = type('Settings', (), {'value': lambda self, key, default='': self.values.get(key, default),
+            'setValue': lambda self, key, value: self.values.__setitem__(key, value)})()
+        settings.values = {}
+        save_character_columns(settings, 'test/columns', {'name', 'hp'})
+        # Complete schema migrations before checking subsequent user choices.
+        load_character_columns(settings, 'test/columns')
+        save_character_columns(settings, 'test/columns', {'name', 'sp'})
+        self.assertEqual(load_character_columns(settings, 'test/columns'), {'name', 'sp'})
 
     def test_defaults_include_two_decimal_numeric_columns(self):
         decimals = default_character_precision()

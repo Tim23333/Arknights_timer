@@ -2,6 +2,7 @@ import os
 import sys
 import bisect
 import math
+import logging
 from array import array
 from datetime import datetime
 from pathlib import Path
@@ -79,6 +80,7 @@ class TimerDataProvider:
         self._build_reader()
 
     def _build_reader(self) -> None:
+        self.close_host_reader()
         self.reader = AKMemoryReader(process_name=self.process_name)
         self._clear_frame_timeline()
 
@@ -316,6 +318,26 @@ class TimerDataProvider:
             return True
         return self.reader.connect()
 
+    def configure_host_reader(self, process_name: str, reader: AKMemoryReader,
+                              time_address: str) -> Dict[str, Any]:
+        """Adopt an explicitly authorized read-only reader under the sampling lock."""
+        with self._lock:
+            self.close_host_reader()
+            self.process_name = process_name
+            self.reader = reader
+            return self.apply_hook(process_name, time_address)
+
+    def close_host_reader(self) -> None:
+        """Retire the owned host-process handle during replacement or shutdown."""
+        with self._lock:
+            reader, self.reader = self.reader, None
+            if reader is not None and reader.pm is not None:
+                try:
+                    reader.pm.close_process()
+                except Exception:
+                    logging.getLogger(__name__).exception('宿主时钟句柄关闭失败',
+                        extra={'evt': 'runtime.host_reader.close', 'code': 'UI.CALLBACK_FAILED'})
+
     def apply_hook(self, process_name: str, time_address: str) -> Dict[str, Any]:
         """接收寻址工具通过 TCP 推送的 process_name + time_address，配置内存读取。"""
         with self._lock:
@@ -464,31 +486,32 @@ class TimerDataProvider:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         try:
             result = self._guest_reader.read_battle_clock()
+            if result is None and getattr(self._guest_reader, "last_read_reason", None) == "scene_pending":
+                message = "等待关卡就绪，尚未读到游戏时钟和逻辑帧"
+                self._game_cache = {**self._game_cache, "connected": True, "configured": True,
+                                    "game_time": None, "frame_count": None, "message": message, "last_refresh": now}
+                return {"ok": False, "message": message}
             if result is None:
                 raise ValueError("guest 时钟读取返回空")
             frame_count, game_time = result
         except Exception as exc:
-            last_err = getattr(self._guest_reader, "last_error", "")
-            # Stable cause, not varying addresses/frames in exception text.
-            cause = ('lifecycle_wait' if last_err.startswith('等待当前关卡') else
-                     'not_located' if last_err.startswith('static_fields 未锁定') else
-                     'short_read' if last_err.startswith('时钟块读取失败') else
-                     'decode_failed' if last_err.startswith('时钟块解码失败') else
-                     (type(exc).__name__, getattr(exc, 'errno', None)))
-            self._guest_state_log.emit(print, cause,
-                f"[自动寻址] guest 读取失败: {exc} | {last_err}")
+            cause = getattr(self._guest_reader, "last_read_reason", None) or type(exc).__name__
+            message = self._guest_state_log.observe(cause, f"游戏时钟读取失败（{cause}）：{exc}")
+            if message:
+                code = 'CAPTURE.SOURCE_UNAVAILABLE' if cause == 'clock_binding_lost' else 'CAPTURE.READ_FAILED'
+                logging.getLogger(__name__).warning("%s", message, extra={'evt': 'runtime.clock.read', 'code': code})
             self._game_cache = {
                 **self._game_cache,
                 "connected": True,
                 "game_time": None,
                 "frame_count": None,
-                "message": f"guest 时钟读取失败：{exc}",
+                "message": "游戏时钟读取失败",
                 "last_refresh": now,
             }
             return {"ok": False, "message": self._game_cache["message"]}
 
         if game_time is None or frame_count is None:
-            self._guest_state_log.emit(print, 'uninitialized', '[自动寻址] guest 时钟未初始化')
+            self._guest_state_log.emit(logging.getLogger(__name__).info, 'uninitialized', '等待游戏时钟初始化')
             self._game_cache = {
                 **self._game_cache,
                 "connected": True,
@@ -502,7 +525,7 @@ class TimerDataProvider:
         self._observe_game_time_locked(game_time)
 
         self._record_frame_sample(game_time, frame_count)
-        self._guest_state_log.emit(print, None, '[自动寻址] guest 时钟读取恢复')
+        self._guest_state_log.emit(logging.getLogger(__name__).info, None, '游戏时钟读取恢复')
         self._game_cache = {
             "connected": True,
             "configured": True,

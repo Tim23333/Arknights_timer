@@ -23,14 +23,17 @@ TOAST_LEVELS: tuple[str, ...] = LEVELS
 
 DEFAULTS: dict[str, Any] = {
     "field_policy": {"version": 1, "fields": {}},
+    # 卫戍引擎统一管理协议生命周期，抓包方式与检测目标各自保存。
+    "capture_engines": {"general_default": True, "garrison_default": False,
+                        "protocol_tool": "auto", "garrison_pc_only": False},
     "auto_detect_stage_change": {
-        "enabled": False,
+        "enabled": True,
     },
     "auto_addressing": {
-        "enabled": False,
+        "enabled": True,
     },
     "websocket_api": {
-        "enabled": True,
+        "enabled": False,
     },
     "toast": {
         "enabled": True,
@@ -52,7 +55,8 @@ def default_path() -> str:
     import sys
 
     if getattr(sys, "frozen", False):
-        base = Path(sys.executable).resolve().parent
+        from .storage_paths import portable_root
+        base = portable_root()
     else:
         base = Path(__file__).resolve().parent
     return str(base / CONFIG_FILENAME)
@@ -61,15 +65,34 @@ def default_path() -> str:
 def load(path: str | Path | None = None) -> dict[str, Any]:
     """读取配置文件；不存在则返回 DEFAULTS 深拷贝，不自动创建文件。"""
     p = Path(path or default_path())
-    if not p.is_file():
-        return copy.deepcopy(DEFAULTS)
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if not isinstance(data, dict):
+            raise ValueError("配置需要 JSON 对象")
+        invalid = [key for key in DEFAULTS if key in data and not isinstance(data[key], dict)]
+        for key in invalid:
+            del data[key]
+        toast = data.get("toast", {})
+        if "duration_ms" in toast:
+            durations = toast["duration_ms"]
+            if not isinstance(durations, dict):
+                del toast["duration_ms"]
+                invalid.append("toast.duration_ms")
+            else:
+                for level in DEFAULTS["toast"]["duration_ms"]:
+                    if level in durations and (type(durations[level]) is not int or not 10 <= durations[level] <= 120000):
+                        del durations[level]
+                        invalid.append(f"toast.duration_ms.{level}")
+        if invalid:
+            logging.getLogger(__name__).warning("无效的配置项已使用默认值：%s", ", ".join(invalid),
+                                                extra={"evt": "preferences.load", "code": "STORAGE.READ_FAILED"})
+        return _merge(DEFAULTS, data)
+    except FileNotFoundError:
         return copy.deepcopy(DEFAULTS)
-    if not isinstance(data, dict):
+    except (OSError, ValueError, RecursionError):
+        logging.getLogger(__name__).warning("自定义选项读取失败，本次使用默认设置", exc_info=True,
+                                            extra={"evt": "preferences.load", "code": "STORAGE.READ_FAILED"})
         return copy.deepcopy(DEFAULTS)
-    return _merge(DEFAULTS, data)
 
 
 def save(path: str | Path | None, data: dict[str, Any]) -> None:
@@ -96,7 +119,7 @@ def _merge(defaults: dict, incoming: dict) -> dict:
         if isinstance(value, dict) and isinstance(result.get(key), dict):
             result[key] = _merge(result[key], value)
         else:
-            result[key] = value
+            result[key] = copy.deepcopy(value)
     return result
 
 
@@ -117,10 +140,16 @@ class CustomOptions:
     def get(self, section: str, key: str | None = None) -> Any:
         """读取配置；key 缺省时返回整个 section。未设置时回退默认值。"""
         with self._lock:
-            merged = _merge(DEFAULTS, self._data)
-        if key is None:
-            return merged.get(section)
-        return (merged.get(section) or {}).get(key)
+            defaults = DEFAULTS.get(section, {})
+            current = self._data.get(section, defaults)
+            if key is not None:
+                if not isinstance(current, dict):
+                    return None
+                current = current.get(key, defaults.get(key))
+                defaults = defaults.get(key)
+            if isinstance(current, dict) and isinstance(defaults, dict):
+                return _merge(defaults, current)
+            return copy.deepcopy(current) if section in self._data or section in DEFAULTS else None
 
     def set(self, section: str, key: str, value: Any) -> None:
         """写入内存并落盘，然后通知监听方。"""
@@ -154,7 +183,8 @@ class CustomOptions:
             try:
                 listener()
             except Exception:
-                logging.getLogger(__name__).exception("自定义选项监听器失败")
+                logging.getLogger(__name__).exception("自定义选项监听器失败",
+                    extra={"evt": "preferences.notify", "code": "UI.CALLBACK_FAILED"})
 
     def add_listener(self, callback: Callable[[], None]) -> None:
         with self._lock:

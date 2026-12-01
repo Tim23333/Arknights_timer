@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="168" height="20" viewBox="0 0 168 20" preserveAspectRatio="none">
+  <!-- Two transparent 168 × 10 frames share the same silhouette and nose. -->
+  <defs>
+    <path id="wake" d="M0 5 C64 4.8 122 3.4 149 2.3 C158 1.9 168 .6 168 5 C168 9.4 158 8.1 149 7.7 C122 6.6 64 5.2 0 5Z"/>
+    <path id="nose" d="M144 5 C153 4.6 160 2.4 164.5 2.4 C167 2.4 168 3.5 168 5 C168 6.5 167 7.6 164.5 7.6 C160 7.6 153 5.4 144 5Z"/>
+    <linearGradient id="red">
+      <stop stop-color="#d52f50" stop-opacity="0"/>
+      <stop offset=".42" stop-color="#e13755" stop-opacity=".32"/>
+      <stop offset=".82" stop-color="#fa5e69" stop-opacity=".88"/>
+      <stop offset="1" stop-color="#ffd7c6"/>
+    </linearGradient>
+    <linearGradient id="gold">
+      <stop stop-color="#d52f50" stop-opacity="0"/>
+      <stop offset=".42" stop-color="#ed8857" stop-opacity=".32"/>
+      <stop offset=".82" stop-color="#ffd174" stop-opacity=".88"/>
+      <stop offset="1" stop-color="#ffdf99"/>
+    </linearGradient>
+    <radialGradient id="hot" fx="79%" color="#ffcf68">
+      <stop offset=".4" stop-color="currentColor"/>
+      <stop offset=".72" stop-color="currentColor" stop-opacity=".7"/>
+      <stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cool" fx="79%" color="#df284f">
+      <stop offset=".4" stop-color="currentColor"/>
+      <stop offset=".72" stop-color="currentColor" stop-opacity=".7"/>
+      <stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <use href="#wake" fill="url(#red)"/>
+  <use href="#nose" fill="url(#hot)"/>
+  <g transform="translate(0 10)">
+    <use href="#wake" fill="url(#gold)"/>
+    <use href="#nose" fill="url(#cool)"/>
+  </g>
+</svg>

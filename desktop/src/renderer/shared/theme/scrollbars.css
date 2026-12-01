@@ -1,0 +1,20 @@
+/* Chromium uses width for the vertical scrollbar and height for the horizontal one. */
+::-webkit-scrollbar {
+  width: 0;
+  height: 12px;
+}
+::-webkit-scrollbar-track:horizontal {
+  background: rgb(128 128 128 / 14%);
+}
+::-webkit-scrollbar-thumb:horizontal {
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background: #858585 padding-box;
+}
+::-webkit-scrollbar-thumb:horizontal:hover {
+  background-color: #656565;
+}
+@media (forced-colors: active) {
+  ::-webkit-scrollbar-track:horizontal { background: Canvas; }
+  ::-webkit-scrollbar-thumb:horizontal { background-color: ButtonText; }
+}

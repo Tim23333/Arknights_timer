@@ -26,7 +26,8 @@ import pytest
 import shiboken6
 
 from backend import desktop_app
-from PySide6.QtCore import QThread, Signal
+from backend.runtime_test_support import RuntimeStub
+from PySide6.QtCore import QThread, Signal, QSettings
 from PySide6.QtWidgets import QApplication
 from tools.ak_live_rng.rng_service import RngService
 
@@ -144,7 +145,7 @@ def _bind(holder, *names: str) -> None:
 
 def test_common_scan_cleanup_keeps_strong_reference_until_worker_finishes():
     """Closing/timeout cleanup must not release an uncooperative QThread."""
-    holder = type("WindowStub", (), {})()
+    holder = RuntimeStub()
     worker = _BlockingWorker()
     holder._deploy_scan = worker
     holder._enemy_scan = None
@@ -217,7 +218,7 @@ class _RunningScanProbe:
 @pytest.mark.parametrize("step", ["deploy", "enemy", "rng"])
 def test_auto_refresh_timeout_holds_reentry_lock_until_scan_finishes(step):
     """All three scan types remain owned while their cancellation is in flight."""
-    holder = type("WindowStub", (), {})()
+    holder = RuntimeStub()
     workers = {kind: _RunningScanProbe() for kind in ("deploy", "enemy", "rng")}
     holder._deploy_scan = workers["deploy"]
     holder._enemy_scan = workers["enemy"]
@@ -284,7 +285,7 @@ class _DoneBeforeFinishedWorker(QThread):
 def test_scan_result_is_routed_only_after_qthread_finished():
     """A failed scan must not retry in the done->finished destruction window."""
     app = QApplication.instance() or QApplication([])
-    holder = type("WindowStub", (), {})()
+    holder = RuntimeStub()
     worker = _DoneBeforeFinishedWorker()
     holder._deploy_scan = worker
     holder._enemy_scan = None
@@ -370,7 +371,8 @@ def test_blocked_deploy_poll_stop_survives_in_subprocess():
             def text(self): return ''
 
         app = QApplication.instance() or QApplication([])
-        holder = type('Holder', (), {})()
+        from backend.runtime_test_support import RuntimeStub
+        holder = RuntimeStub(status={'deploy': ''})
         holder.btn_deploy_stop = Control()
         holder.btn_deploy_scan = Control()
         holder.lbl_deploy_status = Control()
@@ -416,14 +418,16 @@ def test_blocked_deploy_poll_stop_survives_in_subprocess():
     )
 
 
-def test_rng_service_status_listener_outlives_deleted_scan_worker():
+def test_rng_service_status_listener_outlives_deleted_scan_worker(tmp_path):
     """移交后的服务不得继续持有 RngScanWorker.log 的 Signal source。"""
     app = QApplication.instance() or QApplication([])
     with patch.object(desktop_app.CoachWindow, '_start_hook_server', lambda self: None), \
             patch.object(desktop_app.CoachWindow, '_start_websocket_api', lambda self: None), \
             patch.object(desktop_app.CoachWindow, '_start_workers', lambda self: None), \
             patch.object(desktop_app.CoachWindow, '_start_timers', lambda self: None):
-        window = desktop_app.CoachWindow()
+        window = desktop_app.CoachWindow(start_services=False,
+            options=desktop_app.CustomOptions(tmp_path / 'options.json'),
+            settings=QSettings(str(tmp_path / 'preferences.ini'), QSettings.Format.IniFormat))
 
     worker = desktop_app.RngScanWorker('unused-adb')
     service = RngService(
@@ -453,7 +457,11 @@ def test_rng_service_status_listener_outlives_deleted_scan_worker():
     app.processEvents()
 
     assert errors == []
-    assert '检测到引擎对象更换' in window.lbl_rng_status.text()
+    assert '检测到引擎对象更换' in window.status['rng']
     assert window._on_rng_stop()
     window.close()
-    app.processEvents()
+    deadline = time.monotonic() + 3
+    while not window._shutdown_finalized and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(.01)
+    assert window._shutdown_finalized

@@ -18,6 +18,10 @@ backend/dist/
 backend/*.spec
 
 # Node / frontend
+/node_modules/
+/plugins/*/node_modules/
+desktop/node_modules/
+desktop/out/
 frontend/node_modules/
 frontend/dist/
 
@@ -265,3 +269,18 @@ rougelike/
 /webui/test/stageGlobal.html
 /webui/test/stageGlobal.test.mjs
 /webui/test/stageGlobalRegression.mjs
+
+# agent 临时目录（D 盘，勿入库）
+/_agent_tmp/
+
+# 设备端抓包二进制：由 tools/garrison_engine/android/build_tools.py 构建，不入库
+/tools/garrison_engine/android/bin/
+
+# Optional media from the locally installed whale widget.
+/webui/assets/whale-local/
+
+# User settings and uploads for the WebUI companion.
+/data/pet/
+
+# Local illustration drafts and generation prompts.
+/docx/artwork/breeze-robot-avatar/
