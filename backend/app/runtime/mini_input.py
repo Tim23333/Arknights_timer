@@ -142,6 +142,7 @@ class MiniInputBridge(QObject):
         self._parent_created = psutil.Process(parent_pid).create_time()
         self._lock = threading.RLock()
         self._config = None
+        self._right_down_hwnd = None
         self._generation = -1
         self._thread = None
         self._thread_id = 0
@@ -163,6 +164,8 @@ class MiniInputBridge(QObject):
             if not config['locked'] and self._config is not None and config['hwnd'] != self._config['hwnd']:
                 raise ValueError('关闭配置不属于当前迷你窗口')
             self._config, self._generation = config, config["generation"]
+            if not config['locked'] or self._right_down_hwnd != config['hwnd']:
+                self._right_down_hwnd = None
         if config["locked"]:
             self._start_if_requested()
         else:
@@ -182,7 +185,7 @@ class MiniInputBridge(QObject):
             self.input_received.emit(event)
 
     def handle_input(self, message, x, y, delta=0):
-        """Return True only for wheel/right events inside this verified table."""
+        """Consume table input and pair each captured right press with its release."""
         if message not in (WHEEL, RIGHT_DOWN, RIGHT_UP):
             return False
         with self._lock:
@@ -194,9 +197,14 @@ class MiniInputBridge(QObject):
                 or not config["locked"]
             ):
                 return False
+            if message == RIGHT_UP:
+                pressed = self._right_down_hwnd
+                self._right_down_hwnd = None
+                if pressed != config["hwnd"]:
+                    return False  # The application behind the table owns this drag.
         origin = _native_window(config["hwnd"], self._parent_pid, x, y)
         if origin is None:
-            return False
+            return message == RIGHT_UP
         local_x = (x - origin[0]) / config["scaleFactor"]
         local_y = (y - origin[1]) / config["scaleFactor"]
         rect = config["tableRect"]
@@ -204,18 +212,23 @@ class MiniInputBridge(QObject):
             rect["x"] <= local_x < rect["x"] + rect["width"]
             and rect["y"] <= local_y < rect["y"] + rect["height"]
         ):
-            return False
-        if message != RIGHT_DOWN:
-            self._queued_input.emit(
-                {
-                    "kind": "wheel" if message == WHEEL else "right",
-                    "x": local_x,
-                    "y": local_y,
-                    "delta": delta,
-                    "hwnd": hex(config["hwnd"]),
-                    "generation": config["generation"],
-                }
-            )
+            return message == RIGHT_UP
+        if message == RIGHT_DOWN:
+            with self._lock:
+                if self._config is not config:
+                    return False
+                self._right_down_hwnd = config["hwnd"]
+            return True
+        self._queued_input.emit(
+            {
+                "kind": "wheel" if message == WHEEL else "right",
+                "x": local_x,
+                "y": local_y,
+                "delta": delta,
+                "hwnd": hex(config["hwnd"]),
+                "generation": config["generation"],
+            }
+        )
         return True
 
     def _start_if_requested(self):
@@ -339,6 +352,7 @@ class MiniInputBridge(QObject):
         with self._lock:
             self._closed = True
             self._config = None
+            self._right_down_hwnd = None
         self._request_stop()
         stopped = self._thread is None or not self._thread.is_alive()
         if stopped:

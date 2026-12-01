@@ -110,7 +110,9 @@ async function startEnemyMini(){
     if(typeof value.locked==='boolean'){
       locked=value.locked;
       get('enemy-mini-lock').setAttribute('aria-pressed',String(value.locked));
-      get('enemy-mini-lock').textContent=value.locked?'已锁定 · Alt+K 解锁':'锁定 / 鼠标穿透';
+      const shortcut=value.shortcutAvailable===true;
+      set('enemy-mini-lock', value.locked?'已锁定':shortcut?'锁定（Alt+K）':'锁定 / 鼠标穿透');
+      set('enemy-mini-lock-hint', shortcut?'已锁定 · Alt+K 解锁':'已锁定 · 从托盘解锁');
       document.body.classList.toggle('mini-locked',value.locked);
       schedule();scheduleArea();
     }

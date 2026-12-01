@@ -91,6 +91,11 @@ def _total_offset(profile):
     return None
 
 
+def _is_digest(value):
+    return (isinstance(value, str) and len(value) == 64
+            and all(ch in "0123456789abcdef" for ch in value))
+
+
 def _confirmed_bindings(profile):
     # Overrides survive bundle updates. Only use bindings accepted for the
     # matching binary AND metadata.
@@ -99,12 +104,7 @@ def _confirmed_bindings(profile):
         source = profile["source_info"]
         for key in ("binary_sha256", "metadata_sha256"):
             digest = source[key]
-            if (
-                not isinstance(digest, str)
-                or len(digest) != 64
-                or any(ch not in "0123456789abcdef" for ch in digest)
-                or group[key] != digest
-            ):
+            if not _is_digest(digest) or group[key] != digest:
                 return {}
         return group["fields"] if isinstance(group["fields"], dict) else {}
     except (KeyError, TypeError):
@@ -186,9 +186,30 @@ class StageCounters:
             profile = {}
         self._total = _total_offset(profile)
         self._bindings = _confirmed_bindings(profile)
+        source = profile.get("source_info")
+        self._apk_sha256 = source.get("apk_sha256") if isinstance(source, dict) else None
+        self._verified_source = None
 
-    def availability_reason(self, key):
-        """Check this reader's fixed bundle without requesting field bytes."""
+    @staticmethod
+    def _source_identity(memory):
+        if memory is not None:
+            mc, socket = memory.mc, memory.channel.sock
+            if mc.process_instance is not None and socket is not None:
+                return mc, mc.adb_serial, mc.package, mc.pid, mc.process_instance, socket
+        return None
+
+    def verify_source(self, memory):
+        """Called by the locator, before the reader enters the polling loop."""
+        if not _is_digest(self._apk_sha256) or (self._total is None and not self._bindings):
+            return
+        identity = self._source_identity(memory)
+        if identity is not None and identity != self._verified_source:
+            self._verified_source = identity if memory.mc.process_apk_matches(self._apk_sha256) else None
+
+    def availability_reason(self, key, memory):
+        """Use proof for this process and transport without requesting field bytes."""
+        if self._verified_source is None or self._source_identity(memory) != self._verified_source:
+            return "source_unverified"
         if key == "totalEnemies":
             return "unsupported_layout" if self._total is None else ""
         if key not in COUNTER_FIELDS or key not in self._bindings:
@@ -196,7 +217,7 @@ class StageCounters:
         return "" if isinstance(self._bindings[key], dict) else "unsupported_layout"
 
     def read(self, key, memory, bc, scheduler, *, controller_block):
-        reason = self.availability_reason(key)
+        reason = self.availability_reason(key, memory)
         if reason:
             raise ReadFailure(reason)
         if key == "totalEnemies":

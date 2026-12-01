@@ -31,7 +31,7 @@ test('enemy mini renders shared evidence, pages/controls correctly, and disposes
     browser=await chromium.launch({channel:'chrome',headless:true,downloadsPath:artifacts,env:{...process.env}});
     const context=await browser.newContext({viewport:{width:860,height:660}});
     await context.addInitScript(()=>{
-      window.nativeState={locked:false,opacity:1,alwaysOnTop:true};window.actions=[];
+      window.nativeState={locked:false,opacity:1,alwaysOnTop:true,shortcutAvailable:true};window.actions=[];
       window.breezeDesktop={async enemyMini(action,value){window.actions.push([action,value]);
         if(action==='lock')window.nativeState.locked=value;if(action==='opacity')window.nativeState.opacity=value;return {...window.nativeState};}};
       window.inputListeners=new Set();window.stateListeners=new Set();
@@ -60,6 +60,18 @@ test('enemy mini renders shared evidence, pages/controls correctly, and disposes
     await page.locator('#enemy-mini-count').filter({hasText:'12 个敌人'}).waitFor();
     assert.equal(await page.locator('#enemy-mini-table tbody tr').count(),10);
     assert.equal(await page.locator('#enemy-mini-table th').count(),3);
+    await page.getByRole('button',{name:'锁定（Alt+K）',exact:true}).waitFor();
+    for(const opacity of [50,25]){
+      await page.locator('#enemy-mini-opacity').fill(String(opacity));
+      await page.waitForFunction(percent=>{
+        const alpha=percent/100;
+        const table=document.getElementById('enemy-mini-table');
+        const read=node=>getComputedStyle(node).backgroundColor;
+        const rows=[...table.tBodies[0].rows].slice(0,2).map(row=>read(row.cells[0]));
+        return read(table.closest('.table-shell'))==='rgba(0, 0, 0, 0)'&&rows.length===2
+          &&rows[0]!==rows[1]&&rows.every(value=>value.endsWith(', '+alpha+')'));
+      },opacity);
+    }
     assert.equal(await page.locator('#enemy-mini-table td[data-column-key=hp]').first().getAttribute('data-attribute-state'),'live');
     await page.getByRole('button',{name:'下一页',exact:true}).click();
     await page.waitForFunction(()=>document.querySelectorAll('#enemy-mini-table tbody tr').length===2);
@@ -78,6 +90,7 @@ test('enemy mini renders shared evidence, pages/controls correctly, and disposes
     await page.locator('#enemy-mini-lock').click();await page.waitForFunction(()=>window.nativeState.locked===true);
     await page.waitForFunction(()=>document.querySelectorAll('#enemy-mini-table tbody tr').length===12);
     assert.equal(await page.locator('.enemy-mini-header').isVisible(),false);
+    await page.getByText('已锁定 · Alt+K 解锁',{exact:true}).waitFor();
     await page.evaluate(()=>{const scroll=document.querySelector('.table-scroll'),bounds=scroll.getBoundingClientRect();
       for(const listener of window.inputListeners)listener({type:'wheel',x:bounds.left+100,y:bounds.top+100,deltaY:120});});
     await page.waitForFunction(()=>document.querySelector('.table-scroll').scrollTop>0);

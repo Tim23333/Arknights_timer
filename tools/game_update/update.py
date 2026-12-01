@@ -16,12 +16,38 @@ import tempfile
 import zipfile
 
 from extract_tables import extract_tables
-from tools.game_data import REPO_ROOT, sha256_file, validate_bundle
+from tools.game_data import REPO_ROOT, manifest, sha256_file, validate_bundle
 from tools.game_update.metadata import normalize_metadata
 from tools.game_update.android_fields import decode_metadata, extract_fields
 from tools.game_update.coroutines import scheduler_coroutines
 from tools.game_update.table_schema import build_table_schema
 from tools.enemy_health.update_from_unpack import build_offsets, parse_dump
+
+
+GARRISON_CATALOGS = (
+    'catalogs/garrison.json',
+    'catalogs/garrison_enemy_power.json',
+    'catalogs/garrison_operations.json',
+    'catalogs/garrison_shop_images.json',
+)
+
+
+def preserve_garrison_catalogs(output: Path, stage: Path) -> None:
+    """Carry one verified catalog set independently of the base/hot tables."""
+    previous_files = manifest(output).get('files', {}) if output.exists() else {}
+    if any(name in previous_files for name in GARRISON_CATALOGS):
+        source, files = output, previous_files
+    else:
+        source = REPO_ROOT / 'game_data'
+        files = manifest(source).get('files', {})
+    for name in GARRISON_CATALOGS:
+        path = source / name
+        if name not in files or not path.is_file():
+            raise ValueError(f'Missing garrison catalog: {path}')
+        copy = stage / name
+        shutil.copy2(path, copy)
+        if sha256_file(copy) != files[name]['sha256']:
+            raise ValueError(f'Invalid garrison catalog hash: {path}')
 
 
 def write_json(path: Path, data):
@@ -234,6 +260,7 @@ def main(argv=None):
         from tools.enemy_health.enemy_db import parse_handbook
         write_json(catalogs / 'char_names.json', build_char_names(str(tables / 'character_table.bin')))
         write_json(catalogs / 'enemy_names.json', parse_handbook(str(tables / 'enemy_handbook_table.bin')))
+        preserve_garrison_catalogs(output, stage)
         print('[4/7] Extract current animation and ability data', flush=True)
         effect_inputs = work / 'effect_inputs'
         if not args.reuse_extracted:

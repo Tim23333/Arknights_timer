@@ -48,10 +48,11 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
   }).catch((error:NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') void diagnostics.report('profile', error);
   });
-  const enemyState = () => ({locked:enemyLocked, opacity:enemyOpacity, alwaysOnTop:true});
+  const enemyState = () => ({locked:enemyLocked, opacity:enemyOpacity, alwaysOnTop:true,
+    shortcutAvailable:enemyShortcutAvailable});
   const saveEnemySettings = () => {
     if (disposed) return settingsWrite;
-    const encoded = JSON.stringify(enemyState());
+    const encoded = JSON.stringify({locked:enemyLocked, opacity:enemyOpacity});
     settingsWrite = settingsWrite.then(async () => {
       await mkdir(path.dirname(settingsFile), {recursive:true});
       await writeFile(settingsFile + '.tmp', encoded);
@@ -78,7 +79,7 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
     if (disposed || !win || win.isDestroyed()) return;
     win.setOpacity(1);
     win.setFocusable(!enemyLocked);
-    win.setIgnoreMouseEvents(enemyLocked, {forward:true});
+    win.setIgnoreMouseEvents(enemyLocked);
     // Updating Windows focusability/mouse styles may retire WS_EX_TOPMOST.
     // Apply the topmost state after those style changes, including on unlock.
     win.setAlwaysOnTop(true);
@@ -98,6 +99,7 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
         || pageAt(URL.parse(event.senderFrame.url), origin) !== 'enemyMini') throw new Error('请从敌人迷你窗口操作');
     await settingsReady;
     if (disposed || win.isDestroyed()) throw new Error('迷你窗口正在关闭');
+    if (action === 'status') return enemyState();
     if (action === 'hit-area') {
       const area = value as typeof enemyArea;
       if (!area || !['x','y','width','height'].every(key => typeof area[key as keyof typeof area] === 'number'
@@ -115,11 +117,11 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
     if (action === 'lock' && typeof value === 'boolean') {
       if (value && !enemyShortcutAvailable && !enemyTray) throw new Error('解锁快捷键和托盘均不可用，无法锁定迷你窗口');
       enemyLocked = value;
+      applyEnemySettings();
     }
     else if (action === 'opacity' && typeof value === 'number' && Number.isFinite(value) && value >= .25 && value <= 1) enemyOpacity = value;
-    else if (action !== 'status') throw new Error('未知的迷你窗口操作');
-    applyEnemySettings();
-    if (action !== 'status') await saveEnemySettings();
+    else throw new Error('未知的迷你窗口操作');
+    await saveEnemySettings();
     return enemyState();
   });
 
@@ -229,7 +231,6 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
       win.once('close', () => configureEnemyInput(false));
       void settingsReady.then(() => {
         if (disposed || win.isDestroyed()) return;
-        applyEnemySettings();
         try {
           enemyShortcutAvailable = globalShortcut.register('Alt+K', () => {
             if (disposed || win.isDestroyed()) return;
@@ -240,7 +241,6 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
         try {
           enemyTray = new Tray(icon);
           enemyTray.setToolTip('微风的工具包 · 敌人迷你窗口');
-          applyEnemySettings();
         } catch (error) {
           const failedTray = enemyTray; enemyTray = undefined;
           try { failedTray?.destroy(); } catch (cleanupError) { void diagnostics.report('mini', cleanupError); }
@@ -248,10 +248,10 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
         }
         if (!enemyShortcutAvailable && !enemyTray) {
           enemyLocked = false;
-          applyEnemySettings();
           void saveEnemySettings();
           void diagnostics.report('mini', new Error('解锁快捷键和托盘均不可用，迷你窗口已保持未锁定'));
         }
+        applyEnemySettings();
       }).catch(error => diagnostics.report('mini', error));
     }
     win.removeMenu();

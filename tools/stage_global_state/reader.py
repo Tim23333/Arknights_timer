@@ -104,8 +104,11 @@ class StageGlobalReader:
             return False
 
     def _needed(self, policy, key):
-        if key in COUNTER_FIELDS and self.counters.availability_reason(key):
+        if key in COUNTER_FIELDS and self.counters.availability_reason(key, self.memory):
             return False
+        return self._requested(policy, key)
+
+    def _requested(self, policy, key):
         return self._enabled(policy, "stage_global." + key) or (
             key in ("state", "isPaused", "speedLevel", "timeScale")
             and self._enabled(policy, "battle." + key)
@@ -120,7 +123,7 @@ class StageGlobalReader:
             return
         # Preparing is optional when all consumers disable capture. Never scan
         # merely because an external client subscribed to a topic.
-        if not any(self._needed(policy, key) for key in FIELDS):
+        if not any(self._requested(policy, key) for key in FIELDS):
             return
         memory = getattr(reader, "mc", None)
         channel = getattr(reader, "_chan", None)
@@ -142,6 +145,8 @@ class StageGlobalReader:
                     self.engine.memory = self.runtime_memory
                 if self.wave is not None:
                     self.wave.memory = self.memory
+            if any(self._requested(policy, key) for key in COUNTER_FIELDS):
+                self.counters.verify_source(self.memory)
             if (
                 self._needed(policy, "timeScale")
                 and (not self._engine_attempted or (
@@ -172,6 +177,8 @@ class StageGlobalReader:
             if self._needed(policy, "timeScale"):
                 self._prepare_engine()
             self._validate_binding(initial=True)
+            if any(self._requested(policy, key) for key in COUNTER_FIELDS):
+                self.counters.verify_source(self.memory)
             self.wave = WaveStateReader(
                 self.memory, self.bc, self.scheduler, lifecycle_verified=self.lifecycle_verified
             )
@@ -527,7 +534,7 @@ class StageGlobalReader:
         values, states, runtime = {}, {}, {}
         enabled = {key: self._enabled(policy, "stage_global." + key) for key in FIELDS}
         for key in FIELDS:
-            source_reason = self.counters.availability_reason(key) if key in COUNTER_FIELDS else ""
+            source_reason = self.counters.availability_reason(key, self.memory) if key in COUNTER_FIELDS else ""
             states["stage_global." + key] = {
                 "collectionState": "unavailable" if enabled[key] else "not_collected",
                 "reason": (source_reason or "read_failed") if enabled[key] else "not_collected",

@@ -1523,6 +1523,37 @@ class FastPollRetryTests(unittest.TestCase):
 
         return FlakyChannel(), state
 
+    def test_poll_diagnoses_attributes_after_the_current_frame_refresh(self):
+        reader = self._make_reader()
+        messages = []
+        reader.log = messages.append
+        reader.diagnostics = True
+        attr_ptr, cached_ptr = 0x7000010000, 0x7000012000
+        reader._attr_ptrs[self.EP] = attr_ptr
+        reader._attr_cache[self.EP] = cached_ptr
+        block = bytearray(self._enemy_block())
+        struct.pack_into('<Q', block, gs.EntityFields.M_ATTRIBUTES, attr_ptr)
+        data = bytearray(0x20 + gs.AttributeType.E_NUM * gs.OBSCURED_FP_SIZE)
+        struct.pack_into('<i', data, gs.Il2CppArray.MAX_LENGTH, gs.AttributeType.E_NUM)
+        channel, _ = self._flaky_channel(fail_all_once=False)
+        batch_read = channel.batch_read
+
+        def with_attributes(requests):
+            return [bytes(data) if address == cached_ptr else
+                    bytes(block) if address <= self.EP < address + size else raw
+                    for (address, size), raw in zip(requests, batch_read(requests))]
+
+        reader._chan = channel
+        with patch.object(channel, 'batch_read', side_effect=with_attributes), \
+             patch.object(reader, '_apply_cached_data',
+                          side_effect=lambda _, info, indices: info.attributes.update({0: 5000.0})):
+            snapshot = reader._poll_fast_impl()
+
+        self.assertTrue(snapshot['ok'])
+        self.assertEqual(snapshot['enemies'][0].max_hp, 5000.0)
+        self.assertTrue(any('实体解析健康' in message and '属性 1' in message for message in messages))
+        self.assertFalse(any('缺属性' in message for message in messages))
+
     def test_transient_failures_are_reread_in_the_same_frame(self):
         reader = self._make_reader()
         reader._fast_tick = 4          # 本帧 tick=5, 触发 List 头读取

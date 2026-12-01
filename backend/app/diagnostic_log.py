@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from uuid import uuid4
 import zipfile
 
 from PySide6.QtCore import QObject, Signal
@@ -114,7 +115,7 @@ class DiagnosticLogManager(QObject):
         super().__init__()
         self.log_root = Path(log_root) if log_root else default_log_root()
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        self.session_id = f"{stamp}_{os.getpid()}_{time.monotonic_ns()}"
+        self.session_id = f"{stamp}_{os.getpid()}_{uuid4().int}"
         self.log_path = self.log_root / f"session_{self.session_id}.jsonl"
         self.fault_path = self.log_root / f"fault_{self.session_id}.log"
         self._retention = LogRetention.for_directory(self.log_root, self.LOG_MAX_BYTES)

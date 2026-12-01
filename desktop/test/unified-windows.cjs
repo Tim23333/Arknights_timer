@@ -70,7 +70,7 @@ test('production Electron window routes, role checks and native mini appearance 
       `app.setAppPath(${JSON.stringify(desktop)});`,
       'globalThis.unifiedOs={shortcuts:new Map(),trays:[],errors:[],windows:new Map()};',
       "const safeElectron=Object.create(electron),safeDialog=Object.create(electron.dialog);",
-      "Object.defineProperty(safeElectron,'BrowserWindow',{value:new Proxy(electron.BrowserWindow,{construct(Target,args){const win=Reflect.construct(Target,args);const trace={...args[0],topmostRequests:[],showCalls:[]};globalThis.unifiedOs.windows.set(win.id,trace);for(const name of ['setAlwaysOnTop','show','showInactive']){const original=win[name].bind(win);Object.defineProperty(win,name,{value:(...values)=>{if(name==='setAlwaysOnTop')trace.topmostRequests.push(values[0]);else trace.showCalls.push(name);return original(...values);}});}return win;}})});",
+      "Object.defineProperty(safeElectron,'BrowserWindow',{value:new Proxy(electron.BrowserWindow,{construct(Target,args){const win=Reflect.construct(Target,args);const trace={...args[0],topmostRequests:[],showCalls:[],mouseIgnoreRequests:[]};globalThis.unifiedOs.windows.set(win.id,trace);for(const name of ['setAlwaysOnTop','show','showInactive','setIgnoreMouseEvents']){const original=win[name].bind(win);Object.defineProperty(win,name,{value:(...values)=>{if(name==='setAlwaysOnTop')trace.topmostRequests.push(values[0]);else if(name==='setIgnoreMouseEvents')trace.mouseIgnoreRequests.push(values);else trace.showCalls.push(name);return original(...values);}});}return win;}})});",
       "Object.defineProperty(safeElectron,'globalShortcut',{value:{register(key,callback){globalThis.unifiedOs.shortcuts.set(key,callback);return true;},unregister:key=>globalThis.unifiedOs.shortcuts.delete(key)}});",
       "Object.defineProperty(safeElectron,'Tray',{value:class{constructor(){if(globalThis.unifiedOs.failTray)throw Error('Simulated unavailable tray');this.destroyed=false;globalThis.unifiedOs.trays.push(this);}setToolTip(){}setContextMenu(menu){this.menu=menu;}destroy(){this.destroyed=true;}}});",
       "Object.defineProperty(safeDialog,'showErrorBox',{value:(title,message)=>globalThis.unifiedOs.errors.push({title,message})});",
@@ -159,6 +159,15 @@ test('production Electron window routes, role checks and native mini appearance 
     await mini.waitForFunction(() => document.querySelector('#enemy-mini-lock').getAttribute('aria-pressed')==='true');
     assert.equal(await host.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().includes('/enemy-mini/')).isFocusable()),false);
     assert.equal(await host.evaluate(() => globalThis.unifiedOs.shortcuts.has('Alt+K')),true);
+    await mini.getByText('已锁定 · Alt+K 解锁',{exact:true}).waitFor();
+    const mouseStyles = () => host.evaluate(({BrowserWindow}) => {
+      const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().includes('/enemy-mini/'));
+      return globalThis.unifiedOs.windows.get(win.id).mouseIgnoreRequests;
+    });
+    const lockedMouseStyles = await mouseStyles();
+    assert.deepEqual(lockedMouseStyles.at(-1),[true]);
+    await mini.evaluate(() => window.breezeDesktop.enemyMini('status'));
+    assert.deepEqual(await mouseStyles(),lockedMouseStyles);
     await host.evaluate(() => globalThis.unifiedOs.shortcuts.get('Alt+K')());
     await mini.waitForFunction(() => document.querySelector('#enemy-mini-lock').getAttribute('aria-pressed')==='false');
     assert.equal(await host.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().includes('/enemy-mini/')).isFocusable()),true);

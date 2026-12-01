@@ -1,7 +1,7 @@
 """
 memsrv v5 内存读取底层 (明日方舟 @ MuMu 模拟器)
 
-- ADB 仅用于设备发现/root/PID/maps、端口转发和部署 memsrv
+- ADB 用于设备发现/root/PID/maps、APK 指纹、端口转发和部署 memsrv
 - 所有游戏内存读取与扫描只允许 memsrv v5，不保留旧协议、shell/dd 或
   adb exec-out dd 兼容路径
 - /proc/<pid>/maps 解析与指针有效性校验
@@ -21,6 +21,7 @@ import bisect
 import socket
 import threading
 import glob
+from shlex import quote
 from typing import Optional, List, Tuple
 
 try:
@@ -1581,6 +1582,35 @@ class MemCore:
             'ADB 可以连接/截图，但当前 adbd 没有 root 权限，无法读取游戏进程内存。'
             '截图只需要普通 ADB 权限；请在 MuMu 设置中开启 Root 权限并重启模拟器。' + extra)
 
+    def _read_process_instance(self, pid):
+        birth_data = self.shell(
+            f'cat /proc/sys/kernel/random/boot_id /proc/{pid}/stat', timeout=5)
+        boot_id, process_stat = birth_data.strip().split('\n', 1)
+        boot_id = boot_id.strip()
+        fields = process_stat.rsplit(')', 1)[1].split()
+        if (len(boot_id) == 36 and process_stat.split(' ', 1)[0] == str(pid)
+                and len(fields) > 19 and int(fields[19]) > 0):
+            return boot_id, int(fields[19])
+        return None
+
+    def process_apk_matches(self, digest: str) -> bool:
+        """Check the base APK mapped by this process without transferring it."""
+        pid, instance = self.pid, self.process_instance
+        if not self.adb_serial or not pid or instance is None:
+            return False
+        paths = {name for _, _, _, name in self.regions
+                 if name.startswith('/') and name.endswith('/base.apk')
+                 and name.rsplit('/', 2)[-2].startswith(self.package + '-')}
+        if len(paths) != 1:
+            return False
+        apk = quote(f'/proc/{pid}/root' + paths.pop())
+        try:
+            checksum = self.shell(f'sha256sum {apk}', timeout=10).split()
+            return (bool(checksum) and checksum[0] == digest
+                    and self._read_process_instance(pid) == instance)
+        except (OSError, RuntimeError, ValueError, IndexError, subprocess.TimeoutExpired):
+            return False
+
     def connect(self) -> int:
         """绑定指定模拟器、确认 root，并自动定位不同渠道服的游戏 PID。"""
         self.connection_timings = {}
@@ -1607,14 +1637,8 @@ class MemCore:
         try:
             # A PID can be reused; history restoration requires process birth.
             # Failure disables restoration without blocking memory capture.
-            birth_data = measured('process_identity', lambda: self.shell(
-                f'cat /proc/sys/kernel/random/boot_id /proc/{int(pid)}/stat', timeout=5))
-            boot_id, process_stat = birth_data.strip().split('\n', 1)
-            boot_id = boot_id.strip()
-            fields = process_stat.rsplit(')', 1)[1].split()
-            if (len(boot_id) == 36 and process_stat.split(' ', 1)[0] == str(pid)
-                    and len(fields) > 19 and int(fields[19]) > 0):
-                self.process_instance = (boot_id, int(fields[19]))
+            self.process_instance = measured(
+                'process_identity', lambda: self._read_process_instance(pid))
         except (OSError, RuntimeError, ValueError, IndexError):
             pass
         measured('reload_maps', self.reload_maps)

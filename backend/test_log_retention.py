@@ -120,9 +120,13 @@ def test_locked_oldest_then_next_and_no_space_fallback(tmp_path, monkeypatch):
 
 def test_concurrent_sessions_share_budget_and_protect_base_files(tmp_path, monkeypatch):
     monkeypatch.setattr(DiagnosticLogManager, 'LOG_MAX_BYTES', 15_000)
+    monkeypatch.setattr('backend.app.diagnostic_log.time.monotonic_ns', lambda: 1000)
     older = stored(tmp_path, 'session_old.2.jsonl', 5000, 100)
     first, second = (DiagnosticLogManager(tmp_path) for _ in range(2))
     try:
+        assert first.log_path != second.log_path
+        assert first.fault_path != second.fault_path
+
         def append(manager):
             for i in range(100):
                 manager.log('write', i)

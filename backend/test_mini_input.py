@@ -66,6 +66,21 @@ def test_only_table_wheel_and_right_events_are_consumed(bridge, monkeypatch):
     }
 
 
+def test_outside_right_drag_keeps_its_release_and_owned_release_stays_paired(bridge):
+    owner, app = bridge
+    received = []
+    owner.input_received.connect(received.append)
+    assert not owner.handle_input(0x0201, 100, 200)  # left down outside
+    assert not owner.handle_input(0x0200, 130, 250)  # move across the table
+    assert not owner.handle_input(0x0202, 130, 250)  # left up over table
+    assert not owner.handle_input(RIGHT_DOWN, 100, 200)
+    assert not owner.handle_input(RIGHT_UP, 130, 250)
+    assert owner.handle_input(RIGHT_DOWN, 130, 250)
+    assert owner.handle_input(RIGHT_UP, 100, 200)  # paired, without a detail popup
+    app.processEvents()
+    assert received == []
+
+
 def test_destroyed_foreign_or_occluded_window_cannot_consume_input(bridge, monkeypatch):
     owner, app = bridge
     received = []
