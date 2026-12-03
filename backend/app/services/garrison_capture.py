@@ -17,8 +17,8 @@ from tools.enemy_health.enemy_db import load_enemy_db
 from tools.enemy_health.frame_metrics import CaptureRate
 from ..errors import ContractError, EngineError, TimelineError, code_for_reason, spec_for
 from .garrison_archive_writer import ArchiveWriter
-from .garrison_scene_contract import (CONNECTION_LABELS as _CONNECTION, FIELD_DOMAINS as _DOMAINS,
-                                     PHASE_LABELS as _PHASES)
+from .garrison_scene_contract import (CONNECTION_LABELS as _CONNECTION, PHASE_LABELS as _PHASES,
+                                     scene_field_states)
 from .garrison_binding import BindingDiscovery
 from .garrison_events import COMBAT_PHASES, PREPARATION_PHASES, CombatFrames, source_frame
 from .garrison_operations import LocalOperations
@@ -537,11 +537,7 @@ class GarrisonCapture:
                            'phaseLabel': _PHASES.get(value['phase'], f"阶段 {value['phase']}")}
                 state = 'current'
                 observed = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
-                current['fieldStates'] = {
-                    key: {'collectionState': 'current' if current.get(key) is not None else 'unavailable',
-                          'sourceFrame': (current.get(key) or {}).get('sourceFrame')
-                          if key in ('battleClock', 'battleEnemies', 'chessState') else None}
-                    for key in _DOMAINS}
+                current['fieldStates'] = scene_field_states(current, has_frame_evidence=True)
                 self._hold_branches(current, previous, observed)
             elif status == 'unavailable' and previous['status'] in {'active', 'old'}:
                 current = {k: v for k, v in previous.items() if k not in ('meta', 'preparationInventory')}

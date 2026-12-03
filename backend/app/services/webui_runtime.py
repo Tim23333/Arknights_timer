@@ -438,7 +438,7 @@ class WebUiRuntime(QObject):
                     row["columns"][col['key']] = formatter(col['key'], entity, decimals)
         # Status values are copied on the Qt owner thread. HTTP only sees these
         # plain dictionaries, including when the WS service is disabled.
-        engines = window._custom_options.get("capture_engines") or {}
+        engines = window._effective_capture_engines()
         host_only = engines.get("garrison_pc_only") is True or engines.get("protocol_tool") == "safe"
         result = {**values, "clock": values.get("battle", {}), "version": VERSION,
                   "characterOverview": self._character_overview(values, snapshot, policy)
@@ -448,6 +448,8 @@ class WebUiRuntime(QObject):
                   "garrison": window._garrison.snapshot(),
                   "captureEngines": {
                       **engines,
+                      "source": window._capture_source,
+                      "pc_capture": window._pc_capture.status(),
                       "pc_check": window._pc_check.snapshot(),
                       "general_enabled": window._general_enabled,
                       "garrison_enabled": window._garrison_enabled,
@@ -522,6 +524,20 @@ class WebUiRuntime(QObject):
 
     def _command(self, action, params):
         w = self.window
+        if action == "capture-source":
+            if self.adb_selection.busy:
+                raise ValueError("ADB 操作尚未结束，请等待完成后切换来源")
+            w._set_capture_source(params.get("source"))
+            return {"accepted": True, "source": w._capture_source}
+        if action == "pc-scan":
+            w._rescan_pc()
+            return {"accepted": True}
+        if action in {
+            "enemy-scan", "character-scan", "deploy-scan", "rng-scan", "timer", "mini",
+            "full-refresh", "auto-address-once", "cache", "stage-export", "deploy-export",
+            "rng-export", "adb-detect", "adb-devices", "adb-browse", "adb-root",
+        } or (action == "adb" and params.get("path") is not None):
+            w._require_emulator_source()
         if action == 'frontend':
             target = params.get('target')
             result = w._switch_frontend(target, params.get('token'), params.get('clientId'))
@@ -553,6 +569,7 @@ class WebUiRuntime(QObject):
             if key == "tool":
                 if engine != "protocol" or value not in ("auto", "builtin", "safe"):
                     raise ValueError("不支持的抓包方式")
+                w._require_emulator_source()
                 w._set_protocol_tool(value)
                 return {"accepted": True}
             if engine == "protocol":
@@ -562,6 +579,7 @@ class WebUiRuntime(QObject):
             if key == "pc_only":
                 if engine != "garrison":
                     raise ValueError("仅检测 PC 适用于卫戍引擎")
+                w._require_emulator_source()
                 w._custom_options.set("capture_engines", "garrison_pc_only", value)
                 w._sync_garrison_device()
             elif key == "default":
@@ -626,10 +644,18 @@ class WebUiRuntime(QObject):
             w._presentation._validate_client(client)
             identity = params.get('id')
             if identity is not None:
-                from .websocket_api import entity_public_id
-                rows = getattr(w, '_webui_runtime_snapshot', {}).get("enemies" if kind == "enemy" else "characters", [])
-                if w._enemy_poll is None or not any(entity_public_id(kind, row, index) == identity
-                        for index, row in enumerate(rows, 1)):
+                topic = 'enemies' if kind == 'enemy' else 'characters'
+                if getattr(w, '_capture_source', 'emulator') == 'pc':
+                    api = w._websocket_api
+                    payload = api.local_snapshot().get(topic, {}) if api is not None else {}
+                    present = payload.get('meta', {}).get('collectionState') == 'current' and any(
+                        row.get('id') == identity for row in payload.get('items', ()))
+                else:
+                    from .websocket_api import entity_public_id
+                    rows = getattr(w, '_webui_runtime_snapshot', {}).get(topic, ())
+                    present = w._enemy_poll is not None and any(entity_public_id(kind, row, index) == identity
+                                                               for index, row in enumerate(rows, 1))
+                if not present:
                     raise ValueError("对象已离场或监控未启动")
             with self._lock:
                 self._expire_detail_targets()

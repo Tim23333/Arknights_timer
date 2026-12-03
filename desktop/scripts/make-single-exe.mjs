@@ -22,7 +22,8 @@ const name = `BreezeToolkit-v${version}-win-x64.exe`;
 const executable = path.join(output, name);
 try {
   const metadata = path.join(stage, 'Payload.cs');
-  await writeFile(metadata, `internal static class Payload {\n    internal const string Version = "${version}";\n    internal const string Sha256 = "${release.sha256}";\n}\n`);
+  const fileVersion = version.replace(/_dev$/, '') + '.0';
+  await writeFile(metadata, `internal static class Payload {\n    internal const string Version = "${version}";\n    internal const string FileVersion = "${fileVersion}";\n    internal const string Sha256 = "${release.sha256}";\n}\n`);
   const compiled = path.join(stage, name);
   execFileSync(path.join(framework, 'csc.exe'), [
     '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',

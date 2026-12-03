@@ -273,7 +273,8 @@ class StageGlobalReader:
             raise ReadFailure("binding_invalid")
         return raw
 
-    def base_map(self, cached):
+    @staticmethod
+    def base_map(cached):
         """Concentrate the sole top-row→bottom-row conversion here."""
         rows, cols = cached.get("rows"), cached.get("cols")
         tiles = cached.get("tiles", [])
@@ -307,6 +308,9 @@ class StageGlobalReader:
             if grid[rows - 1 - r][c] is not None:
                 raise ReadFailure("read_failed")
             grid[rows - 1 - r][c] = {key: tile.get(key) for key in keys}
+            if 'blackboardMeta' in tile:
+                grid[rows - 1 - r][c].update(blackboard=tile.get('blackboard'),
+                                             blackboardMeta=tile['blackboardMeta'])
         if any(tile is None for row in grid for tile in row):
             raise ReadFailure("read_failed")
         revision = hashlib.sha256(
@@ -400,14 +404,17 @@ class StageGlobalReader:
             self.base['tiles'], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
 
     def _read_map_runtime(self):
-        m = self.memory
         if self.base is None or not self._base_current:
             raise ReadFailure("read_failed")
-        tiles2d = m.pointer(self.map_address + 0x30)
+        return self.map_runtime(self.memory, self.map_address, self.base)
+
+    @staticmethod
+    def map_runtime(m, map_address, base, *, verify_owner=False):
+        tiles2d = m.pointer(map_address + 0x30)
         m.identity(tiles2d, "Tiles2D")
         raw = m.read(tiles2d + 0x10, 16)
         array, cols, rows = struct.unpack("<Qii", raw)
-        if rows != self.base["rows"] or cols != self.base["cols"]:
+        if rows != base["rows"] or cols != base["cols"]:
             raise ReadFailure("binding_invalid")
         pointers = m.array(array)
         if len(pointers) != rows * cols or len(set(pointers)) != len(pointers):
@@ -442,10 +449,13 @@ class StageGlobalReader:
                                    runtime=True, reason=board_reason),
                 }
             )
+        if verify_owner and (m.pointer(map_address + 0x30) != tiles2d
+                             or m.read(tiles2d + 0x10, 16) != raw or m.array(array) != pointers):
+            raise ReadFailure("binding_invalid")
         # Tile's player-side mask is not present in cachedOptions. Preserve null
         # with explicit reason; do not borrow the base configuration's value.
         return {
-            "revision": self.base["revision"],
+            "revision": base["revision"],
             "rows": rows,
             "cols": cols,
             "tiles": [tiles[r * cols : (r + 1) * cols] for r in range(rows)],

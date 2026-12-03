@@ -16,14 +16,17 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from ..field_policy import (
-    ACTION_KEYS_BY_DOMAIN, FIELD_REGISTRY, PolicyStore, project_snapshot, collection_record,
+    ACTION_KEYS_BY_DOMAIN, FIELDS_BY_DOMAIN, FIELD_REGISTRY, PolicyStore, project_snapshot, collection_record,
 )
 from ..contracts import contract_specs, contract_value_paths, public_contract_value, reject_unverified_counter
 from ..errors import code_for_reason
+from .garrison_scene_contract import project_garrison_game_topic
 from .public_json import encode_sanitized
+from tools.stage_global_state.wave_state import WAVE_FIELDS
 
 
 HOST = "127.0.0.1"
@@ -1014,7 +1017,209 @@ class WebSocketApi:
         with self._lock:
             return expected_session == self._session_id and self._publish_timer_locked(cache, expected_session)
 
-    def _publish_timer_locked(self, cache, expected_session):
+    def publish_pc_battle(self, sample, *, reason='', publish_stage=False, message='',
+                          policy_generation=None, domains=None) -> bool:
+        """Commit a native PC clock and its runtime fields through the shared policy."""
+        with self._lock:
+            generation = self._policy_provider().generation
+            if policy_generation is not None and generation != policy_generation:
+                return False
+            now = time.time()
+            frame = sample.frame if sample is not None else None
+            meta = {'sessionId': self._session_id, 'policyGeneration': generation,
+                    'sourceFrame': frame, 'latestKnownFrame': frame, 'sampledAt': now,
+                    'collectionState': 'current' if sample is not None else 'unavailable',
+                    'reason': reason, 'captureSource': 'pc'}
+            cache = {'policy_generation': generation, 'last_refresh': now, 'frame_count': frame,
+                     'source': 'pc', 'connected': sample is not None, 'configured': sample is not None,
+                     'game_time': sample.game_time if sample is not None else None, 'message': message,
+                     'collection_state': meta['collectionState'], 'reason': reason}
+            runtime = {'fixed_frame': frame, 'latest_known_frame': frame, 'frame_end': frame,
+                       'frame_consistent': True if sample is not None else None,
+                       'state': sample.state if sample is not None else None,
+                       'speed_level': sample.speed_level if sample is not None else None,
+                       'real_play_time': sample.real_play_time if sample is not None else None}
+            if domains is not None:
+                runtime['pause_keys_active'] = domains.get('pause', {}).get('value')
+                runtime['time_scale'] = domains.get('timeScale', {}).get('value')
+            published = self._publish_timer_locked(cache, self._session_id, self._battle(runtime))
+            if published:
+                if domains is not None and sample is not None:
+                    self._publish_pc_domains(sample, domains, meta)
+                elif publish_stage:
+                    stage = {'stage': {'levelId': sample.level_id}} if sample is not None else {}
+                    self._publish('stage', {**stage, 'meta': meta}, force=sample is None)
+                    if sample is None:
+                        self.invalidate_domains(('enemies', 'characters', 'enemy_pathing', 'enemy_detail',
+                                                 'character_detail', 'deploy', 'rng',
+                                                 'stage_global', 'stage_map', 'stage_units'), reason)
+            return published
+
+    def _publish_pc_domains(self, sample, domains, meta):
+        policy = self._policy_provider()
+        if policy.generation != meta['policyGeneration']:
+            return
+
+        def domain_meta(reading):
+            if reading.get('value') is not None:
+                return {**meta, 'frameConsistent': True, 'acceptedFrame': sample.frame}
+            return {**meta, 'collectionState': 'unavailable', 'sourceFrame': None,
+                    'frameConsistent': False, 'reason': reading.get('reason') or 'not_collected'}
+
+        for topic, domain in (('enemies', 'enemy'), ('characters', 'character')):
+            reading = domains.get(topic, {})
+            items = []
+            rows = reading.get('value') or ()
+            if topic == 'enemies' and reading.get('value') is not None:
+                plan = domains.get('enemy_spawn_plan', {}).get('value')
+                if plan is not None:
+                    rows = [*rows, *plan[0]]
+            for values, usable in rows:
+                if 'action' in values:
+                    values = {**values, 'action': _public_action(domain, values['action'])}
+                if topic == 'enemies' and 'pathing' in values:
+                    values = {**values, 'pathing': _validate_pathing_frame(_public_pathing(values['pathing']), sample.frame)}
+                items.append(self._pc_unit(domain, values, usable, sample.frame, policy))
+            for values, usable, last_live_frame in reading.get('departures', ()):
+                items.append(self._pc_departure(values, usable, last_live_frame, sample.frame, policy))
+            payload = {'items': items, 'meta': domain_meta(reading)}
+            if topic == 'characters':
+                summary = domains.get('character_damage_summary', {}).get('value')
+                if summary is not None:
+                    payload['globalDamageSummary'] = self._pc_unit(domain, *summary, sample.frame, policy)
+            self._publish(topic, payload)
+            detail_topic = domain + '_detail'
+            if detail_topic in domains:
+                details = domains[detail_topic]
+                fields_by_id = details.get('value') or {}
+                selected_items = [self._pc_detail(item, fields_by_id[item['id']], detail_topic, sample.frame, policy)
+                                  for item in items if item['id'] in fields_by_id and item.get('lifecycle') != 'departed']
+                self._publish(detail_topic, {'items': selected_items, 'loading': False, 'meta': domain_meta(details)})
+            if topic == 'enemies':
+                routes = [{'id': item['id'], 'pathing': item['pathing'], 'fieldStates': item['fieldStates']}
+                          for item in items if 'pathing' in item and item.get('lifecycle') != 'departed']
+                self._publish('enemy_pathing', {'items': routes, 'meta': domain_meta(reading)})
+
+        operations = domains.get('deployment', {})
+        recording = operations.get('value') or {}
+        stage_info = domains.get('stage_info', {}).get('value') or {'levelId': sample.level_id}
+        stage = {'stage': stage_info, 'meta': meta}
+        if 'squad' in recording:
+            stage['squad'] = recording['squad']
+        self._publish('stage', stage)
+        deploy = {'events': recording['events']} if 'events' in recording else {}
+        journal = domains.get('journal', {})
+        if journal.get('value') is not None:
+            deploy['journal'] = journal['value']
+        deploy_evidence = {'value': deploy or None, 'reason': operations.get('reason') or journal.get('reason')}
+        self._publish('deploy', {**deploy, 'meta': domain_meta(deploy_evidence)})
+        rng = domains.get('rng', {})
+        self._publish('rng', {**_rng_payload(rng.get('value') or {}), 'meta': domain_meta(rng)})
+
+        frame = sample.frame
+        state_names = {0: 'none', 1: 'inited', 2: 'playing', 3: 'finished'}
+        values = {'stage_global.state': {'state': state_names.get(sample.state), 'stateCode': sample.state}}
+        records = {'stage_global.state': collection_record(frame, frame, policy.generation, 'current')}
+        if sample.speed_level is not None:
+            values['stage_global.speedLevel'] = sample.speed_level
+            records['stage_global.speedLevel'] = collection_record(frame, frame, policy.generation, 'current')
+        for topic, name in (('total_enemies', 'totalEnemies'), ('pause', 'isPaused'), ('map', 'map'),
+                            ('timeScale', 'timeScale'),
+                            ('mapId', 'mapId'), ('mapRuntime', 'mapRuntime'),
+                            ('killedEnemies', 'killedEnemies'), ('missedEnemies', 'missedEnemies'),
+                            ('lifePoints', 'lifePoints'), ('currentCost', 'currentCost'), ('mode', 'mode')):
+            reading = domains.get(topic, {})
+            field = 'stage_global.' + name
+            value = reading.get('value')
+            if value is not None or (topic == 'mapId' and reading and not reading.get('reason')):
+                values[field] = value
+                records[field] = collection_record(frame, frame, policy.generation,
+                                                   'static' if topic in ('map', 'mapId') else 'current',
+                                                   'not_provided' if value is None else '')
+            elif reading.get('reason'):
+                records[field] = collection_record(None, frame, policy.generation,
+                                                   'unavailable', reading['reason'])
+        wave_read = domains.get('waves', {})
+        waves = wave_read.get('value') or {}
+        selection = waves.get('_nextSelection') or (waves.get('nextWave') or {}).get('nextSelection')
+        for key in WAVE_FIELDS:
+            field = 'stage_global.' + key
+            if not policy.enabled(field):
+                continue
+            if key in waves:
+                reason = ''
+                if key in ('nextWave', 'nextWaveEnemies'):
+                    reason = {'none': 'no_next_wave', 'pending': 'selection_pending'}.get(selection, '')
+                if key == 'waveWait' and waves[key].get('remainingSeconds') is None:
+                    reason = 'timing_basis_unverified'
+                values[field] = waves[key]
+                records[field] = collection_record(frame, frame, policy.generation, 'current', reason)
+            elif wave_read.get('reason'):
+                records[field] = collection_record(None, frame, policy.generation,
+                                                   'unavailable', wave_read['reason'])
+        self.publish_stage_global({'stage_global': {'values': values, 'field_states': records,
+            'meta': {'sourceSessionId': meta['sessionId'], 'latestKnownFrame': frame}},
+            'fixed_frame': frame, 'frame_consistent': True, 'policy_generation': policy.generation})
+
+    @staticmethod
+    def _pc_unit(domain, values, usable, frame, policy):
+        states = {}
+        for spec in FIELDS_BY_DOMAIN[domain]:
+            enabled = policy.enabled(spec.id)
+            accepted = enabled and spec.id.split('.', 1)[1] in usable
+            state = ('current' if accepted else 'unavailable') if enabled else 'not_collected'
+            states[spec.id] = collection_record(frame if accepted else None, frame, policy.generation, state,
+                'pc_field_unverified' if enabled and not accepted else '', accepted_frame=frame if accepted else None)
+        return {**values, 'fieldStates': states}
+
+    @staticmethod
+    def _pc_departure(values, usable, last_live_frame, frame, policy):
+        terminal_fields = {'life_status', 'end_frame', 'end_reason', 'finish_reason'}
+        states = {}
+        for spec in FIELDS_BY_DOMAIN['enemy']:
+            key = spec.id.split('.', 1)[1]
+            enabled = policy.enabled(spec.id)
+            observed = values['endFrame'] if key in terminal_fields else last_live_frame
+            state = 'not_collected' if not enabled else 'historical' if key in usable else 'unavailable'
+            states[spec.id] = collection_record(observed if state == 'historical' else None, frame,
+                policy.generation, state, 'departed' if state == 'historical' else 'departure_not_observed')
+        item = {**values, 'fieldStates': states}
+        if 'action' in item:
+            item['action'] = _public_action('enemy', item['action'])
+        if 'pathing' in item:
+            item['pathing'] = _public_pathing(item['pathing'])
+        return item
+
+    @staticmethod
+    def _pc_detail(basic, values, topic, frame, policy):
+        skill_source = basic['fieldStates'][topic.split('_', 1)[0] + '.skill']
+        skills = basic.get('skills', ()) if topic == 'enemy_detail' else [basic['skill']] if basic.get('skill') else []
+        detail = _detail(SimpleNamespace(attributes=values.get('attributes', {}),
+                                         raw_attributes=values.get('rawAttributes', {}), buffs=values.get('buffs', ()),
+                                         skills=skills), basic, policy=policy)
+        for key in ('talents', 'dynamicAbilities', 'equipment', 'deckBuffBlackboard', 'attackRange',
+                    'globalBuffs', 'specialShield', 'specialShieldMask', 'specialShieldSources'):
+            if key in values:
+                detail[key] = _safe(values[key])
+        for spec in FIELDS_BY_DOMAIN[topic]:
+            key = spec.id.split('.', 1)[1]
+            if key == 'effectFrames' and spec.id in detail['fieldStates']:
+                continue
+            if not policy.enabled(spec.id):
+                state = 'not_collected'
+            elif key in values or key == 'skills' and skill_source['collectionState'] == 'current':
+                state = 'current'
+            else:
+                state = 'unavailable'
+            reason = ''
+            if state == 'unavailable':
+                reason = 'not_applicable' if (topic, key) in (
+                    ('enemy_detail', 'equipment'), ('character_detail', 'specialShield')) else 'pc_field_unverified'
+            detail['fieldStates'][spec.id] = collection_record(frame if state == 'current' else None, frame,
+                policy.generation, state, reason)
+        return detail
+
+    def _publish_timer_locked(self, cache, expected_session, runtime=None):
         timer = copy.deepcopy(cache)
         if timer.get("policy_generation", self._policy_provider().generation) != self._policy_provider().generation:
             return False
@@ -1046,6 +1251,14 @@ class WebSocketApi:
             "current" if timer_value_valid(spec) else "unavailable",
             "" if timer_value_valid(spec) else "timer_unavailable")
             for spec in FIELD_REGISTRY.values() if spec.domain == "battle" and spec.group == "timer"}
+        if runtime is not None:
+            if not timer.get('connected'):
+                runtime['state'] = 'unavailable'
+                for field_id, record in runtime['fieldStates'].items():
+                    if policy.enabled(field_id):
+                        record.update(collectionState='unavailable', reason=timer.get('reason', ''))
+            update = {**update, **runtime, 'fieldStates': {**update['fieldStates'], **runtime['fieldStates']}}
+            update['meta'].update(reason=timer.get('reason', ''), captureSource='pc')
         self._merge_battle(update)
         if expected_session != self._session_id:
             return False
@@ -1130,25 +1343,7 @@ class WebSocketApi:
 
     def publish_garrison(self, snapshot: dict[str, Any]) -> None:
         """Publish the optional garrison stream using its own capture identity."""
-        data = {key: snapshot[key] for key in
-                ('status', 'captureSessionId', 'stageId', 'modeId', 'phase', 'phaseLabel', 'round',
-                 'selfSeat', 'players', 'shop', 'lineup', 'enemyPreview', 'battleClock',
-                 'map', 'battleEnemies', 'fieldStates')
-                if key in snapshot}
-        if 'fieldStates' in data:
-            data['fieldStates'] = {key: state for key, state in data['fieldStates'].items()
-                                   if key not in ('chessState', 'betaReport', 'preparationLineup')}
-        meta = snapshot.get('meta', {})
-        data['meta'] = {key: meta.get(key) for key in
-                        ('collectionState', 'observedAt', 'sourceFrame', 'reason')}
-        if meta.get('code'):
-            data['meta']['code'] = meta['code']
-        for key in ('players', 'shop', 'lineup', 'enemyPreview', 'battleClock', 'map', 'battleEnemies'):
-            if data.get('fieldStates', {}).get(key, {}).get('collectionState') != 'current':
-                data.pop(key, None)
-        shop = data.get('shop')
-        if isinstance(shop, dict) and 'characterIdentities' in shop:
-            data['shop'] = {key: value for key, value in shop.items() if key != 'characterIdentities'}
+        data = project_garrison_game_topic(snapshot)
         self._publish('garrison', data, force=data.get('status') != 'active')
 
     def publish_runtime(self, snapshot: dict[str, Any]) -> None:
@@ -1356,7 +1551,8 @@ class WebSocketApi:
         values = {"state": state_names.get(state_code, "unknown"), "stateCode": _safe(state_code),
                 "speedLevel": _safe(snap.get("speed_level")),
                 "timeScale": effective_scale, "isPaused": paused,
-                "frameConsistent": bool(snap.get("frame_consistent", True))}
+                "frameConsistent": snap.get("frame_consistent", True),
+                "realPlayTime": _safe(snap.get("real_play_time"))}
         policy = self._policy_provider()
         values["fieldStates"] = {spec.id: collection_record(
             snap.get("fixed_frame"), snap.get("latest_known_frame"), policy.generation,

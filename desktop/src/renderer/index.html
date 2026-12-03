@@ -38,7 +38,7 @@
     </nav>
   <div class="shell">
     <div class="app"><header class="topbar">
-      <button type="button" class="brand-home" data-page="overview"><img src="/resources/images/app/toolkit-icon.png" width="34" height="34" alt=""><span class="brand-wordmark-foil"><img class="brand-wordmark" src="/resources/images/app/toolkit-wordmark.webp" width="136" height="32" alt="微风的工具包"></span><span class="brand-version" id="version" hidden></span></button>
+      <div class="top-brand"><button type="button" class="brand-home" data-page="overview"><img src="/resources/images/app/toolkit-icon.png" width="34" height="34" alt=""><span class="brand-wordmark-foil"><img class="brand-wordmark" src="/resources/images/app/toolkit-wordmark.webp" width="136" height="32" alt="微风的工具包"></span><span class="brand-version" id="version" hidden></span></button><span id="capture-mode" role="status">模拟器模式</span></div>
       <div class="top-command">
         <button type="button" class="top-button" id="pet-workbench-fallback" popovertarget="pet-menu" hidden>工作台</button>
         <button type="button" class="top-button top-primary" id="adb-select" data-action="adb" title="ADB 连接尚未确认" aria-label="选择 ADB，连接尚未确认" aria-haspopup="dialog">
@@ -46,6 +46,7 @@
             <circle class="adb-wave" r="6"/>
             <circle class="adb-core" r="5.6"/>
           </svg><span id="target-select-label">选择 ADB</span></button>
+        <button type="button" class="top-button" id="capture-source" data-action="capture-source" disabled>切换至PC端</button>
         <div class="top-group" role="group" aria-label="公告与帮助文档">
           <button type="button" class="top-button" data-action="announcements" aria-haspopup="dialog">公告</button>
           <button class="top-button" data-action="guide">使用教程</button>
@@ -68,6 +69,16 @@
     </header>
     <main class="content">
       <section class="page active" id="page-overview"><div class="page-heading overview-heading"><h1>数据总览</h1><div class="page-stat"><span>当前关卡</span><strong id="stage-name">—</strong></div></div>
+        <section id="pc-overview" class="pc-overview" aria-label="PC 实时战斗数据" hidden>
+          <div class="pc-overview-heading"><button type="button" class="button primary" data-action="pc-scan">重新扫描PC端</button><span id="pc-capture-notice" role="status"></span></div>
+          <dl class="pc-facts">
+            <div><dt>战斗状态</dt><dd id="pc-battle-state">—</dd></div>
+            <div><dt>逻辑帧</dt><dd id="pc-battle-frame">—</dd></div>
+            <div><dt>战斗时间</dt><dd id="pc-battle-time">—</dd></div>
+            <div><dt>实际游玩计时</dt><dd id="pc-real-time">—</dd></div>
+            <div><dt>倍速档位</dt><dd id="pc-battle-speed">—</dd></div>
+          </dl>
+        </section>
         <div class="overview-jump-list" id="modules">
           <details class="index-note" id="overview-global" data-attribute-lamps><summary><strong>关卡全局状态</strong></summary>
             <div class="overview-module-content module-data" id="module-global">

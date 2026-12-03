@@ -29,6 +29,13 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .app { min-width: 0; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 65px; padding: 9px clamp(18px,2.4vw,35px); border-bottom: 1px solid var(--line); background: #fff; }
 .top-command { display: flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0; flex-wrap: wrap; }
+.top-brand { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 0 0 auto; }
+#capture-mode { padding: 4px 7px; border: 1px solid var(--control-rule, var(--line)); border-radius: 5px; background: var(--control-paper, var(--paper)); color: var(--control-ink, var(--ink)); font-size: 10px; white-space: nowrap; }
+.pc-overview { padding: 14px 16px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface, var(--paper)); color: var(--ink); }
+.pc-overview-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 12px; }
+.pc-facts { display: flex; flex-wrap: wrap; gap: 12px 24px; margin: 14px 0 2px; }
+.pc-facts dt { font-size: 11px; }
+.pc-facts dd { margin: 4px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
 .top-button { min-height: 29px; padding: 5px 8px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #556a73; font-size: 10px; white-space: nowrap; }
 .top-button:hover { border-color: #c5d3d9; background: #f0f6f8; color: #285f7b; }
 .top-button b { color: #78909c; }
@@ -356,6 +363,7 @@ dialog.content-dialog { padding: clamp(8px, 3vw, 32px); overflow: hidden; }
 .demo-alert { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 5px 9px; border-color: #e9dfcf; background: #f9f7f2; color: #8d8b7e; font-size: 10px; }
 .demo-alert span { margin: 0; padding: 2px 5px; background: #a8a69a; white-space: nowrap; }
 .overview-heading { margin-top: 18px; }
+#modules[hidden] { display: none; }
 .overview-jump-list { display: grid; gap: 8px; }
 .overview-module-content { min-width: 0; padding: 14px; }
 .overview-module-content > .page { display: block; }

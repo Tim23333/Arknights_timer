@@ -2,7 +2,50 @@
 from struct import pack
 import unittest
 
+from backend.app.services.garrison_scene_contract import (
+    FIELD_DOMAINS, project_garrison_game_topic, scene_field_states,
+)
 from backend.app.services.garrison_wire import decode
+
+
+class GarrisonSceneOutputTests(unittest.TestCase):
+    def test_sources_share_domains_without_inventing_frame_evidence(self):
+        scene = {
+            'shop': {'coin': 0, 'items': []}, 'players': [], 'enemyPreview': None, 'lineup': [],
+            'preparationLineup': [], 'battleClock': {'sourceFrame': 0},
+            'map': {}, 'battleEnemies': {'sourceFrame': 1, 'items': []},
+            'chessState': {'sourceFrame': 2}, 'betaReport': {},
+        }
+        android = scene_field_states(scene, has_frame_evidence=True)
+        pc_protocol = scene_field_states(scene, has_frame_evidence=False)
+        self.assertEqual(tuple(android), FIELD_DOMAINS)
+        self.assertEqual(tuple(pc_protocol), FIELD_DOMAINS)
+        self.assertEqual(android['enemyPreview'], {'collectionState': 'unavailable', 'sourceFrame': None})
+        self.assertEqual(android['players'], {'collectionState': 'current', 'sourceFrame': None})
+        for key, frame in (('battleClock', 0), ('battleEnemies', 1), ('chessState', 2)):
+            self.assertEqual(android[key], {'collectionState': 'current', 'sourceFrame': frame})
+        self.assertEqual(pc_protocol, {k: {**state, 'sourceFrame': None} for k, state in android.items()})
+
+    def test_public_projection_keeps_zero_and_omits_stale_or_desktop_only_fields(self):
+        scene = {
+            'status': 'active', 'captureSessionId': 'match-test', 'selfSeat': 0,
+            'shop': {'coin': 0, 'characterIdentities': {'piece': {'characterId': 'test'}}},
+            'players': [], 'lineup': [{'characterId': 'previous'}], 'betaReport': {},
+            'meta': {'collectionState': 'current', 'sourceFrame': 0, 'source': 'device'},
+        }
+        scene['fieldStates'] = scene_field_states(scene, has_frame_evidence=True)
+        scene['fieldStates']['lineup']['collectionState'] = 'last_known'
+        projection = project_garrison_game_topic(scene)
+        self.assertEqual(projection['captureSessionId'], 'match-test')
+        self.assertEqual(projection['selfSeat'], 0)
+        self.assertEqual(projection['meta']['sourceFrame'], 0)
+        self.assertEqual(projection['shop'], {'coin': 0})
+        self.assertEqual(projection['players'], [])
+        self.assertEqual(projection['fieldStates']['lineup']['collectionState'], 'last_known')
+        self.assertNotIn('lineup', projection)
+        self.assertNotIn('betaReport', projection)
+        self.assertNotIn('betaReport', projection['fieldStates'])
+        self.assertIn('characterIdentities', scene['shop'])
 
 
 def string(value: str) -> bytes:

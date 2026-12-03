@@ -48,6 +48,7 @@ class LifecycleRuntime:
                     continue
                 except OSError:
                     break
+                epoch = self._source_epoch
                 try:
                     conn.settimeout(1.0)
                     data = b""
@@ -74,7 +75,9 @@ class LifecycleRuntime:
                         )
                 else:
                     try:
-                        self._provider.apply_hook(pn, addr)
+                        with self._provider._lock:
+                            if self._capture_source == "emulator" and epoch == self._source_epoch:
+                                self._provider.apply_hook(pn, addr)
                     except Exception:
                         if not self._closing:
                             logging.getLogger(__name__).exception("寻址配置应用失败", extra={
@@ -259,9 +262,27 @@ class LifecycleRuntime:
             self._stop_event.wait(0.01)
 
     def _memory_worker(self) -> None:
+        try:
+            self._run_memory_worker()
+        finally:
+            self._pc_capture.release()
+
+    def _run_memory_worker(self) -> None:
         failed = False
         next_verification = 0.
         while not self._stop_event.is_set():
+            if self._capture_source == "pc":
+                try:
+                    self._poll_pc()
+                    failed = False
+                except Exception:
+                    if not failed:
+                        logging.getLogger(__name__).exception("PC 采集刷新失败", extra={
+                            "evt": "runtime.pc.refresh", "code": "CAPTURE.READ_FAILED"})
+                    failed = True
+                self._stop_event.wait(1 / 30)
+                continue
+            self._pc_capture.suspend_worker()
             if not self._general_enabled:
                 self._stop_event.wait(0.25)
                 continue

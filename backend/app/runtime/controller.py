@@ -57,6 +57,7 @@ from .rng import RngRuntime
 from .deploy import DeployRuntime
 from .snapshots import SnapshotRuntime
 from .manual_addressing import ManualAddressing
+from .pc_capture import PcCapture
 
 
 class BackendRuntime(
@@ -143,6 +144,12 @@ class BackendRuntime(
         self._hook_thread = None
 
         engines = self._custom_options.get("capture_engines")
+        self._capture_source = "emulator"
+        self._pc_source_lock = threading.RLock()
+        self._pc_capture = PcCapture()
+        self._pc_last_sample = None
+        self._pc_stage_key = None
+        self._pc_mapped_operations = {}
         self._general_enabled = engines.get("general_default") is not False
         self._garrison_enabled = engines.get("garrison_default") is True
         store = GarrisonReportStore()
@@ -371,6 +378,8 @@ class BackendRuntime(
         return {"window": "addressing"}
 
     def manual_addressing(self, operation: str, params: dict) -> dict:
+        if operation not in ("status", "cancel", "processes"):
+            self._require_emulator_source()
         return self._manual_addressing.call(operation, params)
 
     def close(self) -> bool:
@@ -398,6 +407,7 @@ class BackendRuntime(
                 if timer is not None:
                     timer.stop()
         self._stop_event.set()
+        pc_capture_stopped = self._pc_capture.close()
         if self._hook_socket is not None:
             self._close_resource(self._hook_socket, "hook socket")
             self._hook_socket = None
@@ -435,6 +445,7 @@ class BackendRuntime(
             (
                 garrison_stopped,
                 addressing_stopped,
+                pc_capture_stopped,
                 enemy_stopped,
                 deploy_stopped,
                 rng_stopped,

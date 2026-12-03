@@ -113,7 +113,7 @@ def test_initial_wait_ignores_cross_stage_moved_latch(monkeypatch):
 
 
 def test_memory_thread_only_requests_qt_relocation_via_signal():
-    source = inspect.getsource(desktop_app.CoachWindow._memory_worker)
+    source = inspect.getsource(desktop_app.CoachWindow._run_memory_worker)
     assert "guestRelocateRequested.emit()" in source
     assert "self._maybe_relocate_guest_clock()" not in source
 

@@ -231,7 +231,7 @@ class StageCounters:
 
 
 def read_bound_counter(key, binding, memory, bc, scheduler, controller_block):
-    """Decode one field from a supplied Android binding in the caller's guarded sample."""
+    """Decode a verified platform binding in the caller's guarded sample."""
     if not isinstance(binding, dict):
         raise ReadFailure("unsupported_layout")
     if key in ("killedEnemies", "missedEnemies"):

@@ -67,6 +67,25 @@ tools/                                采集、解析和构建工具
 - 宿主权限助手与后台使用同一可执行文件，通过认证的本机管道授予只读进程句柄；不再分发第二套寻址 UI。
 - 日志继续使用现有错误码、结构化诊断、跨会话按时间清理与 300MB FIFO 上限。资源内容库与日志目录分开管理。
 
+## 通用采集的两种来源
+
+| 模拟器采集域 | 寻址与读取 | 发布主题 |
+| --- | --- | --- |
+| 战斗时钟与生命周期 | `GuestBattleClock` 经 ADB 连接设备端 `memsrv v5`，校验 `Torappu.Battle.BattleController` 类型。`static_fields + 0x14` 读取逻辑帧，`+ 0x18` 读取 Q32.32 战斗时间。关卡生命周期用于拒绝已退出战局的时钟。 | `battle` 的时钟字段 |
+| 敌我与战斗状态 | 通过当前 `BattleController` 的 `Scheduler` 和 `UnitManager` 找固定出怪计划、动态敌人和干员。按字段策略读取身份、生命/护盾、属性、坐标和路径、技能、Buff、状态和伤害等数据。共享采集按逻辑帧和对象身份校验，重型详情按需更新。 | `battle` 的状态字段、`enemies`、`characters`、`enemy_pathing`、`enemy_detail`、`character_detail`、`quality` |
+| 关卡、地图与资源 | `StageGlobalReader` 读取关卡标识、波次/片段、地图和布局、计数和资源，再由 `StageGlobalStateService` 汇总当前来源帧。 | `stage_global`、`stage_map`、`stage_units` |
+| 操作、代理与随机数 | 操作链定位 `BattleLogger` 和关卡元数据，记录部署、撤退、技能及代理作战；随机数链分别绑定战斗和表现引擎，读取游标、消耗记录并生成预测。 | `stage`、`deploy`、`rng` |
+
+偏移的单位是字节。更新流程从对应平台的 `dump.cs` 提取类字段位置，输出到 `game_data/offsets/`。运行时从已核验的对象指针加上对应字段偏移，按原始类型解码。指针字段先读指针，再按目标结构的偏移继续读取。设备端批量读取可在同一轮校验逻辑帧及对象身份。`WebSocketApi` 把样本投影为 JSON 并附加 `sessionId`、`sourceFrame`、`policyGeneration` 和字段采集状态，供本地 HTTP/SSE 与对外 WebSocket 使用。可配置的字段、公开路径及依赖见 `GET /api/policy` 和 `backend/app/field_policy.py`。
+
+点击主页面「切换至PC端」会启动 Windows 原生通用采集。后台先尝试打开 `Arknights.exe` 的只读句柄。权限不足时，首次同意 Windows 授权后，后台通过已认证的本机命名管道向助手请求只读句柄。授权绑定工具包后台进程和所选 PC 游戏的映像路径，重复扫描、切换采集源和同路径下游戏进程重启可复用。切回模拟器释放正在采集的 PC 句柄，退出工具包时断开管道并结束助手。
+
+现有 PC 定位点对应 `2.8.01` 的二进制指纹。`PcBattleReader` 检查安装包和 `pc_x64` 偏移包的一致性，从 `GameAssembly.dll` 的类型指针定位静态时钟和当前战斗实例。对外时钟使用与模拟器同口径的 Q32.32 值，操作时间匹配保留客户端提供的浮点时钟。发布前复核时钟、关卡对象和实例身份。读取失败、离开关卡或切换来源会清除对应实时值。
+
+`PcDomainReader` 复用字段策略、路线、波次、关卡计数、编队和操作日志解码。PC 与模拟器共用公开主题，记录字段的采样帧和采集状态。图鉴编号来自客户端图鉴字典，Unity 倍率和精确坐标受 Windows Unity 镜像及对象归属校验约束。敌人离场后保留最后通过帧核验的历史值，死亡或逃离原因来自观测到的结束状态。
+
+动作阶段由已确认的状态机、Ability 和 Spine 轨道提供输入，再交给共用投影器。预测保留已确认、按规则得出的候选和条件未完全解析等不同证据等级。当前出场队列使用调度器片段起点和执行偏移，未来配置或条件分支只有等待条件。所选实体详情按字段策略采集天赋、动态能力、模组、攻击范围和全局 Buff，敌方特殊护盾规则来自 Buff 黑板。伤害归因复用模拟器的累计值对账，未归属伤害默认关闭，启用后只处理通过帧和字段验证的样本。
+
 ## 发布与回退
 
 Windows 上执行 `npm run make`，输出桌面 ZIP 及 SHA256 发行清单。构建需 Python/PyInstaller、Rust/MSVC 和 memsrv 构建工具；已核验的 sidecar 可由 `BREEZE_BACKEND_BUNDLE` 显式提供。生产包包含 Electron 宿主、编译 UI、核心/插件资源、无界面 Python 后台和卫戍引擎，运行时不依赖系统 Python 或 Rust。

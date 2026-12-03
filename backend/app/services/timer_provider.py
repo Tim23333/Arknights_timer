@@ -129,6 +129,10 @@ class TimerDataProvider:
             frames = self._frame_counts[:]
         return self._resolve_frame_from_samples(target, times, frames)
 
+    def record_external_frame(self, operation_clock: float, frame_count: int) -> None:
+        """Record a source-validated native clock pair for operation correlation."""
+        self._record_frame_sample(operation_clock, frame_count)
+
     def get_frames_for_game_times(self, game_times) -> list:
         """批量解析事件时间；只复制一次紧凑数组，避免逐事件重复加锁。"""
         with self._lock:

@@ -1,7 +1,7 @@
 import {deviceFallbackSource, protocolStateText, protocolTools} from '../features/garrison/protocol.mjs';
 import {observePageErrors, preference, reportDiagnostic, requestJson} from '../shared/api/diagnostics.mjs';
 import {sourceStopped, observedAttribute} from '../shared/components/attributeValue.mjs';
-import {formatValue, formatClock, fieldTopic, assessField, metaLabel, policyFields, deployView, pieData, departedView, monitorStatus, entityColumnValue} from "../shared/data/model.mjs";
+import {formatValue, formatClock, fieldTopic, assessField, metaLabel, policyFields, deployView, pieData, departedView, isDepartedEnemy, monitorStatus, entityColumnValue} from "../shared/data/model.mjs";
 import {bindGoldFoil} from '../shared/components/goldFoil.mjs';
 import {bindReportDirectory} from '../shared/components/desktopDataTools.mjs';
 import {bindDependencySettings} from '../shared/components/dependencySettings.mjs';
@@ -127,6 +127,7 @@ function toast(message, level = "info", duration = null, title = null, key = nul
 const rootOffer = {timer: null, waitingFor: null, asked: new Set(), busy: false};
 const rootMissingCode = 'ADB.ROOT_MISSING';
 const pendingCapture = {};
+let captureSourceChanging = false;
 
 function captureOptions(data) {
   return Object.keys(pendingCapture).length ? {...data?.captureEngines, ...pendingCapture} : data?.captureEngines;
@@ -259,16 +260,18 @@ function renderSettings(data) {
   const ws = data.service?.ws || {};
   const engines = captureOptions(data);
   const tool = engines?.protocol_tool;
+  const pcSource = engines?.source === 'pc';
   const detectionHelp = byId('pc-detection-help');
   detectionHelp.hidden = !engines?.garrison_enabled || !engines.garrison_pc_only || tool === 'safe';
   for (const input of document.querySelectorAll('[data-protocol-tool]')) {
     input.checked = input.value === tool;
-    input.disabled = !Object.hasOwn(protocolTools, tool) || Object.hasOwn(pendingCapture, 'protocol_tool');
+    input.disabled = pcSource || !Object.hasOwn(protocolTools, tool) || Object.hasOwn(pendingCapture, 'protocol_tool');
   }
   for (const input of document.querySelectorAll('[data-engine]')) {
     if (input.dataset.saving) continue;
     const value = data.captureEngines?.[input.dataset.engine + '_' + input.dataset.engineKey];
-    input.disabled = typeof value !== 'boolean';
+    input.disabled = typeof value !== 'boolean' || (pcSource &&
+      (input.dataset.engineKey === 'pc_only' || (input.dataset.engine === 'general' && input.dataset.engineKey === 'enabled')));
     input.checked = value === true;
   }
   offerPacketToolFallback(data);
@@ -332,6 +335,7 @@ function openEntityViewer(title, kind, id, demand = null, orderKeyPrefix) {
 
 function openEntityDetails(kind, item, historical = false) {
   if (!item) return toast('对象已更新，请重新选择', 'warn');
+  historical ||= kind === 'enemy' && isDepartedEnemy(item);
   const basicMeta = ui.data[kind === 'enemy' ? 'enemies' : 'characters']?.meta || {};
   const target = {kind, id:String(item.id), historical, sessionId:basicMeta.sessionId,
     generation:ui.policy.generation, ...(historical ? {snapshot:structuredClone(item), basicMeta:structuredClone(basicMeta)} : {})};
@@ -356,7 +360,7 @@ function renderEntityDetails() {
   }
   const current=basicTopic.items?.find(item=>String(item.id)===target.id);
   if (!target.historical && basicTopic.meta?.collectionState==='current') {
-    if (current?.lifecycle==='departed' || (!current && target.lastBasic)) {
+    if (target.kind === 'enemy' && isDepartedEnemy(current) || (!current && target.lastBasic)) {
       // A confirmed departure is not a transient failed sample. Freeze only
       // the last accepted basic snapshot and release the live target once.
       detailSelection.replace(null);target.historical=true;
@@ -457,7 +461,7 @@ function renderEntities(kind) {
   }
   if (kind === 'enemy') renderDeparted({...payload, items:view.rows});
   let items = view.rows;
-  if (kind === "enemy" && byId("hide-departed").checked) items = items.filter(item => !["departed", "dead", "removed"].includes(item.lifecycle));
+  if (kind === "enemy" && byId("hide-departed").checked) items = items.filter(item => !isDepartedEnemy(item) && !["dead", "removed"].includes(item.lifecycle));
   if (kind === "character" && !byId("show-tokens").checked) items = items.filter(item => ["operator", "干员"].includes(item.kind));
   updateTable(kind + "-table", columns, items, view.cell);
   sourceMetadata[kind].update(payload.meta);
@@ -491,7 +495,7 @@ function renderDeploy() {
 
 function renderDeparted(payload) {
   const items = payload.items || [];
-  set('departed-count', `${items.filter(item => item.lifecycle === 'departed').length} 条`);
+  set('departed-count', `${items.filter(isDepartedEnemy).length} 条`);
   if (!byId('departed-enemies').open) return;
   const view = departedView(items, byId('departed-filter').value);
   set('departed-status', ui.connected ? '本局历史记录 · 不额外读取离场对象' : '后端连接中断 · 最后已知历史记录');
@@ -626,6 +630,24 @@ function renderClock() {
     set(id,label+(field?.display === false ? '未展示' : field?.collect === false ? '未采集' : formatter(clock[key])));
   }
   entityDetails?.updateClock(clock);
+  renderPcClock(clock);
+}
+
+function renderPcClock(clock) {
+  const available = clock.meta?.captureSource === 'pc' && clock.meta.collectionState === 'current';
+  const pauseField = ui.policy.fields.find(item => item.id === 'battle.isPaused');
+  const paused = pauseField?.display !== false && pauseField?.collect !== false && clock.isPaused;
+  const states = {idle:'空闲', initializing:'初始化', playing:paused ? '已暂停' : '作战中', finished:'已结算'};
+  const speeds = ['慢速', '标准', '快速', '超快速'];
+  for (const [field, id, format] of [
+    ['state', 'pc-battle-state', value => states[value]], ['fixedFrame', 'pc-battle-frame', formatValue],
+    ['gameTime', 'pc-battle-time', formatClock], ['realPlayTime', 'pc-real-time', formatClock],
+    ['speedLevel', 'pc-battle-speed', value => speeds[value]],
+  ]) {
+    const policy = ui.policy.fields.find(item => item.id === 'battle.' + field);
+    set(id, policy?.display === false ? '未展示' : policy?.collect === false ? '未采集' :
+      available && clock[field] != null ? format(clock[field]) ?? '—' : '—');
+  }
 }
 
 let currentPcCheck = null;
@@ -639,6 +661,11 @@ function renderTargetStatus() {
   let {label, tone, caption, expiresAt} = targetStatus(engines, ui.data.service, {
     adbCurrent:ui.adbCurrent, pcCurrent:currentPcCheck !== null && currentPcCheck === ui.data.captureEngines?.pc_check,
   });
+  if (engines?.source === 'pc' && engines.pc_capture?.message) {
+    label = 'PC客户端';
+    caption = engines.pc_capture.message;
+    tone = ['current', 'waiting_battle'].includes(engines.pc_capture.state) ? 'online' : 'pending';
+  }
   if (!engines?.garrison_pc_only || !pcStreamOnline) pcReconnect.reset();
   if (expiresAt !== undefined) pcReconnect.observe(currentPcCheck?.revision);
   if (pcReconnect.busy) {
@@ -666,7 +693,7 @@ function renderTargetStatus() {
         if (engines.garrison_enabled && engines.protocol_tool === 'safe') {
           lines.push('卫戍采集 · ' + protocolStateText(engines));
         } else {
-          lines.push(engines.garrison_enabled ? '当前仅检测 PC 连接，安全模式可采集对局。' : '卫戍引擎已关闭，仅核验 PC 连接。');
+          lines.push(engines.garrison_enabled ? '当前仅检测卫戍连接，安全模式可采集对局。' : '卫戍引擎已关闭。');
         }
       }
       if (pcReconnect.error) lines.push(pcReconnect.error);
@@ -675,6 +702,28 @@ function renderTargetStatus() {
     } else detailModal.close();
   }
   if (engines?.garrison_pc_only && byId('adb-path')) detailModal.close();
+}
+
+function renderCaptureSource(engines) {
+  const pc = engines?.source === 'pc';
+  const toggle = byId('capture-source');
+  toggle.disabled = !engines?.source || captureSourceChanging;
+  set('capture-source', pc ? '切换至模拟器' : '切换至PC端');
+  set('capture-mode', pc ? 'PC端模式' : '模拟器模式');
+  byId('pc-overview').hidden = !pc;
+  if (pc) {
+    set('pc-capture-notice', engines.pc_capture?.message || '正在扫描 PC 客户端…');
+    document.querySelector('[data-action="pc-scan"]').disabled = engines.pc_capture?.state === 'authorizing';
+  }
+  for (const control of document.querySelectorAll('.overview-tools button, .top-command [data-action="cache"]')) {
+    control.disabled = pc;
+  }
+  for (const control of byId('modules').querySelectorAll('button[data-action]')) {
+    const action = control.dataset.action;
+    if (action.endsWith('-scan') || action.endsWith('-stop') || action.endsWith('-export') || action === 'mini') {
+      control.hidden = pc;
+    }
+  }
 }
 
 function render(changed = null) {
@@ -691,8 +740,11 @@ function render(changed = null) {
     operations.update(pcStreamOnline, data.captureEngines, data.service, data.garrison);
   }
   if (has('clock') || has('policyGeneration')) renderClock();
+  if (has('captureEngines')) renderCaptureSource(data.captureEngines);
   if (has("service") || has("captureEngines")) renderTargetStatus();
-  set("stage-name", data.stage?.stage?.name || data.stage?.name || data.stage?.stageId || "—");
+  const stageMatchesSource = (data.stage?.meta?.captureSource === 'pc') === (data.captureEngines?.source === 'pc');
+  set("stage-name", stageMatchesSource && (data.stage?.stage?.name || data.stage?.name || data.stage?.stageId ||
+    data.stage?.stage?.levelId) || "—");
   if (has('columns') || has('garrison')) {
     garrison.show(data.columns?.enemy, data.garrison, ui.garrisonCurrent, ui.page === 'garrison');
   }
@@ -916,6 +968,20 @@ function openAdbDrawer() {
 
 async function action(name) {
   try {
+    if (name === 'capture-source') {
+      const engines = ui.data.captureEngines;
+      if (!engines?.source || captureSourceChanging) return;
+      captureSourceChanging = true;
+      renderCaptureSource(engines);
+      try {
+        await command('capture-source', {source: engines.source === 'pc' ? 'emulator' : 'pc'});
+      } finally {
+        captureSourceChanging = false;
+        renderCaptureSource(ui.data.captureEngines);
+      }
+      return;
+    }
+    if (name === 'pc-scan') return command('pc-scan');
     if (name === 'settings') return openSettings();
     if (name === 'logs' || name === 'diagnostics') return openSettings('logs');
     if (name === "ws-check") return runWsCheck();
@@ -1061,7 +1127,7 @@ async function startLive() {
     enemyMiniPublisher = createEnemyMiniPublisher({
       onDetail(id) {
         const item = enemyMiniPayload?.items?.find(row => String(row.id) === id);
-        if (item) openEntityDetails('enemy', item, item.lifecycle === 'departed');
+        if (item) openEntityDetails('enemy', item);
       },
       readSnapshot() {
         const projection = lastEnemyProjection;
@@ -1204,7 +1270,7 @@ document.addEventListener("click", async event => {
   const history = event.target.closest('[data-history-entity]');
   if (history) {
     const item = ui.data.enemies?.items?.find(item => String(item.id) === history.dataset.historyEntity);
-    if (!item || item.lifecycle !== 'departed') return toast('本局记录已更新，请重新选择', 'warn');
+    if (!isDepartedEnemy(item)) return toast('本局记录已更新，请重新选择', 'warn');
     // A frozen projected snapshot is inspectable without subscribing to detail
     // or dereferencing a recycled address. Keep its original session/frame tags.
     openEntityDetails('enemy',item,true);

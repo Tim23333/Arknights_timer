@@ -10,7 +10,7 @@ from .garrison_operations import LocalOperations, operation_catalog
 from .garrison_packets import Flow, Segment
 from .garrison_protocol_report import MatchScope, ProtocolAnalysis
 from .garrison_report import BattleReportHistory
-from .garrison_scene_contract import CONNECTION_LABELS, FIELD_DOMAINS, PHASE_LABELS
+from .garrison_scene_contract import CONNECTION_LABELS, PHASE_LABELS, scene_field_states
 from .garrison_shop import RefreshCounts, decorate_shop, load_garrison_catalog
 from .garrison_shop_history import ShopHistory
 
@@ -604,8 +604,7 @@ class HostSession:
         if report:
             report['capture']['source'] = 'host_protocol'
         value['betaReport'] = report
-        value['fieldStates'] = {key: {'collectionState': 'current' if value.get(key) is not None else 'unavailable',
-                                      'sourceFrame': None} for key in FIELD_DOMAINS}
+        value['fieldStates'] = scene_field_states(value, has_frame_evidence=False)
         value['meta'] = {'collectionState': 'current', 'reason': None, 'code': None, 'sourceFrame': None,
                          'observedAt': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
                          'source': 'host_protocol'}

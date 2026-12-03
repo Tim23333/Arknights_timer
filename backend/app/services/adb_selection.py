@@ -47,6 +47,10 @@ class AdbSelection(QObject):
     def switching(self):
         return self._job is not None and self._job["status"] == "stopping"
 
+    @property
+    def busy(self):
+        return self._job is not None and self._job["status"] in {"running", "stopping"}
+
     def snapshot(self, job_id):
         if self._job is None or job_id != self._job["id"]:
             raise ValueError("ADB 任务已过期，请重新操作")

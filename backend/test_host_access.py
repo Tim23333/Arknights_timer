@@ -206,3 +206,129 @@ def test_pipe_accept_is_cancellable_without_a_connected_helper():
                 future.result(3)
     finally:
         server.close()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows named-pipe transport')
+def test_pc_session_reuses_one_helper_for_new_process_identity(monkeypatch):
+    import ctypes
+    import json
+    import struct
+    from backend.app.runtime import pc_authorization as pc
+
+    children = []
+    launches = []
+    root = Path(__file__).resolve().parent.parent
+    target_command = [sys._base_executable, '-B', '-c', 'import time; time.sleep(30)']
+    first = subprocess.Popen(target_command)
+    children.append(first)
+    image = pc.query_process_image(first.pid)
+    monkeypatch.setattr(pc, '_PC_IMAGE', image.name)
+
+    def launch(address, key, parent, target):
+        args = [address, key.hex(), json.dumps(parent), json.dumps(target)]
+        helper_source = ('from backend.app.runtime import pc_authorization as pc; import sys; '
+                         'pc._PC_IMAGE = sys.argv[1]; pc_target = sys.argv[2:]; '
+                         'from backend.app.runtime.host_access import helper_main; helper_main(pc_target)')
+        child = subprocess.Popen([sys.executable, '-B', '-c', helper_source, image.name, *args], cwd=root,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        children.append(child)
+        launches.append(child)
+
+    monkeypatch.setattr(pc, '_launch_helper', launch)
+    service = pc.PcReadAuthorization()
+
+    def assert_read_only(handle):
+        assert handle
+        try:
+            query = ctypes.WinDLL('ntdll').NtQueryObject
+            query.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong,
+                              ctypes.POINTER(ctypes.c_ulong)]
+            buffer, returned = ctypes.create_string_buffer(56), ctypes.c_ulong()
+            assert query(handle, 0, buffer, len(buffer), ctypes.byref(returned)) == 0
+            rights = struct.unpack_from('<I', buffer.raw, 4)[0]
+            assert rights & access.READ_ACCESS == access.READ_ACCESS
+            assert rights & ~(access.READ_ACCESS | 0x1000) == 0
+        finally:
+            pc.close_handle(handle)
+
+    try:
+        initial = access._identity(first.pid)
+        service.authorize(initial, image)
+        service._future.result(8)
+        assert service.status() == 'granted'
+        assert_read_only(service.open_process(initial, image))
+        assert_read_only(service.open_process(initial, image))
+        first.terminate()
+        first.wait(5)
+        assert service.open_process(initial, image) is None
+        second = subprocess.Popen(target_command)
+        children.append(second)
+        replacement = access._identity(second.pid)
+        assert replacement != initial
+        assert service.open_process(replacement, image.parent / 'moved' / image.name) is None
+        assert_read_only(service.open_process(replacement, image))
+        assert len(launches) == 1
+        assert service.close()
+        stdout, stderr = launches[0].communicate(timeout=8)
+        assert launches[0].returncode == 0, (stdout, stderr)
+    finally:
+        service.close()
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PC capture source')
+def test_pc_rescan_and_source_switch_reuse_authorization(monkeypatch):
+    from contextlib import contextmanager
+    from pathlib import PureWindowsPath
+    from backend.app.runtime import pc_capture as pc
+
+    image = PureWindowsPath('C:/game/Arknights.exe')
+    entry = SimpleNamespace(pid=91, info={'name': image.name})
+    process = SimpleNamespace(create_time=lambda: 123., name=lambda: image.name)
+    monkeypatch.setattr(pc.psutil, 'process_iter', lambda *_: [entry])
+    monkeypatch.setattr(pc.psutil, 'Process', lambda *_: process)
+    monkeypatch.setattr(pc, 'query_process_image', lambda *_: image)
+    monkeypatch.setattr(pc, 'monotonic', lambda: 10.)
+    deny = OSError('access denied')
+    deny.winerror = 5
+    monkeypatch.setattr(pc.WindowsProcessMemory, 'open', Mock(side_effect=deny))
+    handle_closed = Mock()
+    monkeypatch.setattr(pc, 'close_handle', handle_closed)
+
+    @contextmanager
+    def read_only_handle(handle, *, expected_image):
+        assert handle == 131 and expected_image == image
+        yield object()
+
+    monkeypatch.setattr(pc.WindowsProcessMemory, 'borrow', read_only_handle)
+    reader = Mock()
+    reader.read_domains.return_value = object(), {}
+    monkeypatch.setattr(pc.PcBattleReader, 'bind', Mock(return_value=reader))
+    capture = pc.PcCapture()
+    capture.close()
+    permission = Mock(status=Mock(return_value='idle'), matches=Mock(return_value=True),
+                      open_process=Mock(return_value=None))
+    capture._access = permission
+
+    capture.configure(True)
+    assert capture.poll(None, 1)[1].state == 'authorizing'
+    permission.authorize.assert_called_once()
+    permission.open_process.return_value = 131
+    permission.status.return_value = 'granted'
+
+    capture.configure(True)
+    assert capture.poll(None, 1)[1].state == 'current'
+    capture.configure(False)
+    capture.suspend_worker()
+    handle_closed.assert_called_once_with(131)
+    permission.close.assert_not_called()
+    capture.configure(True)
+    assert capture.poll(None, 1)[1].state == 'current'
+    permission.authorize.assert_called_once()
+    capture.release()
+    capture.close()
+    assert handle_closed.call_count == 2
+    permission.close.assert_called_once()

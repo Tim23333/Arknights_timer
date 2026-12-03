@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {departedView} from '../../src/renderer/shared/data/model.mjs';
+import {departedView, isDepartedEnemy} from '../../src/renderer/shared/data/model.mjs';
+
+test('historical departure fields still identify rows with hidden life status', () => {
+  const observed = {id: 'pc-departed', endFrame: 81, endReason: 'death',
+    fieldStates: {'enemy.end_frame': {collectionState: 'historical'}}};
+  assert.equal(isDepartedEnemy(observed), true);
+  assert.equal(isDepartedEnemy({...observed, lifecycle: 'active'}), false);
+  assert.equal(isDepartedEnemy({...observed, fieldStates: {}}), false);
+  assert.deepEqual(departedView([observed], 'death').rows.map(row => row.id), ['pc-departed']);
+});
 
 test('raw entity finish codes are localized without reconstructing them from endReason', () => {
   const labels = ['未结束', '到达出口', '生命归零', '坠落', '撤退／撤出', '死亡式撤出', '静默撤出',

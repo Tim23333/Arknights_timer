@@ -8,6 +8,76 @@ from types import SimpleNamespace
 import websockets
 
 from backend.app.services.websocket_api import WebSocketApi
+from tools.pc_battle import PcBattleSample
+
+
+def test_pc_clock_and_stage_use_existing_topics_and_clear_on_unavailable():
+    api = WebSocketApi(enabled=False, app_version='test')
+    level = 'Obt/Main/level_main_05-10'
+    sample = PcBattleSample((100, 200, level), level, 84, 2.8, 2.79, 2, 1)
+    assert api.publish_pc_battle(sample, publish_stage=True)
+    state = api.local_snapshot()
+    clock = state['battle']
+    assert clock['meta']['captureSource'] == 'pc'
+    assert clock['meta']['sourceFrame'] == clock['fixedFrame'] == 84
+    assert clock['state'] == 'playing' and clock['speedLevel'] == 1
+    assert clock['realPlayTime'] == 2.79 and 'isPaused' not in clock
+    assert state['stage']['stage'] == {'levelId': level}
+    assert state['stage']['meta']['sessionId'] == clock['meta']['sessionId']
+
+    assert api.publish_pc_battle(None, reason='pc_waiting_battle', publish_stage=True)
+    state = api.local_snapshot()
+    assert state['battle']['meta']['collectionState'] == 'unavailable'
+    assert 'fixedFrame' not in state['battle']
+    assert 'stage' not in state['stage']
+
+
+def test_native_pc_domains_preserve_per_field_and_frame_evidence():
+    api = WebSocketApi(enabled=False, app_version='test')
+    level = 'Obt/Main/level_main_05-10'
+    sample = PcBattleSample((100, 200, level), level, 1473, 49.1, 38.5, 2, 2)
+    domains = {
+        'enemies': {'value': [({'id': 'pc-enemy-1', 'enemyId': 'enemy_1507_mephi',
+                               'hp': 25698.76, 'lifecycle': 'active', 'alive': True,
+                               'position': {'x': 2.0, 'y': 1.0}}, {'eid', 'hp', 'life_status', 'pos'})]},
+        'characters': {'value': [({'id': 'pc-character-2', 'characterId': 'char_401_elysm',
+                                  'hp': 1819, 'position': {'row': 4, 'col': 5}}, {'cid', 'hp', 'pos'})]},
+        'enemy_detail': {'value': {'pc-enemy-1': {'rawAttributes': {0: 28000}, 'buffs': []}}},
+        'stage_info': {'value': {'levelId': level, 'stageId': 'main_05-10', 'name': '长夜终尽'}},
+        'deployment': {'value': {'events': [{'op': 0, 'charId': 'char_401_elysm'}],
+                                 'squad': [{'charId': 'char_401_elysm'}]}},
+        'rng': {'value': None, 'reason': 'rng_layout_unverified'},
+        'pause': {'value': False},
+        'timeScale': {'value': 2.0},
+        'total_enemies': {'value': 73},
+    }
+    assert api.publish_pc_battle(sample, domains=domains)
+    payload = api.local_snapshot()
+    assert payload['battle']['isPaused'] is False and payload['battle']['timeScale'] == 2.0
+    enemy = payload['enemies']['items'][0]
+    assert enemy['hp'] == 25698.76 and 'maxHp' not in enemy
+    assert enemy['fieldStates']['enemy.hp']['acceptedFrame'] == 1473
+    assert enemy['fieldStates']['enemy.skill']['collectionState'] == 'unavailable'
+    assert payload['characters']['items'][0]['hp'] == 1819
+    assert payload['characters']['items'][0]['fieldStates']['character.cid']['collectionState'] == 'current'
+    detail = payload['enemy_detail']['items'][0]
+    assert detail['id'] == enemy['id'] and detail['rawAttributes']['0'] == 28000
+    assert detail['fieldStates']['enemy_detail.buffs']['collectionState'] == 'current'
+    assert detail['fieldStates']['enemy_detail.globalBuffs']['collectionState'] == 'unavailable'
+    assert payload['stage']['stage']['levelId'] == level and len(payload['stage']['squad']) == 1
+    assert payload['deploy']['events'][0]['op'] == 0 and 'journal' not in payload['deploy']
+    assert payload['rng']['meta']['reason'] == 'rng_layout_unverified'
+    assert payload['stage_global']['runtime']['totalEnemies'] == 73
+    assert payload['stage_global']['identity']['stageName'] == '长夜终尽'
+    assert payload['stage_units']['allyLayout'][0]['grid'] == {'row': 4, 'col': 5}
+
+    assert api.publish_pc_battle(sample, domains={
+        'enemies': {'value': None, 'reason': 'frame_inconsistent'},
+        'characters': {'value': []},
+    })
+    payload = api.local_snapshot()
+    assert payload['enemies']['items'] == [] and payload['enemies']['meta']['sourceFrame'] is None
+    assert payload['characters']['items'] == [] and payload['characters']['meta']['sourceFrame'] == 1473
 
 
 def test_invalid_unsubscribe_is_rejected_before_any_subscription_is_changed():

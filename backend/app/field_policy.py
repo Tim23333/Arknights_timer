@@ -210,7 +210,7 @@ def _registry() -> dict[str, FieldSpec]:
                 label, display=index in default_attrs)
     for key in ('state', 'stateCode', 'gameTime', 'fixedFrame', 'clockSource',
                 'connected', 'configured', 'sampledAt', 'message', 'speedLevel',
-                'timeScale', 'isPaused', 'frameConsistent'):
+                'timeScale', 'isPaused', 'frameConsistent', 'realPlayTime'):
         add('battle', key, 'timer' if key in ('gameTime', 'fixedFrame', 'clockSource',
                                             'connected', 'configured', 'sampledAt', 'message')
             else 'runtime', key, key)

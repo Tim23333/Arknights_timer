@@ -13,7 +13,10 @@ import threading
 import time
 from collections import deque
 
-from rng_engines import DotNetRandom, MT19937, MBIG, recover_advanced
+if __package__:
+    from .rng_engines import DotNetRandom, MT19937, MBIG, recover_advanced
+else:
+    from rng_engines import DotNetRandom, MT19937, MBIG, recover_advanced
 
 MT_MOD = 1 << 32
 READ_FAIL_LIMIT = 400      # 连续读失败上限 (~2s @5ms): 超限按状态丢失处理

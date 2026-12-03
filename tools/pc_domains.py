@@ -1,0 +1,1323 @@
+"""Battle-domain reads through the already authorized Windows process handle."""
+
+import math
+import struct
+from types import SimpleNamespace
+
+from .ak_live_rng.memscan import engine_from_random_obj, read_c_string, read_u64
+from .ak_live_rng.tracker import EngineTracker
+from .deploy_tracker.ak_deploy_reader import DeployTrackerReader, DeploymentReadError, LEVEL_ID_RE, STAGE_ID_RE
+from .character_status.character_reader import CharacterReader
+from .enemy_health.enemy_db import load_enemy_db
+from .enemy_health.enemy_reader import EnemyReader, project_status_timers
+from .enemy_health import game_structs as gs
+from .enemy_health.game_structs import (ABNORMAL_COMBO_CN_NAMES, ABNORMAL_FLAG_CN_NAMES,
+                                      ENEMY_STATE_NAMES, CharacterState, obscured_fp_to_float)
+from .pc_memory import PcFieldLayout
+from .pc_actions import ACTION_FIELDS, PcActions
+from .pc_details import PcDetails
+from .pc_handbook import PcHandbook
+from .pc_pathing import PATH_FIELDS, PcPathReader
+from .pc_spawn import PcSpawnPlan
+from .stage_global_state.blackboard import board_fields, read_boards
+from .stage_global_state.counters import read_bound_counter
+from .stage_global_state.memory import MemoryAccess, ReadFailure
+from .stage_global_state.reader import StageGlobalReader
+from .stage_global_state.wave_state import WAVE_FIELDS, WaveStateReader
+
+
+class PcReadError(ValueError):
+    pass
+
+
+# Names and byte offsets verified in the PC 2.8.01 metadata. The shared
+# decoder verifies the owner, PlayerSide table and each element layout.
+_PC_COUNTERS = {
+    'killedEnemies': {'counter': 0x68},
+    'missedEnemies': {'counter': 0x7C},
+    'lifePoints': {'player_side': 0x18, 'side_table': 0xC0},
+    'currentCost': {'player_side': 0x18, 'cost_manager': 0x110, 'controller': 0x10,
+                    'status_table': 0x20, 'cost': 0x10},
+}
+
+# Managed names match PC 2.8.01. The Windows Unity PDB and the linked
+# Scheduler coroutine observed in 5-10 establish the native owner layout.
+_PC_WAVE_TYPES = ('<_DoSchedule>d__119', '<_DealWave>d__123', '<_DealFragment>d__124',
+                  '<WaitForPredelay>d__24', '<WaitForPostDelay>d__25', '<ExecuteActionQueue>d__26')
+
+
+class PcMemoryView:
+    """The subset of the common readers' memory interface backed by Win32."""
+
+    def __init__(self, memory):
+        self.memory = memory
+        self._class_names = {}
+
+    @staticmethod
+    def is_ptr(address):
+        return isinstance(address, int) and 0x10000 <= address < 0x800000000000
+
+    def read(self, address, size):
+        if not self.is_ptr(address):
+            return None
+        try:
+            return self.memory.read(address, size)
+        except OSError:
+            return None
+
+    def batch_read(self, requests, **options):
+        return [self.read(address, size) for address, size in requests]
+
+    read_many = batch_read
+
+    def unpack(self, address, fmt):
+        data = self.read(address, struct.calcsize(fmt))
+        if data is None:
+            raise PcReadError('read_failed')
+        return struct.unpack(fmt, data)
+
+    def pointer(self, address):
+        return self.unpack(address, '<Q')[0]
+
+    def read_klass_name(self, address):
+        klass = read_u64(self, address)
+        if not self.is_ptr(klass):
+            return None
+        if klass not in self._class_names:
+            name = read_c_string(self, read_u64(self, klass + 0x10))
+            if not name:
+                return None
+            self._class_names[klass] = name
+        return self._class_names[klass]
+
+    def expect(self, address, name):
+        if self.read_klass_name(address) != name:
+            raise PcReadError('object_identity_mismatch')
+
+    def expect_derived(self, address, name):
+        if self.read_klass_name(address) == name:
+            return
+        klass = self.pointer(address)
+        for _ in range(16):
+            klass = self.pointer(klass + 0x58) if klass else 0
+            if not klass:
+                break
+            if read_c_string(self, read_u64(self, klass + 0x10)) == name:
+                return
+        raise PcReadError('object_identity_mismatch')
+
+    def read_ustring(self, address):
+        if not address:
+            return ''
+        self.expect(address, 'String')
+        length = self.unpack(address + 0x10, '<i')[0]
+        if not 0 <= length <= 4096:
+            raise PcReadError('invalid_string')
+        return self.unpack(address + 0x14, f'<{length * 2}s')[0].decode('utf-16-le') if length else ''
+
+    def list_pointer_array(self, address, limit=4096):
+        self.expect(address, 'UnorderedArray`1')
+        header = self.unpack(address + 0x10, '<Q8xi')
+        array, count = header
+        capacity = self.unpack(array + 0x18, '<Q')[0] if array else 0
+        if not 0 <= count <= min(capacity, limit):
+            raise PcReadError('invalid_unit_count')
+        items = self.unpack(array + 0x20, f'<{count}Q') if count else ()
+        if header != self.unpack(address + 0x10, '<Q8xi'):
+            raise PcReadError('unit_list_changed')
+        return items
+
+    def list_size(self, address, expected='List`1'):
+        self.expect(address, expected)
+        items, size = self.unpack(address + 0x10, '<Qi')
+        capacity = self.unpack(items + 0x18, '<Q')[0] if items else 0
+        if not 0 <= size <= min(capacity, 50000):
+            raise PcReadError('invalid_list_size')
+        return size
+
+    def list_records(self, address, fmt, limit, expected='List`1'):
+        if not address:
+            return ()
+        self.expect(address, expected)
+        head = self.unpack(address + 0x10, '<Qii')
+        array, count, _ = head
+        capacity = self.unpack(array + 0x18, '<Q')[0] if array else 0
+        if not 0 <= count <= min(capacity, limit):
+            raise PcReadError('invalid_list_size')
+        raw = self.read(array + 0x20, count * struct.calcsize(fmt)) if count else b''
+        if raw is None or head != self.unpack(address + 0x10, '<Qii'):
+            raise PcReadError('list_changed')
+        return tuple(struct.iter_unpack(fmt, raw))
+
+    def reference_array(self, address, name, limit):
+        if not address:
+            return ()
+        self.expect(address, name)
+        count = self.unpack(address + 0x18, '<Q')[0]
+        if not count <= limit:
+            raise PcReadError('invalid_array_size')
+        return self.unpack(address + 0x20, f'<{count}Q') if count else ()
+
+
+class PcDomainReader:
+    def __init__(self, memory, profile, *, stage_type_slot=None, handbook_type_slot=None, unity=None):
+        self.memory = PcMemoryView(memory)
+        self.profile = profile
+        self._layouts = {}
+        self._typed_memory = MemoryAccess(self.memory, self.memory)
+        self._detail_reader = PcDetails(self.memory, self._typed_memory, self._fields)
+        self._handbook = (PcHandbook(self.memory, self._typed_memory, handbook_type_slot)
+                          if handbook_type_slot is not None else None)
+        self._action_reader = None
+        self._spawn_plan = PcSpawnPlan(self.memory, self._fields)
+        self._damage_tracker = None
+        self._pending_damage = None
+        self._battle = None
+        self._frame = None
+        self._tracker_by_role = {}
+        self._row_ids = {'enemy': {}, 'character': {}}
+        self._pending_ids = {}
+        self._row_sequence = 0
+        self._roster_generation = None
+        self._live_enemies = {}
+        self._departed = {}
+        self._map_cache = None
+        self._paths = None
+        self._stage_type_slot = stage_type_slot
+        self._unity = unity
+        self._deploy = DeployTrackerReader(self.memory)
+        self._deploy._channel = self.memory  # Use the same guarded list decoder without a guest socket.
+
+    def _fields(self, structure, address, **types):
+        key = structure, tuple(types.items())
+        if key not in self._layouts:
+            self._layouts[key] = PcFieldLayout.from_profile(self.profile, structure, types)
+        return self._layouts[key].read(self.memory, address)
+
+    def _offset(self, structure, field):
+        return int(self.profile['classes'][structure][field], 0)
+
+    def sample(self, clock, static_fields, policy, predict_count, detail_requests=None):
+        if self._battle != clock.identity or (self._frame is not None and clock.frame < self._frame):
+            self._battle = clock.identity
+            self._tracker_by_role.clear()
+            self._row_ids = {'enemy': {}, 'character': {}}
+            self._row_sequence = 0
+            self._live_enemies.clear()
+            self._departed.clear()
+            self._map_cache = None
+            self._paths = None
+            self._spawn_plan.reset()
+            self._damage_tracker = None
+        self._frame = clock.frame
+        result = {}
+        self._pending_ids = {}
+        self._pending_damage = None
+
+        def collect(topic, action):
+            try:
+                result[topic] = {'value': action(), 'reason': ''}
+            except (OSError, ValueError, KeyError, DeploymentReadError, ReadFailure) as error:
+                reason = str(error) if isinstance(error, (PcReadError, ReadFailure)) else 'read_failed'
+                result[topic] = {'value': None, 'reason': reason}
+
+        bc = clock.identity[0]
+        collected = policy.collected_ids
+        if any(key.startswith('enemy.') for key in collected):
+            collect('enemies', lambda: self._units(bc, 'enemy', policy, clock, static_fields))
+        if any(key.startswith('character.') for key in collected):
+            collect('characters', lambda: self._characters(bc, policy, clock, static_fields))
+        if detail_requests:
+            for domain, topic in (('enemy', 'enemies'), ('character', 'characters')):
+                name = domain + '_detail'
+                request = detail_requests.get(name, {})
+                read = result.get(topic, {})
+                if request.get('rateHz') and read.get('value') is not None:
+                    collect(name, lambda: self._details(bc, domain, request, policy))
+                elif request.get('rateHz'):
+                    result[name] = {'value': None, 'reason': read.get('reason') or 'missing_live_units'}
+                elif name in detail_requests:
+                    result[name] = {'value': {}, 'reason': ''}
+        if any(policy.enabled(key) for key in ('stage.squad', 'deploy.events', 'deploy.journal')):
+            self._deploy.set_capture_policy(policy)
+            collect('deployment', lambda: self._operations(bc, clock.level_id, policy))
+        if policy.enabled('stage.stage'):
+            collect('stage_info', lambda: self._stage_info(clock.identity[1], clock.level_id))
+        if policy.enabled('deploy.journal'):
+            collect('journal', lambda: self._journal(bc, clock.level_id))
+        if policy.enabled('stage_global.totalEnemies'):
+            collect('total_enemies', lambda: self._total_enemies(bc))
+        for name in _PC_COUNTERS:
+            if policy.enabled('stage_global.' + name):
+                collect(name, lambda name=name: self._counter(bc, name))
+        if policy.enabled('stage_global.mode'):
+            collect('mode', lambda: self._mode(bc))
+        wave_fields = {key for key in WAVE_FIELDS if policy.enabled('stage_global.' + key)}
+        spawn_demand = policy.enabled('enemy.spawn_wait')
+        demands = wave_fields | ({'currentWave', 'nextWave', 'nextWaveEnemies', 'waveGate'} if spawn_demand else set())
+        wave_reader = None
+        if self._unity is not None and demands:
+            def capture_waves():
+                nonlocal wave_reader
+                wave_reader = WaveStateReader(self._typed_memory, bc, self._scheduler(bc),
+                    lifecycle_verified=True, coroutine_types=_PC_WAVE_TYPES)
+                return wave_reader.sample(demand=demands)
+
+            collect('waves', capture_waves)
+        if spawn_demand:
+            waves = result.get('waves', {}).get('value') or {}
+            collect('enemy_spawn_plan', lambda: self._spawn_plan.read(self._scheduler(bc), clock, waves, policy,
+                                                                      wave_reader=wave_reader))
+        if policy.enabled('stage_global.mapId'):
+            collect('mapId', lambda: self.memory.read_ustring(
+                self._fields('LevelDataFields', clock.identity[1], MAP_ID='u64')['MAP_ID']) or None)
+        if policy.enabled('stage_global.map'):
+            collect('map', lambda: self._map(clock.identity[1]))
+        if policy.enabled('stage_global.mapRuntime') and result.get('map', {}).get('value') is not None:
+            collect('mapRuntime', lambda: self._map_runtime(bc, result['map']['value']))
+        if any(key.startswith('rng.') for key in collected):
+            collect('rng', lambda: self._rng(static_fields, policy, predict_count))
+        if policy.enabled('battle.isPaused') or policy.enabled('stage_global.isPaused'):
+            collect('pause', lambda: self._paused(bc))
+        if self._unity is not None and (policy.enabled('battle.timeScale') or policy.enabled('stage_global.timeScale')):
+            collect('timeScale', lambda: self._unity.time_scale(self._typed_memory))
+        return result
+
+    def accept_frame(self, clock, domains, policy):
+        """Only a completed frame may advance row identity and the enemy roster."""
+        self._row_ids.update(self._pending_ids)
+        self._accept_damage(domains, policy)
+        plan = domains.get('enemy_spawn_plan', {}).get('value')
+        if plan is not None:
+            self._spawn_plan.accept(plan[1])
+        elif not policy.enabled('enemy.spawn_wait'):
+            self._spawn_plan.accept({})
+        if self._roster_generation != policy.generation:
+            self._roster_generation = policy.generation
+            self._live_enemies.clear()
+            self._departed.clear()
+        reading = domains.get('enemies', {})
+        rows = reading.get('value')
+        if rows is None or not any(policy.enabled('enemy.' + key) for key in ('life_status', 'end_reason', 'end_frame')):
+            return
+
+        current, terminal = {}, {}
+        for values, usable in rows:
+            row_id = values['id']
+            if values.get('alive') is False:
+                terminal[row_id] = (values, usable)
+            else:
+                current[row_id] = (values, usable, clock.frame)
+        reading['value'] = [(values, usable) for values, usable, _ in current.values()]
+        newly_departed = (self._live_enemies.keys() - current.keys()) | (terminal.keys() - self._departed.keys())
+        for row_id in sorted(newly_departed):
+            observed, observed_fields = terminal.get(row_id, ({}, set()))
+            previous, previous_fields, source_frame = self._live_enemies.get(
+                row_id, (observed, observed_fields, clock.frame))
+            last = {**previous, 'alive': False, 'lifecycle': 'departed', 'endFrame': clock.frame}
+            valid = set(previous_fields) | {'life_status', 'end_frame', 'end_reason'}
+            reason_code = observed.get('finishReason')
+            state_id = observed.get('action', {}).get('state_id')
+            reason = {gs.EnemyState.DEAD: 'death', gs.EnemyState.REACH_EXIT: 'reach_exit'}.get(state_id)
+            last['endReason'] = reason or (f'finish_{reason_code}' if reason_code else 'departed')
+            if 'finish_reason' in observed_fields:
+                last['finishReason'] = reason_code
+                valid.add('finish_reason')
+            else:
+                last.pop('finishReason', None)
+                valid.discard('finish_reason')
+            if 'pathing' in last:
+                last['pathing'] = {**last['pathing'], 'available': False, 'historical': True, 'reason': 'departed'}
+            self._departed[row_id] = last, valid, source_frame
+        while len(self._departed) > 4096:
+            self._departed.pop(next(iter(self._departed)))
+        reading['departures'] = list(self._departed.values())
+        self._live_enemies = current
+
+    def _units(self, bc, domain, policy, clock=None, static_fields=None):
+        m = self.memory
+        manager = self._fields('BattleControllerFields', bc, UNIT_MANAGER='u64')['UNIT_MANAGER']
+        m.expect(manager, 'UnitManager')
+        container_field = 'ENEMIES' if domain == 'enemy' else 'CHARACTERS'
+        container = self._fields('UnitManagerFields', manager, **{container_field: 'u64'})[container_field]
+        objects = m.list_pointer_array(container)
+        collected = policy.collected_ids
+        attr_count = self.profile['enums']['AttributeType']['E_NUM']
+        attribute_ids = [index for index in range(attr_count) if f'{domain}.attr_{index}' in collected]
+        status = policy.enabled(f'{domain}.abnormal_status')
+        immunity = policy.enabled(f'{domain}.immune_status')
+        source = {'ID': 'u64', 'M_RESPAWN_CNT': 'i32'}
+        options = {'hp': ('M_HP', 'i64'), 'es': ('M_ES', 'i64')}
+        if domain == 'enemy':
+            options['coordinates_extra'] = ('M_DIRECTION', 'i32')
+            if any(policy.enabled('enemy.' + key) for key in ('life_status', 'finish_reason', 'end_reason', 'end_frame')):
+                source['FINISH_REASON'] = 'i32'
+        else:
+            options['direction'] = ('M_DIRECTION', 'i32')
+            if policy.enabled('character.sp'):
+                source['MAX_SP'] = 'i32'
+            if policy.enabled('character.alive') or policy.enabled('character.deployment'):
+                source['FINISH_REASON'] = 'i32'
+            if policy.enabled('character.buff_count'):
+                source['BUFF_CONTAINER'] = 'u64'
+        if attribute_ids or status or immunity:
+            source['M_ATTRIBUTES'] = 'u64'
+        elements = ('ep_capacity', 'ep_sanity', 'ep_water', 'ep_fire', 'ep_dark', 'ep_anger')
+        ep_fields = {index: key for index, key in enumerate(elements) if policy.enabled(f'{domain}.{key}')}
+        if ep_fields:
+            source['M_EP_ARRAY'] = 'u64'
+        if policy.enabled(f'{domain}.ep_break'):
+            source['M_EP_CONTROLLER'] = 'u64'
+        if policy.enabled(f'{domain}.shield'):
+            source['M_SHIELD_CONTROLLER'] = 'u64'
+        timing = clock is not None and any(policy.enabled(f'{domain}.{k}') for k in ACTION_FIELDS)
+        if policy.enabled(f'{domain}.action_state') or timing:
+            source['M_STATE_MACHINE'] = 'u64'
+        frame_delta = None
+        if timing and policy.enabled(f'{domain}.remaining_time'):
+            raw_delta = m.read(static_fields + gs.BattleControllerStaticFields.DELTA_PLAY_TIME_FP, 8)
+            if raw_delta is not None:
+                delta = struct.unpack('<q', raw_delta)[0] / 2**32
+                if 0 < delta <= 1.0:
+                    frame_delta = delta
+        for field, (name, kind) in options.items():
+            if policy.enabled(f'{domain}.{field}'):
+                source[name] = kind
+        rows, identities = [], {}
+        codes = {}
+        if domain == 'enemy' and objects and self._handbook is not None and policy.enabled('enemy.code'):
+            try:
+                codes = self._handbook.codes()
+            except (ValueError, ReadFailure):
+                pass
+        for address in objects:
+            klass = m.read_klass_name(address)
+            if klass != ('Enemy' if domain == 'enemy' else 'Character'):
+                raise PcReadError('unit_kind_unverified')
+            data = self._fields('EntityFields', address, **source)
+            cid = m.read_ustring(data['ID'])
+            if not cid:
+                raise PcReadError('unit_identity_missing')
+            instance_uid = m.unpack(address + 0x18, '<I')[0]  # BObject.instanceUid
+            identity = address, cid, instance_uid, data['M_RESPAWN_CNT']
+            row_id = self._row_ids[domain].get(identity)
+            if row_id is None:
+                self._row_sequence += 1
+                row_id = f'pc-{domain}-{self._row_sequence}'
+            identities[identity] = row_id
+            values = {'id': row_id, 'enemyId' if domain == 'enemy' else 'characterId': cid}
+            usable = {'eid' if domain == 'enemy' else 'cid'}
+            if cid in codes and codes[cid]:
+                values['code'] = codes[cid]
+                usable.add('code')
+            if policy.enabled(f'{domain}.name'):
+                if domain == 'enemy':
+                    named = load_enemy_db().get(cid) or {}
+                    values['name'] = named.get('name') or cid
+                else:
+                    values['name'] = self._deploy._lookup_char_name(cid) or cid
+                usable.add('name')
+            for field, key, raw in (('hp', 'hp', 'M_HP'), ('es', 'elementShield', 'M_ES')):
+                if raw in data:
+                    values[key] = data[raw] / 2**32
+                    usable.add(field)
+            if 'FINISH_REASON' in data:
+                values.update(alive=data['FINISH_REASON'] == 0, finishReason=data['FINISH_REASON'])
+                if domain == 'enemy':
+                    if 'hp' in values:
+                        values['alive'] = values['alive'] and values['hp'] > 0
+                    values['lifecycle'] = 'active'
+                    usable.update(('life_status', 'finish_reason'))
+                else:
+                    usable.add('alive')
+            if 'M_DIRECTION' in data:
+                values['direction'] = data['M_DIRECTION']
+                if domain == 'character':
+                    usable.add('direction')
+            if data.get('M_ATTRIBUTES'):
+                self._attribute_fields(data['M_ATTRIBUTES'], attribute_ids, status, immunity, values, usable)
+            self._runtime_fields(address, domain, data, ep_fields, values, usable)
+            if 'MAX_SP' in data:
+                try:
+                    value = self._observed_fp(address + self._offset('EntityFields', 'M_SP'))
+                    if value is not None:
+                        values.update(sp=value, maxSp=data['MAX_SP'])
+                        usable.add('sp')
+                except PcReadError:
+                    pass
+            if 'BUFF_CONTAINER' in data:
+                try:
+                    values['buffCount'] = self._buff_count(address, data['BUFF_CONTAINER'])
+                    usable.add('buff_count')
+                except (PcReadError, OSError):
+                    pass
+            if domain == 'enemy':
+                if policy.enabled('enemy.coordinates_extra'):
+                    try:
+                        x, y = m.unpack(address + self._offset('EnemyFields', 'M_BLOCK_POSITION'), '<ff')
+                        row, col = m.unpack(address + self._offset('EnemyFields', 'ROUTE_SPAWN_POS'), '<ii')
+                        if math.isfinite(x) and math.isfinite(y):
+                            values.update(blockedPosition={'x': x, 'y': y}, spawnPosition={'x': col, 'y': row})
+                            usable.add('coordinates_extra')
+                    except PcReadError:
+                        pass
+                if policy.enabled('enemy.pos'):
+                    x, y = m.unpack(address + self._offset('EnemyFields', 'M_POS_IN_LAST_FRAME'), '<ff')
+                    if math.isfinite(x) and math.isfinite(y):
+                        values['position'] = {'x': x, 'y': y}
+                        usable.add('pos')
+                if self._unity is not None and policy.enabled('enemy.precise_pos'):
+                    try:
+                        values['precisePosition'] = self._unity.precise_position(self._typed_memory, address)
+                        usable.add('precise_pos')
+                    except ReadFailure:
+                        pass
+                if policy.enabled('enemy.skill'):
+                    try:
+                        predict = policy.enabled('enemy.next_action')
+                        values['skills'] = self._enemy_skills(address, for_prediction=predict)
+                        usable.add('skill')
+                        if predict:
+                            sp = self._observed_fp(address + self._offset('EntityFields', 'M_SP'))
+                            if sp is not None:
+                                values.setdefault('action', {})['sp'] = sp
+                    except (PcReadError, OSError):
+                        pass
+                if clock is not None and any(policy.enabled('enemy.' + key) for key in PATH_FIELDS.values()):
+                    if self._paths is None:
+                        self._paths = PcPathReader(m, self.profile)
+                    path = self._paths.capture(address, clock, static_fields, policy)
+                    if path and path.get('available'):
+                        values['pathing'] = path
+                        usable.update(key for key in PATH_FIELDS.values() if policy.enabled('enemy.' + key))
+            else:
+                self._character_fields(address, policy, values, usable)
+            if timing and 'action_state' in usable:
+                if self._action_reader is None:
+                    self._action_reader = PcActions(m, self._fields)
+                if policy.enabled(f'{domain}.remaining_time') and 'abnormal_status' in usable:
+                    try:
+                        self._add_status_timers(address, domain, values)
+                    except PcReadError:
+                        pass
+                try:
+                    action, evidence = self._action_reader.read(address, domain, data['M_STATE_MACHINE'],
+                                                                values, policy, clock, frame_delta)
+                    values['action'].update(action)
+                    usable.update(evidence)
+                except (ValueError, ReadFailure):
+                    pass
+            if instance_uid != m.unpack(address + 0x18, '<I')[0]:
+                raise PcReadError('unit_identity_changed')
+            rows.append((values, usable))
+        if (objects != m.list_pointer_array(container)
+                or container != self._fields('UnitManagerFields', manager, **{container_field: 'u64'})[container_field]
+                or manager != self._fields('BattleControllerFields', bc, UNIT_MANAGER='u64')['UNIT_MANAGER']):
+            raise PcReadError('unit_list_changed')
+        self._pending_ids[domain] = identities
+        return rows
+
+    def _details(self, bc, domain, request, policy):
+        result = {}
+        selected = request.get('ids', ())
+        scope_all = request.get('scopeAll', False)
+        demand = {key for key in ('talents', 'dynamicAbilities', 'equipment', 'attackRange', 'globalBuffs',
+                                  'specialShield') if policy.enabled(domain + '_detail.' + key)}
+        for (address, unit_id, instance_uid, _), row_id in self._pending_ids.get(domain, {}).items():
+            if not scope_all and row_id not in selected:
+                continue
+            values = {}
+            raw = policy.enabled(domain + '_detail.rawAttributes')
+            cached = policy.enabled(domain + '_detail.attributes')
+            if raw or cached:
+                try:
+                    attributes = self._fields('EntityFields', address, M_ATTRIBUTES='u64')['M_ATTRIBUTES']
+                    self.memory.expect(attributes, 'Attributes')
+                    for needed, source, name in ((raw, 'M_RAW_DATA', 'rawAttributes'),
+                                                  (cached, 'M_CACHED_DATA', 'attributes')):
+                        if not needed:
+                            continue
+                        try:
+                            pointer = self._fields('AttributesFields', attributes, **{source: 'u64'})[source]
+                            values[name] = self._attribute_array(pointer, range(self.profile['enums']['AttributeType']['E_NUM']))
+                        except PcReadError:
+                            pass
+                except PcReadError:
+                    pass
+            show_buffs = policy.enabled(domain + '_detail.buffs')
+            buffs = None
+            if show_buffs or domain == 'enemy' and 'specialShield' in demand:
+                try:
+                    buffs = self._active_buffs(address)
+                    if show_buffs:
+                        values['buffs'] = buffs
+                except (PcReadError, ReadFailure):
+                    pass
+            values.update(self._detail_reader.read(bc, address, unit_id, domain, demand, buffs))
+            if instance_uid != self.memory.unpack(address + 0x18, '<I')[0]:
+                continue
+            result[row_id] = values
+        return result
+
+    def _buff_count(self, entity, container):
+        internal = self._buff_list(entity, container)
+        return self.memory.list_size(internal) if internal else 0
+
+    def _buff_list(self, entity, container):
+        if not container:
+            return 0
+        m = self.memory
+        m.expect(container, 'BuffContainer')
+        if m.pointer(container + 0x10) != entity:
+            raise PcReadError('object_identity_mismatch')
+        double = self._fields('BuffContainerFields', container, M_BUFFS='u64')['M_BUFFS']
+        if not double:
+            return 0
+        m.expect(double, 'SortedDoubleBufferedBuffList')
+        return m.pointer(double + 0x10)
+
+    def _active_buffs(self, entity):
+        m = self.memory
+        container = self._fields('EntityFields', entity, BUFF_CONTAINER='u64')['BUFF_CONTAINER']
+        internal = self._buff_list(entity, container)
+        if not internal:
+            return []
+        count = m.list_size(internal)
+        if count > 512:
+            raise PcReadError('invalid_buff_count')
+        array = m.pointer(internal + 0x10)
+        items = m.unpack(array + 0x20, '<' + 'Q8x' * count) if count else ()
+        result = []
+        for buff in items:
+            m.expect_derived(buff, 'Buff')
+            if m.pointer(buff + 0x10) != container:
+                raise PcReadError('object_identity_mismatch')
+            data = self._fields('BuffFields', buff, KEY='u64', OVERRIDE_KEY='u64', EFFECT_KEY='u64',
+                                INSTANCE_UID='u32', PRIORITY='i32', M_STACK_CNT='i32', M_TRIGGER_CNT='i32',
+                                M_MAX_VALID_STACK_CNT='i32', M_LIFE_TIME='i64', M_REMAINING_TIME='i64',
+                                M_EXISTING_TIME='i64', IS_FINISHED='u8', IS_VALID='u8', IS_ACTUALLY_ENABLED='u8',
+                                IS_EP_BREAK_BUFF='u8', HAS_SHIELD='u8', SHIELD_MASK='i32', M_BLACKBOARD='u64')
+            flags = {k: data[k] for k in ('IS_FINISHED', 'IS_VALID', 'IS_ACTUALLY_ENABLED', 'IS_EP_BREAK_BUFF', 'HAS_SHIELD')}
+            if any(value not in (0, 1) for value in flags.values()):
+                raise PcReadError('invalid_buff_state')
+            board = data['M_BLACKBOARD']
+            result.append({'key': m.read_ustring(data['KEY']), 'override_key': m.read_ustring(data['OVERRIDE_KEY']),
+                'effect_key': m.read_ustring(data['EFFECT_KEY']), 'instance_uid': data['INSTANCE_UID'],
+                'priority': data['PRIORITY'], 'stack_count': data['M_STACK_CNT'], 'trigger_count': data['M_TRIGGER_CNT'],
+                'max_valid_stack_count': data['M_MAX_VALID_STACK_CNT'], 'life_time': data['M_LIFE_TIME'] / 2**32,
+                'remaining_time': data['M_REMAINING_TIME'] / 2**32, 'existing_time': data['M_EXISTING_TIME'] / 2**32,
+                'finished': bool(flags['IS_FINISHED']), 'valid': bool(flags['IS_VALID']),
+                'enabled': bool(flags['IS_ACTUALLY_ENABLED']), 'ep_break_buff': bool(flags['IS_EP_BREAK_BUFF']),
+                'has_shield': bool(flags['HAS_SHIELD']), 'shield_mask': data['SHIELD_MASK'],
+                'blackboard': read_boards(self._typed_memory, (board,), runtime=True)[board] or []})
+        if (internal != self._buff_list(entity, container) or array != m.pointer(internal + 0x10)
+                or count != m.list_size(internal)):
+            raise PcReadError('buff_list_changed')
+        return result
+
+    def _add_status_timers(self, entity, domain, values):
+        flags = [i for i, count in enumerate(values['abnormalFlags'][:64]) if count > 0]
+        combos = [i for i, count in enumerate(values['abnormalCombos'][:64]) if count > 0]
+        if not (flags or combos):
+            return
+        m = self.memory
+        container = self._fields('EntityFields', entity, BUFF_CONTAINER='u64')['BUFF_CONTAINER']
+        listing = self._buff_list(entity, container)
+        by_status = {}
+        for (buff,) in m.list_records(listing, '<Q8x', 512):
+            m.expect_derived(buff, 'Buff')
+            if m.pointer(buff + 0x10) != container:
+                raise PcReadError('object_identity_mismatch')
+            data = self._fields('BuffFields', buff, M_LIFE_TIME='i64', M_REMAINING_TIME='i64',
+                IS_FINISHED='u8', IS_VALID='u8', IS_ACTUALLY_ENABLED='u8',
+                ABNORMAL_FLAG_MASK='u64', ABNORMAL_COMBO_MASK='u64')
+            if (data['IS_FINISHED'], data['IS_VALID'], data['IS_ACTUALLY_ENABLED']) != (0, 1, 1):
+                continue
+            times = data['M_LIFE_TIME'] / 2**32, data['M_REMAINING_TIME'] / 2**32
+            for kind, indices, mask in (('flag', flags, data['ABNORMAL_FLAG_MASK']),
+                                        ('combo', combos, data['ABNORMAL_COMBO_MASK'])):
+                for index in indices:
+                    if mask & (1 << index):
+                        by_status.setdefault(f'{kind}:{index}', []).append(times)
+        if listing != self._buff_list(entity, container):
+            raise PcReadError('buff_list_changed')
+        timers = project_status_timers(by_status)
+        values['statusTimers'] = timers
+        primary = ({gs.EnemyState.STUN: 'flag:0', gs.EnemyState.FROZEN: 'flag:16',
+                    gs.EnemyState.LEVITATE: 'flag:25', gs.EnemyState.PALSY: 'flag:39'} if domain == 'enemy' else
+                   {gs.CharacterState.STUN: 'flag:0', gs.CharacterState.FROZEN: 'flag:16',
+                    gs.CharacterState.DOZE: 'flag:43'})
+        action = values['action']
+        timer = timers.get(primary.get(action['state_id'])) or timers.get('combo:0')
+        if timer and timer['remaining'] is not None:
+            action['status_remaining'] = timer['remaining']
+
+    def _characters(self, bc, policy, clock=None, static_fields=None):
+        rows = self._units(bc, 'character', policy, clock, static_fields)
+        if not policy.group_enabled('character', 'damage'):
+            return rows
+        try:
+            battle_stats, stats = self._character_stats(bc)
+        except (PcReadError, OSError):
+            return rows
+        sampled_damage = {}
+        for values, usable in rows:
+            cid = values['characterId']
+            entry = stats.get(cid)
+            if entry:
+                try:
+                    self._damage_fields(entry, policy, values, usable)
+                    if 'damage_total' in usable:
+                        sampled_damage[cid] = values['damageTotal']
+                except (PcReadError, OSError):
+                    pass
+        if policy.enabled('character.global_total_damage') or policy.enabled('character.unattributed_damage'):
+            try:
+                for cid in stats.keys() - sampled_damage.keys():
+                    values, usable = {}, set()
+                    self._damage_fields(stats[cid], policy, values, usable)
+                    if 'damage_total' not in usable:
+                        raise PcReadError('damage_attribution_unavailable')
+                    sampled_damage[cid] = values['damageTotal']
+                total = self.memory.unpack(battle_stats + 0xBC, '<f')[0]
+                if math.isfinite(total):
+                    self._pending_damage = total, sampled_damage
+            except PcReadError:
+                pass
+        return rows
+
+    def _accept_damage(self, domains, policy):
+        tracking = policy.enabled('character.unattributed_damage')
+        global_enabled = policy.enabled('character.global_total_damage')
+        if not tracking:
+            self._damage_tracker = None
+        if not (tracking or global_enabled) or self._pending_damage is None:
+            return
+        character_rows = domains.get('characters', {}).get('value')
+        if character_rows is None:
+            return
+        total, damage = self._pending_damage
+        snapshots = {cid: {'damage_total': amount} for cid, amount in damage.items()}
+        observed, unattributed = 0.0, 0.0
+        if tracking:
+            enemy_rows = domains.get('enemies', {}).get('value')
+            if enemy_rows is None or any('hp' not in fields or values.get('maxHp') is None
+                                         for values, fields in enemy_rows):
+                return
+            if self._damage_tracker is None:
+                self._damage_tracker = CharacterReader(EnemyReader(mc=self.memory))
+            tracker = self._damage_tracker
+            enemies = [SimpleNamespace(addr=int(values['id'].rsplit('-', 1)[1]), hp=values['hp'],
+                       max_hp=values['maxHp'], lifecycle='departed' if values.get('alive') is False else 'active')
+                       for values, _ in enemy_rows]
+            tracker._update_unattributed_tracking(True, enemies, max(abs(total), sum(damage.values())))
+            observed = tracker._observed_enemy_damage_total
+            unattributed = tracker._committed_unattributed_damage
+        summary = CharacterReader._make_global_damage_summary(total, snapshots, observed, unattributed, tracking)
+        values, usable = {}, set()
+        if global_enabled:
+            values['globalDamageSummary'] = summary.global_total_damage
+            usable.add('global_total_damage')
+        if tracking:
+            values['unattributedDamage'] = summary.unattributed_damage_total
+            usable.add('unattributed_damage')
+        for row, fields in character_rows:
+            row.update(values)
+            fields.update(usable)
+        domains['character_damage_summary'] = {'value': ({'id': 'pc-global-damage', 'characterId': summary.cid,
+            'name': summary.name, **values}, {'cid', 'name', *usable}), 'reason': ''}
+
+    def _character_stats(self, bc):
+        m = self.memory
+        logger = self._fields('BattleControllerFields', bc, M_LOGGER='u64')['M_LOGGER']
+        m.expect(logger, 'BattleLogger')
+        if m.pointer(logger + 0x18) != bc:
+            raise PcReadError('object_identity_mismatch')
+        stats = m.pointer(logger + 0x30)
+        m.expect(stats, 'BattleStats')
+        dictionary = m.pointer(stats + 0x30)
+        count = m.list_size(dictionary, 'ListDict`2')
+        if count > 256:
+            raise PcReadError('invalid_stats_count')
+        if not count:
+            return stats, {}
+        items = m.pointer(dictionary + 0x10)
+        pairs = m.unpack(items + 0x20, f'<{count * 2}Q')
+        result = {}
+        for index in range(0, len(pairs), 2):
+            key, value = pairs[index:index + 2]
+            m.expect(value, 'CharAdvancedStats')
+            result[m.read_ustring(key)] = value
+        if items != m.pointer(dictionary + 0x10) or count != m.list_size(dictionary, 'ListDict`2'):
+            raise PcReadError('stats_list_changed')
+        return stats, result
+
+    def _primitive_list(self, address, fmt):
+        if not address:
+            return None
+        count = self.memory.list_size(address)
+        if count > 32:
+            raise PcReadError('invalid_stats_count')
+        items = self.memory.pointer(address + 0x10)
+        return self.memory.unpack(items + 0x20, f'<{count}{fmt}') if count else ()
+
+    def _damage_fields(self, stats, policy, values, usable):
+        m = self.memory
+        by_kind = {'physical': 1, 'magical': 2, 'pure': 3, 'element': 5}
+        if policy.enabled('character.damage_range'):
+            ends = [abs(value) for value in m.unpack(stats + 0x10, '<ff')]
+            if all(math.isfinite(value) for value in ends):
+                values['damageRange'] = {'min': min(ends), 'max': max(ends)}
+                usable.add('damage_range')
+        damage_total = policy.enabled('character.damage_total')
+        if damage_total or policy.enabled('character.healing_total') or any(
+                policy.enabled('character.damage_' + kind) for kind in by_kind):
+            raw = self._primitive_list(m.pointer(stats + 0x38), 'f')
+            if raw is not None and len(raw) == 6 and all(math.isfinite(value) for value in raw):
+                damage = {kind: max(0., raw[index]) for kind, index in by_kind.items()}
+                fields = {kind: value for kind, value in damage.items() if policy.enabled('character.damage_' + kind)}
+                if fields:
+                    values['damageByType'] = fields
+                    usable.update('damage_' + kind for kind in fields)
+                if damage_total:
+                    total = sum(damage.values())
+                    fallback = m.unpack(stats + 0x20, '<f')[0] if total == 0 else 0
+                    if math.isfinite(fallback):
+                        values['damageTotal'] = total or max(0., -fallback)
+                        usable.add('damage_total')
+                if policy.enabled('character.healing_total'):
+                    values['healingTotal'] = max(0., raw[4])
+                    usable.add('healing_total')
+        if policy.enabled('character.element_output_total') or policy.enabled('character.element_output_by_type'):
+            raw = self._primitive_list(m.pointer(stats + 0x28), 'f')
+            if raw is not None and len(raw) == 5 and all(math.isfinite(value) for value in raw):
+                values.update(elementOutputTotal=sum(map(abs, raw)),
+                              elementOutputByType={index: abs(value) for index, value in enumerate(raw, 1)})
+                usable.update(('element_output_total', 'element_output_by_type'))
+        if policy.enabled('character.element_break_count'):
+            raw = self._primitive_list(m.pointer(stats + 0x30), 'i')
+            if raw is not None and len(raw) == 5 and all(value >= 0 for value in raw):
+                values['elementBreakCount'] = dict(enumerate(raw, 1))
+                usable.add('element_break_count')
+
+    def _enemy_skills(self, entity, *, for_prediction=False):
+        m = self.memory
+        links = self._fields('EnemyFields', entity, M_SKILLS='u64', M_ALL_SKILLS='u64')
+        active, all_skills = links['M_SKILLS'], links['M_ALL_SKILLS']
+        active_count = m.list_size(active) if active else 0
+        active_items = m.pointer(active + 0x10) if active_count else 0
+        total_count = 0
+        if all_skills:
+            m.expect(all_skills, 'EnemySkill[]')
+            total_count = m.unpack(all_skills + 0x18, '<Q')[0]
+        if max(total_count, active_count) > 32:
+            raise PcReadError('invalid_skill_count')
+        active_items = m.unpack(active_items + 0x20, f'<{active_count}Q') if active_count else ()
+        all_items = m.unpack(all_skills + 0x20, f'<{total_count}Q') if total_count else ()
+        rows = []
+        for obj in dict.fromkeys((*active_items, *all_items)):
+            m.expect(obj, 'EnemySkill')
+            skill = self._fields('EnemySkillFields', obj, OWNER='u64', DATA='u64', M_COOLDOWN_TIMER='u64',
+                                 M_TRIGGER_CNT='i32', MAX_TRIGGER_TIME='i32', M_SP_COST='i32')
+            if skill['OWNER'] != entity:
+                raise PcReadError('object_identity_mismatch')
+            m.expect(skill['DATA'], 'ESkillData')
+            data = self._fields('ESkillDataFields', skill['DATA'], PREFAB_KEY='u64', PRIORITY='i32')
+            m.expect(skill['M_COOLDOWN_TIMER'], 'PeriodicTimer')
+            timer = self._fields('PeriodicTimerFields', skill['M_COOLDOWN_TIMER'],
+                                 M_PERIOD_TIME='i64', M_REMAINING_TIME='i64')
+            row = {'name': m.read_ustring(data['PREFAB_KEY']), 'priority': data['PRIORITY'],
+                         'period': timer['M_PERIOD_TIME'] / 2**32,
+                         'remaining': timer['M_REMAINING_TIME'] / 2**32,
+                         'trigger_count': skill['M_TRIGGER_CNT'], 'max_triggers': skill['MAX_TRIGGER_TIME'],
+                         'sp_cost': skill['M_SP_COST']}
+            if for_prediction:
+                try:
+                    row.update(self._enemy_skill_rule(entity, obj, obj in active_items))
+                except PcReadError:
+                    pass
+            rows.append(row)
+        return rows
+
+    def _enemy_skill_rule(self, entity, skill, enabled):
+        m = self.memory
+        family, trigger, check_parent = m.unpack(skill + 0x18, '<i4xQB')
+        ignore_silence = m.unpack(skill + 0x38, '<B')[0]
+        parent = m.pointer(skill + 0x78)
+        if check_parent not in (0, 1) or ignore_silence not in (0, 1) or family & ~31:
+            raise PcReadError('invalid_enemy_skill_rule')
+        if parent:
+            m.expect_derived(parent, 'UnitMode')
+        rule = dict(family_mask=family, check_parent_active=bool(check_parent), parent_mode_addr=parent,
+                    ignore_silence=bool(ignore_silence), is_enabled=enabled, has_trigger=bool(trigger), skill_addr=skill)
+        if trigger:
+            m.expect_derived(trigger, 'TargetTrigger')
+            rule['trigger_type'] = m.read_klass_name(trigger)
+            if rule['trigger_type'] == 'SpTrigger':
+                kind, limit, compare, owner = m.unpack(trigger + 0x20, '<ifi4xQ')
+                if owner == entity and math.isfinite(limit):
+                    rule.update(trigger_value_type=kind, trigger_value=limit, trigger_compare_type=compare)
+            elif rule['trigger_type'] == 'AlwaysTrigger':
+                rule.update(trigger_ready=True, trigger_reason='AlwaysTrigger')
+        return rule
+
+    def _character_fields(self, address, policy, values, usable):
+        m = self.memory
+        if policy.enabled('character.pos'):
+            try:
+                tile = self._fields('CharacterFields', address, ROOT_TILE='u64')['ROOT_TILE']
+                m.expect_derived(tile, 'Tile')
+                graphic = m.pointer(tile + 0x30)
+                m.expect_derived(graphic, 'TileGraphic')
+                if graphic == m.pointer(tile + 0x30):
+                    row, col = m.unpack(graphic + 0x20, '<ii')
+                    values['position'] = {'row': row, 'col': col, 'x': col, 'y': row}
+                    usable.add('pos')
+            except (PcReadError, OSError):
+                pass
+        if policy.enabled('character.blocked'):
+            try:
+                count, volume = self._character_blocking(address)
+                values.update(blockedCount=count, blockedVolume=volume)
+                usable.add('blocked')
+            except PcReadError:
+                pass
+        if policy.enabled('character.skill'):
+            try:
+                values['skill'] = self._character_skill(address, values.get('sp'), values.get('maxSp'))
+                usable.add('skill')
+            except PcReadError:
+                pass
+        if policy.enabled('character.deployment') and 'finishReason' in values:
+            try:
+                deployment = self._fields('CharacterFields', address, DEPLOY_COST_THIS_TIME='i32', CARD_UID='u32')
+                values['deployment'] = {'deploy_cost_this_time': deployment['DEPLOY_COST_THIS_TIME'],
+                                        'card_uid': deployment['CARD_UID']}
+                usable.add('deployment')
+            except OSError:
+                pass
+        requested = {}
+        groups = {'kind': {'IS_TOKEN': 'u8'}, 'profession': {'PROFESSION': 'i32'},
+                  'level': {'LEVEL': 'i32', 'EVOLVE_PHASE': 'i32'},
+                  'identity': {'UNIQUE_ID': 'u32', 'POTENTIAL_RANK': 'i32', 'FAVOR_BATTLE_PHASE': 'i32',
+                               'RARITY': 'i32', 'IS_ASSIST': 'u8', 'IS_PREDEFINED': 'u8', 'IS_HIDDEN': 'u8',
+                               'TEAM_KEY': 'u64', 'NATION_ID': 'u64', 'GROUP_ID': 'u64', 'TEAM_ID': 'u64',
+                               'TOKEN_OR_HOST_KEY': 'u64', 'TOKEN_OR_HOST_UID': 'u32'}}
+        for field, types in groups.items():
+            if policy.enabled(f'character.{field}'):
+                requested.update(types)
+        if not requested:
+            return
+        try:
+            data = self._fields('CharacterFields', address, DATA='u64')['DATA']
+            m.expect(data, 'BattleCharacterData')
+            fields = self._fields('BattleCharacterDataFields', data, **requested)
+            if 'IS_TOKEN' in fields and fields['IS_TOKEN'] in (0, 1):
+                values['kind'] = 'token' if fields['IS_TOKEN'] else 'operator'
+                usable.add('kind')
+            if 'PROFESSION' in fields:
+                values['profession'] = fields['PROFESSION']
+                usable.add('profession')
+            if 'LEVEL' in fields:
+                values['level'] = {'level': fields['LEVEL'], 'elite': fields['EVOLVE_PHASE']}
+                usable.add('level')
+            if 'UNIQUE_ID' in fields:
+                values['identity'] = {name.lower(): m.read_ustring(fields[name]) if kind == 'u64'
+                                      else bool(fields[name]) if kind == 'u8' else fields[name]
+                                      for name, kind in groups['identity'].items()}
+                values['identity']['favor_phase'] = values['identity'].pop('favor_battle_phase')
+                usable.add('identity')
+        except (PcReadError, OSError):
+            pass
+
+    def _character_blocking(self, address):
+        m = self.memory
+        block = self._fields('CharacterFields', address, BLOCK_MANAGER='u64')['BLOCK_MANAGER']
+        if not block:
+            return 0, 0
+        m.expect(block, 'BlockManager')
+        manager = self._fields('BlockManagerFields', block, BLOCKED_ENEMY_MANAGER='u64')['BLOCKED_ENEMY_MANAGER']
+        if not manager:
+            return 0, 0
+        m.expect(manager, 'BlockedEnemyManager')
+        fields = self._fields('BlockedEnemyManagerFields', manager, TOTAL_VOLUME='i32', BLOCKED_ENEMIES='u64')
+        enemies = fields['BLOCKED_ENEMIES']
+        count = m.list_size(enemies) if enemies else 0
+        if not 0 <= count <= 128 or fields['TOTAL_VOLUME'] < 0:
+            raise PcReadError('invalid_blocking_state')
+        return count, fields['TOTAL_VOLUME']
+
+    def _character_skill(self, address, current_sp, max_sp):
+        # BasicSkill, SkillData and SpData layouts match the PC 2.8.01 dump.
+        m = self.memory
+        source = self._fields('CharacterFields', address, SKILL='u64', SKILL_DATA='u64')
+        skill, data = source['SKILL'], source['SKILL_DATA']
+        if not skill and not data:
+            return {}
+        bs, sd, spd = gs.BasicSkillFields, gs.SkillDataFields, gs.SpDataFields
+        m.expect_derived(skill, 'BasicSkill')
+        m.expect(data, 'SkillData')
+        if m.unpack(skill + bs.OWNER, '<QQ') != (address, data):
+            raise PcReadError('object_identity_mismatch')
+        result = {key: m.read_ustring(m.pointer(data + offset)) for key, offset in (
+            ('name', sd.NAME), ('skill_id', sd.SKILL_ID), ('range_id', sd.RANGE_ID),
+            ('icon_id', sd.ICON_ID), ('description', sd.DESCRIPTION), ('prefab_key', sd.PREFAB_KEY))}
+        skill_type, duration_type = m.unpack(data + sd.SKILL_TYPE, '<ii')
+        duration = m.unpack(data + sd.DURATION, '<f')[0]
+        if not math.isfinite(duration):
+            raise PcReadError('invalid_skill_duration')
+        result.update(type=skill_type, duration_type=duration_type, duration=duration,
+                      level=m.unpack(data + sd.LEVEL, '<i')[0], current_sp=current_sp, max_sp=max_sp)
+        sp = m.pointer(data + sd.SP_DATA)
+        if sp:
+            m.expect(sp, 'SpData')
+            result['sp'] = {'type': m.unpack(sp + spd.SP_TYPE, '<i')[0]}
+            for key, offset in (('max_charge', spd.MAX_CHARGE_TIME), ('cost', spd.SP_COST), ('init_sp', spd.INIT_SP)):
+                key_value, hidden, initialized = m.unpack(sp + offset, '<iiB')
+                if initialized == 1:
+                    result['sp'][key] = key_value ^ hidden
+        triggers, wait, early, overloaded, min_sp = m.unpack(skill + bs.TRIGGER_COUNT, '<i4xBBBxi')
+        if any(flag not in (0, 1) for flag in (wait, early, overloaded)):
+            raise PcReadError('invalid_skill_state')
+        runtime = {'class': m.read_klass_name(skill), 'trigger_count': triggers, 'wait_for_end': bool(wait),
+                   'early_finished': bool(early), 'overloaded': bool(overloaded), 'min_sp': min_sp,
+                   'max_triggers': m.unpack(skill + bs.MAX_TRIGGER_TIME, '<i')[0]}
+        ability = m.pointer(skill + bs.ABILITY)
+        if ability:
+            m.expect_derived(ability, 'Ability')
+            fields = self._fields('AbilityFields', ability, OWNER='u64', IS_CASTING='u8', CAST_START_FRAME='u32',
+                                  IS_ATTACHED='u8', FINISH_REASON='i32', COOLDOWN_TIMER='u64')
+            if fields['OWNER'] != address or any(fields[key] not in (0, 1) for key in ('IS_CASTING', 'IS_ATTACHED')):
+                raise PcReadError('object_identity_mismatch')
+            runtime.update(ability_class=m.read_klass_name(ability), casting=bool(fields['IS_CASTING']),
+                           cast_start_frame=fields['CAST_START_FRAME'], attached=bool(fields['IS_ATTACHED']),
+                           finish_reason=fields['FINISH_REASON'])
+            if fields['COOLDOWN_TIMER']:
+                m.expect(fields['COOLDOWN_TIMER'], 'PeriodicTimer')
+                timer = self._fields('PeriodicTimerFields', fields['COOLDOWN_TIMER'],
+                                     M_PERIOD_TIME='i64', M_REMAINING_TIME='i64')
+                runtime.update(cooldown_period=timer['M_PERIOD_TIME'] / 2**32,
+                               cooldown_remaining=timer['M_REMAINING_TIME'] / 2**32)
+        result['runtime'] = runtime
+        cost = result.get('sp', {}).get('cost', max_sp)
+        if cost is not None and current_sp is not None:
+            result['ready'] = cost > 0 and current_sp >= cost and not wait
+        if source != self._fields('CharacterFields', address, SKILL='u64', SKILL_DATA='u64'):
+            raise PcReadError('skill_changed')
+        return result
+
+    def _observed_fp(self, address):
+        key, hidden, initialized = self.memory.unpack(address, '<QQB')
+        return obscured_fp_to_float(key, hidden) if initialized == 1 and key else None
+
+    def _runtime_fields(self, address, domain, data, ep_fields, values, usable):
+        m = self.memory
+        for field, objects in (('shield', 'M_SHIELD_CONTROLLER'), ('ep_break', 'M_EP_CONTROLLER'),
+                               ('action_state', 'M_STATE_MACHINE'), ('elementRemaining', 'M_EP_ARRAY')):
+            obj = data.get(objects)
+            if not obj:
+                continue
+            try:
+                if field == 'shield':
+                    m.expect(obj, 'ShieldUIController')
+                    if m.pointer(obj + 0x10) != address:
+                        continue
+                    value = self._fields('ShieldUIControllerFields', obj, M_SHIELD_TO_SHOW='i64')['M_SHIELD_TO_SHOW']
+                    values['shield'] = value / 2**32
+                elif field == 'ep_break':
+                    m.expect(obj, 'EPController')
+                    if m.pointer(obj + 0x18) != address:
+                        continue
+                    value = self._fields('EPControllerFields', obj, M_IS_IN_BREAK_RECOVERY='u8')['M_IS_IN_BREAK_RECOVERY']
+                    if value not in (0, 1):
+                        continue
+                    values['elementBreakRecovery'] = bool(value)
+                elif field == 'action_state':
+                    m.expect_derived(obj, 'StateMachine')
+                    value = self._fields('StateMachineFields', obj, CURRENT_STATE_ID='i32')['CURRENT_STATE_ID']
+                    names = ENEMY_STATE_NAMES if domain == 'enemy' else CharacterState.NAMES
+                    values['action'] = {'state_id': value, 'state_name': names.get(value, str(value))}
+                else:
+                    m.expect(obj, 'FP[]')
+                    count = m.unpack(obj + 0x18, '<Q')[0]
+                    if not 0 < count <= 64:
+                        continue
+                    data_values = m.unpack(obj + 0x20, f'<{count}q')
+                    values['elementRemaining'] = {index: data_values[index] / 2**32
+                                                  for index in ep_fields if index < count}
+                    usable.update(key for index, key in ep_fields.items() if index < count)
+                    continue
+                usable.add(field)
+            except (PcReadError, OSError):
+                pass
+
+    def _attribute_fields(self, address, indexes, read_status, read_immunity, values, usable):
+        m = self.memory
+        if m.read_klass_name(address) != 'Attributes':
+            return
+        if indexes:
+            try:
+                cached = self._fields('AttributesFields', address, M_CACHED_DATA='u64')['M_CACHED_DATA']
+                attrs = self._attribute_array(cached, indexes)
+                if attrs:
+                    values['attributes'] = attrs
+                    usable.update(f'attr_{index}' for index in attrs)
+                    if 0 in attrs and 'hp' in usable:
+                        values['maxHp'] = attrs[0]
+            except (PcReadError, OSError):
+                pass
+        if read_immunity:
+            try:
+                links = self._fields('AttributesFields', address, M_ABNORMAL_IMMUNE_COUNTER='u64',
+                                     M_ABNORMAL_ANTI_COUNTER='u64', M_ABNORMAL_COMBO_MGR='u64')
+                manager = links['M_ABNORMAL_COMBO_MGR']
+                m.expect(manager, 'AbnormalComboManager')
+                combo = self._fields('AbnormalComboManagerFields', manager,
+                                     M_ABNORMAL_COMBO_IMMUNE_COUNTER='u64')['M_ABNORMAL_COMBO_IMMUNE_COUNTER']
+                values.update(abnormalImmunes=self._status_counts(links['M_ABNORMAL_IMMUNE_COUNTER']),
+                              abnormalAntis=self._status_counts(links['M_ABNORMAL_ANTI_COUNTER']),
+                              abnormalComboImmunes=self._status_counts(combo))
+                usable.add('immune_status')
+            except (PcReadError, OSError):
+                pass
+        if read_status:
+            try:
+                status = self._fields('AttributesFields', address, M_ABNORMAL_FLAGS_COUNTER='u64',
+                                      M_ABNORMAL_COMBO_MGR='u64')
+                flags = self._status_counts(status['M_ABNORMAL_FLAGS_COUNTER'])
+                m.expect(status['M_ABNORMAL_COMBO_MGR'], 'AbnormalComboManager')
+                combos_object = self._fields('AbnormalComboManagerFields', status['M_ABNORMAL_COMBO_MGR'],
+                                             M_ABNORMAL_COMBO_COUNTER='u64')['M_ABNORMAL_COMBO_COUNTER']
+                combos = self._status_counts(combos_object)
+                values.update(abnormalFlags=flags, abnormalCombos=combos,
+                    abnormalStatus=[ABNORMAL_FLAG_CN_NAMES.get(index, str(index))
+                                    for index, count in enumerate(flags) if count > 0] +
+                                   [ABNORMAL_COMBO_CN_NAMES.get(index, str(index))
+                                    for index, count in enumerate(combos) if count > 0])
+                usable.add('abnormal_status')
+            except (PcReadError, OSError):
+                pass
+
+    def _attribute_array(self, address, indexes):
+        m = self.memory
+        m.expect(address, 'ObscuredFP[]')
+        count = m.unpack(address + 0x18, '<Q')[0]
+        if not 0 < count <= 256:
+            raise PcReadError('invalid_attribute_count')
+        raw = m.read(address + 0x20, count * 0x28)
+        if raw is None:
+            raise PcReadError('attribute_read_failed')
+        attributes = {}
+        for index in indexes:
+            if index < count:
+                key, hidden, initialized = struct.unpack_from('<QQB', raw, index * 0x28)
+                if initialized == 1 and key:
+                    attributes[index] = obscured_fp_to_float(key, hidden)
+        return attributes
+
+    def _status_counts(self, address):
+        m = self.memory
+        m.expect(address, 'Int16[]')
+        count = m.unpack(address + 0x18, '<Q')[0]
+        if count > 256:
+            raise PcReadError('invalid_status_count')
+        return list(m.unpack(address + 0x20, f'<{count}h')) if count else []
+
+    def _operations(self, bc, level_id, policy):
+        m = self.memory
+        offset = self._offset('BattleControllerFields', 'M_LOGGER')
+        logger = m.pointer(bc + offset)
+        m.expect(logger, 'BattleLogger')
+        layout = self.profile['runtime']['deploy']
+        controller, logs, squad = (m.pointer(logger + int(layout[name], 0)) for name in
+                                   ('LOGGER_CONTROLLER', 'LOGGER_LOGS', 'LOGGER_SQUAD'))
+        if controller != bc:
+            raise PcReadError('object_identity_mismatch')
+        stage = {'levelId': level_id}
+        result = {'stage': stage}
+        if policy.enabled('deploy.events'):
+            m.expect(logs, 'List`1')
+            result['events'] = self._deploy._read_log_list(logs)
+        if policy.enabled('stage.squad'):
+            m.expect(squad, 'List`1')
+            result['squad'] = self._deploy._read_squad(squad)
+        if logger != m.pointer(bc + offset) or bc != m.pointer(logger + int(layout['LOGGER_CONTROLLER'], 0)):
+            raise PcReadError('object_identity_mismatch')
+        return result
+
+    def _stage_info(self, level, level_id):
+        if self._stage_type_slot is None:
+            raise PcReadError('source_unverified')
+        m = self.memory
+        klass = m.pointer(self._stage_type_slot)
+        if self._typed_memory.class_identity(klass) != ('BattleInOut', 'Torappu.Battle'):
+            raise PcReadError('object_identity_mismatch')
+        singleton_class = m.pointer(klass + 0x58)
+        if self._typed_memory.class_identity(singleton_class)[0] != 'Singleton`1':
+            raise PcReadError('object_identity_mismatch')
+        slot = m.pointer(singleton_class + 0xB8)
+        obj = m.pointer(slot)
+        if m.pointer(obj) != klass:
+            raise PcReadError('object_identity_mismatch')
+        # Both BATTLE_STAGE_INFO and the flags are inline in InParams.
+        # On Windows the flags follow the 0x78-byte stageInfo, at obj + 0xA0.
+        header = m.unpack(obj + 0x18, '<Q8x5QB3xii')
+        owner, stage, code, name, level_ref, zone, replay, difficulty, stamina = header
+        flags = m.unpack(obj + 0xA0, '<BBB')
+        stage_id, code, name, reported_level, zone_id = map(m.read_ustring, (stage, code, name, level_ref, zone))
+        if (owner != level or reported_level != level_id or not LEVEL_ID_RE.fullmatch(reported_level)
+                or not STAGE_ID_RE.fullmatch(stage_id) or not code.isprintable() or not name.isprintable()
+                or (zone_id and not STAGE_ID_RE.fullmatch(zone_id)) or any(v not in (0, 1) for v in (replay, *flags))
+                or obj != m.pointer(slot) or m.unpack(obj + 0x18, '<Q8x5QB3xii') != header):
+            raise PcReadError('stage_identity_unverified')
+        return {'stageId': stage_id, 'code': code, 'name': name, 'levelId': level_id, 'zoneId': zone_id,
+                'canBattleReplay': bool(replay), 'difficulty': difficulty, 'apCost': stamina,
+                'isPractice': bool(flags[0]), 'isAutoBattle': bool(flags[1]), 'isFastBattle': bool(flags[2]),
+                'source': 'battleInOut'}
+
+    def _journal(self, bc, level_id):
+        m = self.memory
+        # PC 2.8.01 dump, BattleController.m_replayController and Journal.
+        replay = m.pointer(bc + 0xE8)
+        if not replay:
+            return []
+        m.expect(replay, 'ReplayController')
+        active = m.unpack(replay + 0x88, '<B')[0]
+        if active == 0:
+            return []
+        if active != 1 or m.read_ustring(m.pointer(replay + 0x38)).lower() != level_id.lower():
+            raise PcReadError('journal_identity_unverified')
+        logs = m.pointer(replay + 0x58)
+        m.expect(logs, 'List`1')
+        values = self._deploy._read_log_list(logs)
+        if replay != m.pointer(bc + 0xE8) or logs != m.pointer(replay + 0x58):
+            raise PcReadError('journal_identity_unverified')
+        return values
+
+    def _total_enemies(self, bc):
+        m = self.memory
+        scheduler = self._fields('BattleControllerFields', bc, SCHEDULER='u64')['SCHEDULER']
+        m.expect(scheduler, 'Scheduler')
+        fields = self._fields('SchedulerFields', scheduler, TOTAL_ENEMIES_CNT='i32', BATTLE_CONTROLLER='u64')
+        count = fields['TOTAL_ENEMIES_CNT']
+        if fields['BATTLE_CONTROLLER'] != bc or not 0 <= count <= 100000:
+            raise PcReadError('source_unverified')
+        return count
+
+    def _scheduler(self, bc):
+        scheduler = self._fields('BattleControllerFields', bc, SCHEDULER='u64')['SCHEDULER']
+        self.memory.expect(scheduler, 'Scheduler')
+        if self._fields('SchedulerFields', scheduler, BATTLE_CONTROLLER='u64')['BATTLE_CONTROLLER'] != bc:
+            raise PcReadError('object_identity_mismatch')
+        return scheduler
+
+    def _counter(self, bc, name):
+        scheduler = self._scheduler(bc)
+        block = self._typed_memory.read(bc + 0x10, 0x108) if name in ('currentCost', 'lifePoints') else b''
+        return read_bound_counter(name, _PC_COUNTERS[name], self._typed_memory, bc, scheduler, block)
+
+    def _mode(self, bc):
+        scheduler = self._scheduler(bc)
+        mode = self._fields('BattleControllerFields', bc, GAME_MODE='u64')['GAME_MODE']
+        name = self.memory.read_klass_name(mode)
+        handler = self.memory.read_klass_name(self.memory.pointer(scheduler + 0x118))
+        if not name or not handler:
+            raise PcReadError('mode_identity_unavailable')
+        supported = self._unity is not None and name == 'DefaultGameMode' and handler == 'DefaultWaveHandler'
+        return {'name': name, 'handler': handler, 'supported': supported,
+                'reason': '' if supported else 'unsupported_layout'}
+
+    def _map(self, level):
+        m = self.memory
+        data = self._fields('LevelDataFields', level, MAP_DATA='u64')['MAP_DATA']
+        m.expect(data, 'MapData')
+        # PC 2.8.01 MapData: short[,] map and TileData[] tiles.
+        grid, definitions = m.unpack(data + 0x10, '<QQ')
+        ref = data, grid, definitions
+        if self._map_cache is not None and self._map_cache[0] == ref:
+            return self._map_cache[1]
+        m.expect(grid, 'Int16[,]')
+        m.expect(definitions, 'TileData[]')
+        bounds, count = m.unpack(grid + 0x10, '<QQ')
+        rows, row_low, cols, col_low = m.unpack(bounds, '<Qi4xQi4x')
+        if row_low or col_low or not 0 < rows <= 128 or not 0 < cols <= 128 or rows * cols != count:
+            raise PcReadError('invalid_map_bounds')
+        indexes = m.unpack(grid + 0x20, f'<{count}h')
+        capacity = m.unpack(definitions + 0x18, '<Q')[0]
+        if not 0 < capacity <= 16384 or any(not 0 <= i < capacity for i in indexes):
+            raise PcReadError('invalid_tile_index')
+        pointers = m.unpack(definitions + 0x20, f'<{capacity}Q')
+        fields, blackboards = {}, {}
+        for index in set(indexes):
+            address = pointers[index]
+            m.expect(address, 'TileData')
+            name, height, buildable, passable, player, advanced = m.unpack(address + 0x10, '<Qiiiii')
+            fields[index] = dict(tileKey=m.read_ustring(name), heightType=height, buildableType=buildable,
+                                 passableMask=passable, playerSideMask=player, advancedBuildableMask=advanced)
+            blackboards[index] = m.pointer(address + 0x30)
+        try:
+            boards = read_boards(self._typed_memory, blackboards.values())
+            for index, values in fields.items():
+                values.update(board_fields(boards[blackboards[index]]))
+        except ReadFailure as error:
+            for values in fields.values():
+                values.update(board_fields(reason=error.reason))
+        cached = {'rows': rows, 'cols': cols, 'tiles': [
+            {**fields[index], 'row': row // cols, 'col': row % cols} for row, index in enumerate(indexes)]}
+        result = StageGlobalReader.base_map(cached)
+        if (grid, definitions) != m.unpack(data + 0x10, '<QQ'):
+            raise PcReadError('map_identity_changed')
+        self._map_cache = ref, result
+        return result
+
+    def _map_runtime(self, bc, base):
+        # Map, Tiles2D, Tile and inline Tile.Options share the audited 2.8.01 layout.
+        m = self._typed_memory
+        offset = self._offset('BattleControllerFields', 'MAP')
+        address = m.pointer(bc + offset)
+        m.identity(address, 'Map')
+        result = StageGlobalReader.map_runtime(m, address, base, verify_owner=True)
+        if address != m.pointer(bc + offset):
+            raise ReadFailure('binding_invalid')
+        return result
+
+    def _rng(self, static_fields, policy, predict_count):
+        layout = self.profile['runtime']['rng']
+        snapshots = {}
+        errors = []
+        for index, role in enumerate(('imp', 'trivial')):
+            slot = static_fields + int(layout['BC_STATIC_' + role.upper()], 0)
+            try:
+                snapshots[role] = self._rng_role(slot, role, index + 1, policy, predict_count)
+            except PcReadError as error:
+                errors.append(str(error))
+        if not snapshots:
+            raise PcReadError(errors[0])
+        selected = snapshots.get('imp') or snapshots['trivial']
+        return {'status': 'PC 随机数采集中' if not errors else 'PC 部分随机数通道未确认',
+                'selected_id': selected['id'], 'selected': selected, 'by_role': snapshots}
+
+    def _rng_role(self, slot, role, engine_id, policy, predict_count):
+        wrapper = self.memory.pointer(slot)
+        engine = engine_from_random_obj(self.memory, wrapper, role, 'pc_static', engine_id=engine_id)
+        if engine is None:
+            raise PcReadError('rng_layout_unverified')
+        previous = self._tracker_by_role.get(role)
+        tracker = previous if previous is not None and previous.engine == engine else EngineTracker(self.memory, engine)
+        tracker.set_capture_policy(policy)
+        if tracker.poll() is None:
+            self._tracker_by_role.pop(role, None)
+            raise PcReadError('rng_state_discontinuous')
+        snapshot = tracker.snapshot(50, predict_count)
+        if snapshot.get('collectionState') != 'current' or wrapper != self.memory.pointer(slot):
+            raise PcReadError('rng_state_changed')
+        self._tracker_by_role[role] = tracker
+        return snapshot
+
+    def _paused(self, bc):
+        m = self.memory
+        state = m.pointer(bc + self._offset('BattleControllerFields', 'PAUSE_STATE'))
+        m.expect(state, 'EnableStateWithKey`1')
+        keys = m.pointer(state + 0x10)
+        m.expect(keys, 'ListSet`1')
+        return m.list_size(m.pointer(keys + 0x10)) > 0

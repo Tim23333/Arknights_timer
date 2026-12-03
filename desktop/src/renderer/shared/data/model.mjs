@@ -103,6 +103,14 @@ export function deployView(stagePayload = {}, deployPayload = {}) {
 const finishReasons = ['未结束', '到达出口', '生命归零', '坠落', '撤退／撤出', '死亡式撤出', '静默撤出',
   '其他原因', '无伤害来源的生命归零', '被替换', '自身重生', '自身移动式重生', '外部移动式重生'];
 
+export function isDepartedEnemy(item) {
+  if (!item) return false;
+  if (item.lifecycle) return item.lifecycle === 'departed';
+  const historical = key => item.fieldStates?.[`enemy.${key}`]?.collectionState === 'historical';
+  return (historical('end_frame') && Number.isInteger(item.endFrame) && item.endFrame >= 0) ||
+    (historical('end_reason') && typeof item.endReason === 'string' && item.endReason.length > 0);
+}
+
 /**
  * Projects departed roster entries without reading recycled game objects.
  * Use when: rendering historical enemies separately from the live table.
@@ -110,7 +118,7 @@ const finishReasons = ['未结束', '到达出口', '生命归零', '坠落', '�
  * Returns: filtered rows and last observed values; unknown departure is not death.
  */
 export function departedView(items = [], filter = 'all') {
-  const departed = items.filter(item => item.lifecycle === 'departed');
+  const departed = items.filter(isDepartedEnemy);
   // Never reconstruct raw codes from the lossy endReason summary. Ignore stale
   // values explicitly invalidated by field policy or a failed memory read.
   const rawReason = item => Number.isInteger(item.finishReason) &&

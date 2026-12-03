@@ -485,6 +485,9 @@ class AddressingRuntime:
         self._auto_refresh_step = None
         self._auto_refresh_retries = 0
         self._auto_refresh_manual = False
+        if getattr(self, "_capture_source", "emulator") == "pc":
+            self._set_auto_refresh_status("disabled", reason)
+            return
         self._set_auto_refresh_status(
             "failed" if self._auto_refresh_enabled else "disabled",
             f"自动刷新中止：{reason}",

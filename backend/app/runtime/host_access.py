@@ -1,4 +1,4 @@
-"""Explicit, short-lived Windows elevation for read-only process-handle grants."""
+"""Explicit Windows elevation for read-only process-handle grants."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import hmac
 import json
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import secrets
 import subprocess
 import sys
@@ -24,6 +24,7 @@ import pymem
 
 _LOG = logging.getLogger(__name__)
 READ_ACCESS = 0x0010 | 0x0400  # PROCESS_VM_READ | PROCESS_QUERY_INFORMATION
+_PC_IMAGE = 'Arknights.exe'
 
 
 @lru_cache(maxsize=1)
@@ -42,6 +43,8 @@ def _kernel():
         wintypes.DWORD,
     ]
     dll.CloseHandle.argtypes = [wintypes.HANDLE]
+    dll.GetNamedPipeServerProcessId.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG)]
+    dll.GetNamedPipeServerProcessId.restype = wintypes.BOOL
     return dll
 
 
@@ -94,6 +97,23 @@ def _receive(connection, cancel, timeout=15):
     raise TimeoutError("授权通道已取消或超时")
 
 
+def _send_signed(connection, key, purpose, payload):
+    envelope = {'payload': payload, 'signature': _signature(key, purpose, payload)}
+    connection.send_bytes(json.dumps(envelope).encode('utf-8'))
+
+
+def _read_signed(connection, key, purpose, cancel):
+    envelope = _receive(connection, cancel)
+    if not isinstance(envelope, dict):
+        raise ValueError('PC 只读授权响应无效')
+    payload = envelope.get('payload')
+    signature = envelope.get('signature')
+    if not isinstance(payload, dict) or not isinstance(signature, str) or not hmac.compare_digest(
+            signature, _signature(key, purpose, payload)):
+        raise ValueError('PC 只读授权通道校验失败')
+    return payload
+
+
 class _PipeServer:
     """Cancellable AF_PIPE accept with overlapped Win32 IO and no pickle data."""
 
@@ -116,10 +136,11 @@ class _PipeServer:
             _winapi.NULL,
         )
 
-    def accept(self, cancel):
+    def accept(self, cancel, timeout=None):
         import _winapi
         from multiprocessing.connection import PipeConnection
 
+        deadline = time.monotonic() + timeout if timeout is not None else None
         operation = _winapi.ConnectNamedPipe(self.handle, overlapped=True)
         try:
             while (
@@ -128,6 +149,8 @@ class _PipeServer:
             ):
                 if cancel.is_set():
                     raise TimeoutError("授权已取消")
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("授权助手连接超时")
             _, error = operation.GetOverlappedResult(True)
             if error:
                 raise OSError(error, "授权通道连接失败")
@@ -377,7 +400,8 @@ def helper_main(arguments):
         raise ValueError("无效的授权入口")
     key = bytes.fromhex(raw_key)
     parent, target = json.loads(raw_parent), json.loads(raw_target)
-    if not _same_identity(parent) or not _same_identity(target):
+    pc_session = target.get('scope') == 'pc-session'
+    if not _same_identity(parent) or (not pc_session and not _same_identity(target)):
         raise ValueError("进程已退出或身份改变")
     connection = Client(address, family="AF_PIPE")
     parent_handle = target_handle = loan = None
@@ -388,6 +412,10 @@ def helper_main(arguments):
             challenge.get("signature", ""), _signature(key, "server", nonce)
         ):
             raise ValueError("授权宿主校验失败")
+        if pc_session:
+            from .pc_authorization import helper_session
+            helper_session(connection, key, nonce, parent, target)
+            return
         dll = _kernel()
         parent_handle = dll.OpenProcess(
             0x0040, False, parent["pid"]

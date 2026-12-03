@@ -221,6 +221,17 @@ def spine_track_remaining(animation_start, animation_end, track_time,
     return max(0.0, duration - float(track_time)) / speed
 
 
+def project_status_timers(by_status):
+    """Project the active Buff sources that keep each status in effect."""
+    timers = {}
+    for key, values in by_status.items():
+        finite = [max(0.0, remaining) for life, remaining in values if life >= 0 and remaining >= 0]
+        infinite = len(finite) != len(values)
+        timers[key] = {'remaining': None if infinite else max(finite, default=0.0),
+                       'infinite': infinite, 'source_count': len(values)}
+    return timers
+
+
 def countdown_text(action):
     """动作倒计时的统一短文本，供敌我两个表格复用。"""
     action = action or {}
@@ -3957,22 +3968,7 @@ class EnemyReader:
         }
         for addr, by_status in matches.items():
             action = snapshots.setdefault(addr, {}).setdefault('action', {})
-            timers = {}
-            for key, values in by_status.items():
-                finite = [max(0.0, remaining) for life, remaining in values
-                          if life >= 0 and remaining >= 0]
-                if len(finite) == len(values):
-                    timers[key] = {
-                        'remaining': max(finite, default=0.0),
-                        'infinite': False,
-                        'source_count': len(values),
-                    }
-                else:
-                    timers[key] = {
-                        'remaining': None,
-                        'infinite': True,
-                        'source_count': len(values),
-                    }
+            timers = project_status_timers(by_status)
             snapshots[addr]['status_timers'] = timers
             primary = state_primary.get(
                 snapshots[addr].get('state_id', target_states.get(addr)))

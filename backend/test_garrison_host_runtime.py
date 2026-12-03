@@ -293,6 +293,81 @@ def test_http_commands_persist_target_and_switch_capture_owners_without_polling_
         harness.tearDown()
 
 
+def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch):
+    from backend import test_webui_runtime as bridge
+    from backend.app.services import webui_runtime
+
+    probe = Mock(return_value='absent')
+    monkeypatch.setattr(webui_runtime, 'probe_adb_presence', probe)
+    harness = bridge.WebUiRuntimeTests()
+    harness.setUp()
+    window = harness.window
+    api = window._websocket_api
+    host = window._host_garrison
+    adapter = ReplayAdapter()
+    monkeypatch.setattr(host, '_source', adapter.source)
+    monkeypatch.setattr(window._pc_check, '_detect', lambda: 'waiting_match')
+    monkeypatch.setattr(window._device_garrison, 'enable_protocol', Mock())
+    device_config = Mock()
+    monkeypatch.setattr(window._device_garrison, 'configure', device_config)
+    restart = Mock()
+    monkeypatch.setattr(window, '_start_auto_addressing_if_checked', restart)
+    memory = window._enemy_reader.mc
+    monkeypatch.setattr(memory, 'adb_path', 'D:/offline/saved-adb.exe')
+    monkeypatch.setattr(memory, 'adb_serial', '127.0.0.1:11111')
+    discover = Mock()
+    monkeypatch.setattr(memory, 'resume_adb_discovery', discover)
+    try:
+        prior = api.session_id
+        assert api.publish_timer({'connected': True, 'game_time': 2, 'frame_count': 60})
+        assert harness.request('api/state')['clock']['fixedFrame'] == 60
+        before = harness.request('api/state')['captureEngines']
+        assert before['source'] == 'emulator' and before['general_enabled']
+        probes_before = probe.call_count
+
+        result = harness.adb_command('capture-source', source='pc')
+        assert result == {'accepted': True, 'source': 'pc'}
+        assert api.session_id != prior
+        assert not api.publish_timer({'connected': True, 'game_time': 3, 'frame_count': 90},
+                                     source_session_id=prior)
+        state = harness.request('api/state')
+        engines = state['captureEngines']
+        assert engines['source'] == 'pc' and not engines['general_enabled']
+        assert engines['garrison_pc_only'] and engines['protocol_tool'] == 'safe'
+        assert 'fixedFrame' not in state['clock']
+        assert window._provider.peek_frame_count() is None
+        for action, params in (
+            ('full-refresh', {}), ('enemy-scan', {}), ('character-scan', {}), ('deploy-scan', {}),
+            ('rng-scan', {}), ('stage-export', {}), ('adb-root', {}),
+            ('manual-addressing', {'operation': 'start'}),
+            ('capture-engine', {'engine': 'general', 'key': 'enabled', 'value': True}),
+        ):
+            with pytest.raises(HTTPError) as rejected:
+                harness.adb_command(action, **params)
+            assert rejected.value.code == 400
+            assert '当前选择 PC 版' in rejected.value.read().decode('utf-8')
+        assert harness.adb_command('capture-engine', engine='garrison', key='enabled', value=True)['accepted']
+        adapter.send(frame(300, full(103, 8, 3)))
+        wait_for(lambda: host.snapshot().get('status') == 'active', pump=harness.app.processEvents)
+        state = harness.request('api/state')
+        assert state['garrison']['meta']['target'] == 'pc'
+        assert state['garrison']['betaReport']['capture']['source'] == 'host_protocol'
+        assert set(adapter.requests) == {True}
+        assert probe.call_count <= probes_before + 1  # An already submitted emulator probe can finish.
+        discover.assert_not_called()
+
+        assert harness.adb_command('capture-source', source='emulator')['source'] == 'emulator'
+        restored = harness.request('api/state')['captureEngines']
+        assert restored['general_enabled'] and not restored['garrison_pc_only']
+        assert restored['protocol_tool'] == before['protocol_tool']
+        restart.assert_called_once()
+        device_config.assert_called_with((memory.adb_path, memory.adb_serial))
+    finally:
+        window._pc_check.set_enabled(False)
+        wait_for(host.close, pump=harness.app.processEvents)
+        harness.tearDown()
+
+
 @pytest.mark.parametrize(('tool', 'pc', 'resume'), [
     ('safe', False, 'general'), ('safe', False, 'device'), ('auto', True, 'general'), ('auto', True, 'device'),
 ])

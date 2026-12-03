@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("微风的工具包")]
 [assembly: AssemblyProduct("微风的工具包")]
-[assembly: AssemblyFileVersion(Payload.Version + ".0")]
+[assembly: AssemblyFileVersion(Payload.FileVersion)]
 [assembly: AssemblyInformationalVersion(Payload.Version)]
 
 internal static class PortableLauncher

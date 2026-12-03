@@ -138,11 +138,12 @@ def test_expired_command_reports_timeout_and_probe_can_recover(log):
     assert WebUiRuntime._adb_status(state, 'adb', 'local')['presence'] == 'online'
 
 
-@pytest.mark.parametrize(('method', 'event'), [
-    ('_lifecycle_worker', 'runtime.lifecycle.poll'),
-    ('_memory_worker', 'runtime.memory.refresh'),
+@pytest.mark.parametrize(('method', 'source', 'event'), [
+    ('_lifecycle_worker', 'emulator', 'runtime.lifecycle.poll'),
+    ('_memory_worker', 'emulator', 'runtime.memory.refresh'),
+    ('_memory_worker', 'pc', 'runtime.pc.refresh'),
 ])
-def test_polling_failure_is_logged_once_until_recovery(method, event, caplog):
+def test_polling_failure_is_logged_once_until_recovery(method, source, event, caplog):
     from unittest.mock import Mock
     from backend.app.runtime.lifecycle import LifecycleRuntime
     stop = Mock()
@@ -152,8 +153,12 @@ def test_polling_failure_is_logged_once_until_recovery(method, event, caplog):
     provider = Mock()
     provider.refresh_sample.side_effect = outcomes
     runtime = SimpleNamespace(_stop_event=stop, _general_enabled=True, _auto_addressing_enabled=False,
-                              _guest_clock=clock, _provider=provider, _field_policy=Mock(), _websocket_api=None)
+                              _guest_clock=clock, _provider=provider, _field_policy=Mock(), _websocket_api=None,
+                              _capture_source=source, _pc_capture=Mock(), _poll_pc=Mock(side_effect=outcomes))
+    runtime._run_memory_worker = LifecycleRuntime._run_memory_worker.__get__(runtime)
     getattr(LifecycleRuntime, method)(runtime)
+    if method == '_memory_worker':
+        runtime._pc_capture.release.assert_called_once_with()
     records = [record for record in caplog.records if getattr(record, 'evt', '') == event]
     assert [str(record.exc_info[1]) for record in records] == ['first', 'again']
     assert all(record.code == 'CAPTURE.READ_FAILED' for record in records)

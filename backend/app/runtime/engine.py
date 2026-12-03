@@ -29,7 +29,7 @@ class EngineRuntime:
         self._websocket_api.start_if_enabled()
 
     def _sync_garrison_device(self) -> None:
-        options = self._custom_options.get("capture_engines") or {}
+        options = self._effective_capture_engines()
         pc = options.get("garrison_pc_only") is True
         self._pc_check.set_enabled(pc and not self._closing)
         tool = self._protocol_tool()
@@ -138,10 +138,112 @@ class EngineRuntime:
 
     def _protocol_tool(self) -> str:
         """auto 优先使用包内 tcpdump，builtin 使用内置抓包器，safe 使用本机 Npcap。"""
-        value = (self._custom_options.get("capture_engines") or {}).get(
-            "protocol_tool", "auto"
-        )
+        value = self._effective_capture_engines().get("protocol_tool", "auto")
         return value if value in ("auto", "builtin", "safe") else "auto"
+
+    def _effective_capture_engines(self) -> dict:
+        options = self._custom_options.get("capture_engines") or {}
+        if self._capture_source == "pc":
+            return {**options, "garrison_pc_only": True, "protocol_tool": "safe"}
+        return options
+
+    def _require_emulator_source(self) -> None:
+        if self._capture_source == "pc":
+            raise ValueError("当前选择 PC 版，此操作仅适用于模拟器采集")
+
+    def _set_capture_source(self, source: str) -> None:
+        if source not in ("emulator", "pc"):
+            raise ValueError("不支持的采集来源")
+        with self._pc_source_lock:
+            if source == self._capture_source:
+                return
+            self._pc_last_sample = None
+            self._pc_stage_key = None
+            self._pc_mapped_operations.clear()
+            if source == "pc":
+                self._general_before_pc = self._general_enabled
+                self._capture_source = source
+                self._general_enabled = False
+                self._suspend_general_capture(reason="capture_source_changed")
+                self._manual_addressing.call("cancel", {})
+                self._provider.close_host_reader()
+                self._provider.begin_battle_session()
+                self._pc_capture.configure(True)
+            else:
+                self._pc_capture.configure(False)
+                self._source_epoch += 1
+                if self._websocket_api is not None:
+                    self._websocket_api.begin_session()
+                self._capture_source = source
+                self._set_engine_enabled("general", self._general_before_pc)
+        self._sync_garrison_device()
+        self._publish_garrison()
+
+    def _rescan_pc(self):
+        with self._pc_source_lock:
+            if self._capture_source != "pc":
+                raise ValueError("请先切换至 PC 端")
+            self._pc_capture.configure(True)
+            self._pc_last_sample = None
+            self._pc_stage_key = None
+            self._pc_mapped_operations.clear()
+            self._provider.begin_battle_session()
+            if self._websocket_api is not None:
+                self._websocket_api.begin_session()
+                self._websocket_api.publish_pc_battle(None, reason="pc_scanning", publish_stage=True)
+
+    def _poll_pc(self):
+        policy = self._field_policy.snapshot()
+        result = self._pc_capture.poll(policy, self._rng_predict_count, self._shared_detail_requests())
+        if result is None:
+            return
+        revision, reading = result
+        with self._pc_source_lock:
+            api = self._websocket_api
+            if (self._closing or self._capture_source != "pc" or api is None
+                    or self._field_policy.snapshot().generation != policy.generation
+                    or not self._pc_capture.is_current(revision)):
+                return
+            sample, previous = reading.sample, self._pc_last_sample
+            new_session = False
+            if previous is not None and (
+                reading.state in {"waiting_game", "waiting_battle"}
+                or (sample is not None and (reading.process != previous.process
+                                            or sample.identity != previous.sample.identity
+                                            or sample.frame < previous.sample.frame))
+            ):
+                api.begin_session()
+                self._pc_last_sample = None
+                self._pc_stage_key = None
+                self._pc_mapped_operations.clear()
+                self._provider.begin_battle_session()
+                new_session = True
+            if sample is not None:
+                self._pc_last_sample = reading
+                if sample.log_time is not None:
+                    self._provider.record_external_frame(sample.log_time, sample.frame)
+                domains = reading.domains or {}
+                if new_session:
+                    domains.pop('enemy_detail', None)
+                    domains.pop('character_detail', None)
+                deployment = domains.get('deployment', {}).get('value')
+                journal = domains.get('journal', {}).get('value')
+                if deployment is not None and 'events' in deployment:
+                    deployment['events'] = self._attach_deploy_frames(
+                        deployment['events'], self._pc_mapped_operations.get('events', ()))
+                    self._pc_mapped_operations['events'] = deployment['events']
+                if journal is not None:
+                    journal = self._attach_deploy_frames(journal, self._pc_mapped_operations.get('journal', ()))
+                    domains['journal']['value'] = journal
+                    self._pc_mapped_operations['journal'] = journal
+            reason = "" if sample is not None else "pc_" + reading.state
+            stage_key = (sample.level_id if sample else None, reason, policy.generation)
+            publish_stage = stage_key != self._pc_stage_key
+            if sample is not None or publish_stage:
+                if api.publish_pc_battle(sample, reason=reason, publish_stage=publish_stage,
+                                         message=reading.message, policy_generation=policy.generation,
+                                         domains=reading.domains):
+                    self._pc_stage_key = stage_key
 
     def _set_protocol_tool(self, tool: str) -> None:
         if tool not in ("auto", "builtin", "safe"):
@@ -154,6 +256,7 @@ class EngineRuntime:
             self._garrison_enabled = enabled
             self._sync_garrison_device()
             return
+        self._require_emulator_source()
         if enabled == self._general_enabled:
             return
         self._general_enabled = enabled
@@ -163,7 +266,7 @@ class EngineRuntime:
             return
         self._suspend_general_capture()
 
-    def _suspend_general_capture(self) -> None:
+    def _suspend_general_capture(self, *, reason="general_engine_disabled") -> None:
         self._source_epoch += 1
         self._operations_history.end('general')
         self._webui_runtime_snapshot = {}
@@ -171,7 +274,7 @@ class EngineRuntime:
         self._stage_reset_wait_gen += 1
         self._guest_addressing_gen += 1
         self._guest_addressing_active = False
-        self._abort_auto_refresh("通用引擎已关闭")
+        self._abort_auto_refresh("已切换至PC端" if reason == "capture_source_changed" else "通用引擎已关闭")
         for kind in ("guest", "deploy", "enemy", "rng"):
             self._request_scan_worker_stop(kind)
         self._stop_enemy_poll()
@@ -182,6 +285,8 @@ class EngineRuntime:
             clock.close()
         self._provider.clear_guest()
         if self._websocket_api is not None:
+            if reason == "capture_source_changed":
+                self._websocket_api.begin_session()
             self._websocket_api.invalidate_domains(
                 (
                     "battle",
@@ -198,7 +303,7 @@ class EngineRuntime:
                     "stage_map",
                     "stage_units",
                 ),
-                "general_engine_disabled",
+                reason,
             )
 
     def _on_field_policy_changed(self, policy) -> None:

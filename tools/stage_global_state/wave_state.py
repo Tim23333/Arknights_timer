@@ -50,9 +50,10 @@ def project_wait(name, raw, phase):
 
 
 class WaveStateReader:
-    def __init__(self, memory, bc, scheduler, *, lifecycle_verified=False):
+    def __init__(self, memory, bc, scheduler, *, lifecycle_verified=False, coroutine_types=None):
         self.memory, self.bc, self.scheduler = memory, bc, scheduler
         self.lifecycle_verified = bool(lifecycle_verified)
+        self.coroutine_types = coroutine_types or (ROOT, WAVE, FRAGMENT, PRE_DELAY, POST_DELAY, ACTIONS)
 
     def active_root(self, signatures=None):
         """Validate membership, not just Coroutine forward/backward references.
@@ -128,7 +129,7 @@ class WaveStateReader:
         root = struct.unpack_from("<Q", raw, 8)[0]
         if struct.unpack_from("<Q", raw, 0x20)[0] != wrapper:
             raise ReadFailure("binding_invalid")
-        m.identity(root, ROOT)
+        m.identity(root, self.coroutine_types[0])
         read(root, 8)
         if struct.unpack("<Q", read(root + 0x20, 8))[0] != s:
             raise ReadFailure("binding_invalid")
@@ -160,45 +161,35 @@ class WaveStateReader:
             "advancedTag": m.string(struct.unpack_from("<Q", raw, 0x18)[0]),
         }
 
-    def _next_enemies(self, wave):
+    def _next_enemies(self, wave, first_fragment=0):
         """Future hidden/random inputs are conditional, never reroll RNG."""
-        m, result = self.memory, []
-        fragments = m.array(m.pointer(wave + 0x20), 1024)
-        for fi, fragment in enumerate(fragments):
-            m.identity(fragment, "FragmentData")
-            actions = m.array(m.pointer(fragment + 0x18), 8192)
-            blocks = m.read_many([(address, gs.SpawnActionFields.READ_SIZE) for address in actions])
-            for ai, (address, raw) in enumerate(zip(actions, blocks)):
-                m.identity(address, "ActionData")
-                if struct.unpack_from("<i", raw, gs.SpawnActionFields.ACTION_TYPE)[0] != 0:
-                    continue
-                hidden, group, pack = [
-                    m.string(struct.unpack_from("<Q", raw, offset)[0])
-                    for offset in (0x38, 0x40, 0x48)
-                ]
-                count = struct.unpack_from("<i", raw, 0x20)[0]
-                pre, interval = struct.unpack_from("<ff", raw, 0x24)
-                if not 0 <= count <= 100000 or not all(
-                    math.isfinite(v) and v >= 0 for v in (pre, interval)
-                ):
-                    raise ReadFailure()
-                # isValid is mutable phase-selection output; future configurations
-                # are not discarded solely because an old selection wrote false.
-                result.append(
-                    {
-                        "enemyId": m.string(struct.unpack_from("<Q", raw, 0x18)[0]),
-                        "count": count,
-                        "fragmentIndex": fi,
-                        "actionIndex": ai,
-                        "routeIndex": struct.unpack_from("<i", raw, 0x30)[0],
-                        "preDelay": pre,
-                        "interval": interval,
-                        "selection": "conditional" if hidden or group or pack else "confirmed",
-                        "hiddenGroup": hidden,
-                        "randomGroup": group,
-                        "randomPack": pack,
-                    }
-                )
+        fragments = self.memory.array(self.memory.pointer(wave + 0x20), 1024)
+        return [action for index, fragment in enumerate(fragments[first_fragment:], start=first_fragment)
+                for action in self.configured_fragment(fragment, index)]
+
+    def configured_fragment(self, fragment, index, kind='FragmentData'):
+        m = self.memory
+        m.identity(fragment, kind)
+        actions = m.array(m.pointer(fragment + 0x18), 8192)
+        blocks = m.read_many([(address, gs.SpawnActionFields.READ_SIZE) for address in actions])
+        result = []
+        for action_index, (address, raw) in enumerate(zip(actions, blocks)):
+            m.identity(address, 'ActionData')
+            if struct.unpack_from('<i', raw, gs.SpawnActionFields.ACTION_TYPE)[0] != 0:
+                continue
+            hidden, group, pack = [m.string(struct.unpack_from('<Q', raw, offset)[0])
+                                   for offset in (0x38, 0x40, 0x48)]
+            count = struct.unpack_from('<i', raw, 0x20)[0]
+            pre, interval = struct.unpack_from('<ff', raw, 0x24)
+            if not 0 <= count <= 100000 or not all(math.isfinite(v) and v >= 0 for v in (pre, interval)):
+                raise ReadFailure()
+            # isValid is the result of a phase's selection. It does not decide which
+            # entries are possible before that phase runs.
+            result.append({'enemyId': m.string(struct.unpack_from('<Q', raw, 0x18)[0]),
+                'count': count, 'fragmentIndex': index, 'actionIndex': action_index,
+                'routeIndex': struct.unpack_from('<i', raw, 0x30)[0], 'preDelay': pre, 'interval': interval,
+                'selection': 'conditional' if hidden or group or pack else 'confirmed',
+                'hiddenGroup': hidden, 'randomGroup': group, 'randomPack': pack})
         return result
 
     def sample(self, *, demand=None):
@@ -221,7 +212,8 @@ class WaveStateReader:
         if rootstate not in (2, 3):
             raise ReadFailure("unsupported_layout")
         wave_iterator = struct.unpack_from("<Q", rootraw, 0x18)[0]
-        m.identity(wave_iterator, WAVE)
+        _, wave_type, fragment_type, pre_delay_type, post_delay_type, actions_type = self.coroutine_types
+        m.identity(wave_iterator, wave_type)
         raw = m.read(wave_iterator, 0x48)
         checks.append((wave_iterator, raw))
         if struct.unpack_from("<Q", raw, 0x20)[0] != self.scheduler:
@@ -331,7 +323,7 @@ class WaveStateReader:
             if state <= 0 or not child:
                 raise ReadFailure("inactive_coroutine")
             owner = struct.unpack_from("<Q", block, 0x20)[0]
-            if name == FRAGMENT:
+            if name == fragment_type:
                 if owner != self.scheduler:
                     raise ReadFailure("binding_invalid")
                 fragments = m.array(m.pointer(wave + 0x20), 1024)
@@ -341,12 +333,12 @@ class WaveStateReader:
                     or struct.unpack_from("<Q", block, 0x28)[0] != fragments[fragment_index]
                 ):
                     raise ReadFailure("binding_invalid")
-            elif name in (PRE_DELAY, POST_DELAY):
+            elif name in (pre_delay_type, post_delay_type):
                 # These iterators capture WaveData directly, not the handler.
-                expected_phase = 'pre_delay' if name == PRE_DELAY else 'post_delay'
+                expected_phase = 'pre_delay' if name == pre_delay_type else 'post_delay'
                 if owner != wave or phase != expected_phase:
                     raise ReadFailure("binding_invalid")
-            elif name == ACTIONS:
+            elif name == actions_type:
                 if owner != handler:
                     raise ReadFailure("binding_invalid")
                 if gate is not None:
