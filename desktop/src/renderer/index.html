@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="workbench-page">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>微风的工具包</title><link rel="icon" href="/resources/images/app/toolkit-icon.png"><link rel="stylesheet" href="/shared/theme/layout.css">
@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/shared/components/ledgerDisclosure.css">
 </head>
 <body class="illustrated-workspace">
+    <div class="workbench-caption" aria-hidden="true"><span>微风的工具包</span></div>
     <nav class="pet-menu" id="pet-menu" aria-label="工作台" popover="auto">
       <header>
         <strong>工作台</strong>
@@ -37,7 +38,7 @@
     </nav>
   <div class="shell">
     <div class="app"><header class="topbar">
-      <button type="button" class="brand-home" data-page="overview"><img src="/resources/images/app/toolkit-icon.png" width="34" height="34" alt=""><span class="brand-wordmark-foil"><img class="brand-wordmark" src="/resources/images/app/toolkit-wordmark.webp" width="136" height="32" alt="微风的工具包"></span></button>
+      <button type="button" class="brand-home" data-page="overview"><img src="/resources/images/app/toolkit-icon.png" width="34" height="34" alt=""><span class="brand-wordmark-foil"><img class="brand-wordmark" src="/resources/images/app/toolkit-wordmark.webp" width="136" height="32" alt="微风的工具包"></span><span class="brand-version" id="version" hidden></span></button>
       <div class="top-command">
         <button type="button" class="top-button" id="pet-workbench-fallback" popovertarget="pet-menu" hidden>工作台</button>
         <button type="button" class="top-button top-primary" id="adb-select" data-action="adb" title="ADB 连接尚未确认" aria-label="选择 ADB，连接尚未确认" aria-haspopup="dialog">

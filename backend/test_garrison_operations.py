@@ -10,10 +10,35 @@ MODE = 'mode_multi_normal'
 STAGE = 'act3autochess_m01'
 MATERIAL = 'chess_char_2_01_a'
 GOLD = 'chess_char_2_01_b'
+EQUIPMENT = 'chess_item_3_03_e_a'
+GOLD_EQUIPMENT = 'chess_item_3_03_e_b'
+
+
+def test_two_card_recipe_is_recorded_as_an_operator_fusion():
+    operations = LocalOperations()
+    operations.scope = (SESSION, 1, 2)
+    result = []
+    material = {'material': MATERIAL, 'count': 2}
+    item = {'kind': 'operator', 'id': 42, 'chessId': GOLD}
+
+    def emit(category, action, piece, **details):
+        result.append({'category': category, 'type': action, 'kind': piece['kind'],
+                       'instanceId': piece['id'], 'chessId': piece['chessId'], 'round': 2, 'seat': 1, **details})
+
+    operations._fusion(item, material, emit)
+    operations._fusion(item, material, emit)
+    assert [row['type'] for row in result] == ['卡牌二连合成']
+    restored = LocalOperations()
+    assert restored._accept_archived_receipt(result[0])
+    assert not restored._accept_archived_receipt(result[0])
 
 
 def piece(i, template=0, kind='operator', area='hand', **fields):
     return {'id': i, 'templateId': template, 'kind': kind, 'area': area, **fields}
+
+
+def template_number(chess):
+    return next(int(number) for number, name in operation_catalog()['season']['templates'].items() if name == chess)
 
 
 def sample(pieces, *, coin=10, offers=(), seq=1, seat=1, round_=2, ready=False, **extra):
@@ -58,9 +83,11 @@ def actions(rows):
 
 @pytest.mark.parametrize(
     'kind,normal,golden,total,label',
-    [('operator', 0, 1, 3, '卡牌三连合成'), ('equipment', 310, 349, 2, '装备二连合成')],
+    [('operator', MATERIAL, GOLD, 3, '卡牌三连合成'),
+     ('equipment', EQUIPMENT, GOLD_EQUIPMENT, 2, '装备二连合成')],
 )
 def test_purchase_immediately_combines_and_persists_once(kind, normal, golden, total, label):
+    normal, golden = template_number(normal), template_number(golden)
     log = LocalOperations()
     materials = [piece(i, normal, kind) for i in range(total - 1)]
     log.observe(SESSION, sample(materials, offers=[(1, normal, 2)]))
@@ -128,7 +155,7 @@ def test_unrelated_economy_delta_and_missing_offer():
 
 def test_equipment_transfers_require_stable_identity_and_holder():
     log = LocalOperations()
-    item = piece(55, 310, 'equipment')
+    item = piece(55, template_number(EQUIPMENT), 'equipment')
     log.observe(SESSION, sample([piece(7), item]))
     equipped = dict(item, area='attached', holder=7)
     assert actions(log.observe(SESSION, sample([piece(7), equipped]))) == ['装备穿戴']
@@ -166,7 +193,7 @@ def test_confirmed_removal_matches_an_accepted_local_intent():
     scope = MatchScope(SESSION, MODE, STAGE, round=2, phase=3, seat=1, stage_seed=7)
     analysis.synchronize(scope)
     log = LocalOperations()
-    cards = [piece(10), piece(33, 310, 'equipment')]
+    cards = [piece(10), piece(33, template_number(EQUIPMENT), 'equipment')]
     a = sample(cards)
 
     def consume(value, initial=False):

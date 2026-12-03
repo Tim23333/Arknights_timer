@@ -1,6 +1,6 @@
 {
   "name": "breeze-toolkit-workspace",
-  "version": "3.6.4",
+  "version": "3.7.1",
   "private": true,
   "workspaces": [
     "desktop",
@@ -12,6 +12,7 @@
     "dev": "vite --config desktop/vite.config.mjs",
     "package": "node desktop/scripts/package.mjs package",
     "make": "node desktop/scripts/package.mjs make",
+    "make:exe": "npm run make && node desktop/scripts/make-single-exe.mjs",
     "make:installer": "node desktop/scripts/make-installer.mjs",
     "test:renderer": "node --test desktop/test/renderer/*.test.mjs",
     "test:plugin": "node --test plugins/breeze/test/*.test.mjs"

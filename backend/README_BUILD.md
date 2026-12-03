@@ -13,7 +13,15 @@ npm start
 
 可通过 `BREEZE_PYTHON` 指定 Python 解释器。独立后台开发使用 `python backend/run.py --webui --webui-port 8774`；`--desktop-host` 和 ready-file/父进程管道由 Electron 内部配置，手工启动不使用这个参数。
 
-Windows x64 完整发行：
+Windows x64 单文件免安装版：
+
+```powershell
+npm run make:exe
+```
+
+分发 `desktop/out/make/exe/win32/x64/` 下对应版本的 EXE。将 EXE 放在可写目录，双击即可启动。首次运行会创建 EXE 同目录的 `data`，并将程序文件展开到 `data/runtime`。用户配置和日志也默认保存在 `data` 下。构建使用 Windows 自带的 .NET Framework 4.x 编译器。下面的正式 ZIP 是此流程的构建输入，也可在需要手动解压时单独分发。
+
+Windows x64 ZIP：
 
 ```powershell
 npm run make

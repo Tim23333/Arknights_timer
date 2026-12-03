@@ -1,4 +1,3 @@
-import itemCatalog from './inventoryCatalog.mjs';
 import {garrisonPieceDisplay, handEquipmentText, hasHandEquipment} from './preparation.mjs';
 import {garrisonTemplates, squadLookup} from './squadIdentity.mjs';
 
@@ -10,7 +9,7 @@ export function inventoryChessId(stageId, modeId, kind, templateId) {
   const table = garrisonTemplates(stageId,modeId);
   if (!table || !nonnegative(templateId)) return null;
   if (kind === 'operator') return table.byId[templateId]?.[0] ?? null;
-  if (kind === 'equipment' || kind === 'trap') return itemCatalog[table.key][templateId] ?? null;
+  if (kind === 'equipment' || kind === 'trap') return table.equipment[templateId] ?? null;
   return null;
 }
 

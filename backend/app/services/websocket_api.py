@@ -373,7 +373,8 @@ def _detail(entity: Any, basic: dict[str, Any], *, primary_enemy: Any = None,
     from tools.enemy_health import game_structs as gs
     details['attributeDefinitions'] = [list(value) for value in gs.ATTRIBUTE_DEFS]
     details['statusDefinitions'] = [list(value) for value in gs.ABNORMAL_FLAG_DEFS]
-    details['comboDefinitions'] = [list(value) for value in gs.ABNORMAL_COMBO_DEFS]
+    details['comboDefinitions'] = [list(value) for value in gs.ABNORMAL_COMBO_DEFS
+                                   if value[0] < gs.AbnormalCombo.E_NUM]
     if policy is None or policy.enabled(domain + '.effectFrames'):
         from ..effect_frames_ui import COLUMNS, enemy_frame_rows, character_frame_rows
         rows = (enemy_frame_rows(basic.get('enemyId') or getattr(entity, 'eid', '')) if domain == 'enemy_detail'

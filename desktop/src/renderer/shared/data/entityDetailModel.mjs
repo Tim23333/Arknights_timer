@@ -278,16 +278,19 @@ export function createEntityDetailModel(kind, id) {
     };
     const flagDefinitions=statusDefinitions('statusDefinitions'), comboDefinitions=statusDefinitions('comboDefinitions');
     const flagNames=new Map(flagDefinitions.value || []), comboNames=new Map(comboDefinitions.value || []);
-    for(const [path,label,names,field] of [['abnormalFlags','状态计数',abnormalNames,'abnormal_status'],['abnormalCombos','组合状态计数',['睡眠','庇护'],'abnormal_status'],['abnormalImmunes','免疫计数',abnormalNames,'immune_status'],['abnormalAntis','反制计数',abnormalNames,'immune_status'],['abnormalComboImmunes','组合免疫计数',['睡眠','庇护'],'immune_status']]) {
+    const comboLabels=new Map((comboDefinitions.value || []).map(([index,,label])=>[index,label]));
+    const comboLabel=index=>comboLabels.get(Number(index)) || ['睡眠','庇护'][index];
+    for(const [path,label,field] of [['abnormalFlags','状态计数','abnormal_status'],['abnormalCombos','组合状态计数','abnormal_status'],['abnormalImmunes','免疫计数','immune_status'],['abnormalAntis','反制计数','immune_status'],['abnormalComboImmunes','组合免疫计数','immune_status']]) {
       const cell=b(path,field);
+      const combo=path.includes('Combo');
       if(Array.isArray(cell.value) && cell.value.every(value=>typeof value==='number')) {
-        cell.value.forEach((count,index)=>statuses.push({id:`${path}.${index}`,name:text(`${label} · ${names[index] || `未知状态槽 ${index}`}`),
-          internal:mapped(path.includes('Combo')?comboDefinitions:flagDefinitions,(path.includes('Combo')?comboNames:flagNames).get(index)),value:mapped(cell,count)}));
+        cell.value.forEach((count,index)=>statuses.push({id:`${path}.${index}`,name:text(`${label} · ${(combo?comboLabel(index):abnormalNames[index]) || `未知状态槽 ${index}`}`),
+          internal:mapped(combo?comboDefinitions:flagDefinitions,(combo?comboNames:flagNames).get(index)),value:mapped(cell,count)}));
       } else statuses.push({id:path,name:text(label),value:cell});
     }
     const timers=b('statusTimers','abnormal_status');
     for(const [key,timer] of Object.entries(timers.value || {})) {
-      const [type,index]=key.split(':'); const label=type==='flag'?abnormalNames[index]:['睡眠','庇护'][index];
+      const [type,index]=key.split(':'); const label=type==='flag'?abnormalNames[index]:comboLabel(index);
       statuses.push({id:`timer.${key}`,name:text(`${label || key} · 剩余时间`),value:mapped(timers,timer.infinite?'无限':timer.remaining)});
     }
     tabs.push({id:'statuses',label:'状态与免疫',columns:[column('name','项目',250),column('internal','内部状态名',250),column('value','数值 / 说明',400)],rows:statuses});

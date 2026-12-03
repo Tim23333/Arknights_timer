@@ -15,7 +15,7 @@ function receiptKey(row) {
   if (row.category === '商店' && row.type === '商店购买'
       && [row.goodsType,row.refreshSeq,row.slotId].every(Number.isSafeInteger)) {
     fields = [row.goodsType,row.refreshSeq,row.slotId];
-  } else if (row.category === '合成' && ['卡牌三连合成','装备二连合成'].includes(row.type)
+  } else if (row.category === '合成' && ['卡牌三连合成','卡牌二连合成','装备二连合成'].includes(row.type)
       && ['operator','equipment'].includes(row.kind) && Number.isSafeInteger(row.instanceId)) {
     fields = [row.kind,row.instanceId];
   } else return null;

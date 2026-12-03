@@ -127,6 +127,8 @@ MuMu 模拟器 (Android arm64)
 具体流程见 [游戏数据维护说明](docs/game_data.md)，本次适配证据见
 [2026-10-09 更新报告](docs/GAME_DATA_UPDATE_20261009.md)。
 
+解包工具、游戏数据仓库和历史资源站点见 [外链资源索引](docs/EXTERNAL_RESOURCES.md)，其中附有查询和按需下载命令。
+
 ```
 ├── Ark_emulator/           # 明日方舟战斗模拟器（见 Ark_emulator/README.md）
 ├── backend/                # QtCore 无界面采集后台

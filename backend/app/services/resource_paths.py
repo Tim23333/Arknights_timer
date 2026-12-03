@@ -8,7 +8,10 @@ from functools import cached_property
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from tools.game_data import catalog_path, load_catalog
+
 from ..errors import StorageError
+from .garrison_shop import garrison_catalog_key
 
 
 def bundle_root() -> Path:
@@ -43,14 +46,27 @@ def plugin_resources_root(plugin: str) -> Path:
 
 def shop_catalog() -> dict:
     """Game mapping metadata is separate from image bytes and plugin resources."""
-    path = bundle_root() / "game_data" / "catalogs" / "garrison_shop_images.json"
     try:
+        path = catalog_path('garrison_shop_images')
+        if path is None:
+            raise FileNotFoundError('garrison_shop_images')
         value = json.loads(path.read_text(encoding="utf-8"))["shopCatalog"]
         if not isinstance(value, dict):
             raise ValueError("商店映射格式无效")
         return value
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise StorageError("STORAGE.READ_FAILED", "内置商店映射不可读") from error
+
+
+def garrison_display_catalog() -> dict:
+    shop = shop_catalog()
+    operations = load_catalog('garrison_operations')
+    characters = load_catalog('characters')
+    if not operations or not characters or (shop['activity'], shop['modes']) != (
+            operations['activity'], operations['modes']):
+        raise StorageError('STORAGE.READ_FAILED', '卫戍显示目录不完整')
+    return {**shop, 'key': garrison_catalog_key(), 'operations': operations,
+            'operators': {key: row['name'] for key, row in characters.items() if key.startswith('char_')}}
 
 
 class BuiltinResources:

@@ -368,7 +368,7 @@ class LocalOperations:
                 if key in self.bought_slots:
                     return False
                 self.bought_slots.add(key)
-        elif (row.get('category') == '合成' and row['type'] in ('卡牌三连合成', '装备二连合成')
+        elif (row.get('category') == '合成' and row['type'] in ('卡牌三连合成', '卡牌二连合成', '装备二连合成')
               and row.get('kind') in ('operator', 'equipment') and type(row.get('instanceId')) is int):
             key = (row['round'], row['seat'], row['kind'], row['instanceId'], chess)
             if key in self.fused_instances:
@@ -504,9 +504,11 @@ class LocalOperations:
             return
         self.fused_instances.add(identity)
         count = recipe['count']
+        piece = '卡牌' if item['kind'] == 'operator' else '装备'
+        copies = {2: '二', 3: '三'}[count]
         emit(
             '合成',
-            '卡牌三连合成' if count == 3 else '装备二连合成',
+            f'{piece}{copies}连合成',
             item,
             material=recipe['material'],
             count=count,

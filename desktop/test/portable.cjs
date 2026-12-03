@@ -98,6 +98,23 @@ async function verify(zip) {
       await page.locator('.dshwv-img').first().waitFor({state: 'visible'});
       result.startupMs.push(Math.round(performance.now() - started));
       assert.equal(await page.title(), '微风的工具包');
+      const version = await app.evaluate(({app}) => app.getVersion());
+      const versionLabel = page.locator('.brand-version');
+      await versionLabel.waitFor();
+      assert.equal(await versionLabel.textContent(), 'v' + version);
+      const chrome = await page.evaluate(() => {
+        const caption = document.querySelector('.workbench-caption');
+        const controls = navigator.windowControlsOverlay.getTitlebarAreaRect();
+        const bounds = caption.getBoundingClientRect();
+        const wordmark = document.querySelector('.brand-wordmark').getBoundingClientRect();
+        const version = document.querySelector('.brand-version').getBoundingClientRect();
+        return {title:caption.textContent, top:bounds.top, height:bounds.height, overlayHeight:controls.height,
+          wordmarkRight:wordmark.right, versionLeft:version.left};
+      });
+      assert.equal(chrome.title, '微风的工具包');
+      assert.equal(chrome.top, 0);
+      assert.ok(chrome.height > 0 && chrome.height === chrome.overlayHeight);
+      assert.ok(chrome.versionLeft > chrome.wordmarkRight);
       const profile = await app.evaluate(({app}) => [app.isPackaged, app.getPath('userData')]);
       assert.deepEqual(profile, [true, path.join(staged, 'data', 'desktop-profile')]);
       assert.equal(await page.evaluate(() => typeof window.require), 'undefined');

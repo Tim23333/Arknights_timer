@@ -1,14 +1,36 @@
-import catalog from './analytics/bossCatalog.mjs';
+let active = null;
 
-const indexed = new Map([...new Set(Object.values(catalog.modes))].map(key => {
-  const byId = catalog[key];
-  return [key, {key, byId, byChessId:new Map(Object.values(byId).map(template => [template[0], template]))}];
-}));
+export function installGarrisonCatalog({activity, modes, items, operations, operators, key}) {
+  const indexed = new Map([...new Set(Object.values(modes))].map(branch => {
+    const {templates, recipes} = operations[branch];
+    const byId = {}, equipment = {}, byChessId = new Map();
+    for (const [id, chess] of Object.entries(templates)) {
+      const item = items[branch][chess];
+      if (item?.iconId) {
+        equipment[id] = chess;
+      } else {
+        const template = [chess, item?.name, recipes[chess]?.material];
+        byId[id] = template;
+        byChessId.set(chess, template);
+      }
+    }
+    return [branch, {byId, equipment, byChessId}];
+  }));
+  active = {activity, modes, indexed, operators, key};
+}
+
+export function garrisonCatalogKey() {
+  return active?.key;
+}
+
+export function garrisonOperatorName(id) {
+  return active && Object.hasOwn(active.operators, id) ? active.operators[id] : null;
+}
 
 export function garrisonTemplates(stageId, modeId) {
-  if (typeof stageId !== 'string' || !stageId.startsWith('act3autochess_') ||
-      !Object.hasOwn(catalog.modes,modeId)) return null;
-  return indexed.get(catalog.modes[modeId]);
+  if (!active || typeof stageId !== 'string' || !stageId.startsWith(active.activity + '_') ||
+      !Object.hasOwn(active.modes,modeId)) return null;
+  return active.indexed.get(active.modes[modeId]);
 }
 
 // undefined = no selection, null = contradictory selections for the same slot.

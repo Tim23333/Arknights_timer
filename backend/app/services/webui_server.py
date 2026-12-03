@@ -19,7 +19,7 @@ from urllib.parse import quote, unquote, urlsplit, parse_qs
 
 from ..errors import TimelineError, spec_for
 from ..desktop_paths import renderer_root
-from .resource_paths import BuiltinResources, bundle_root, plugin_resources_root, shop_catalog
+from .resource_paths import BuiltinResources, bundle_root, garrison_display_catalog, plugin_resources_root
 from .client_diagnostics import record_client_event
 from .garrison_report_store import ArchiveVersionChanged, ShopHistoryUnavailable
 from .background_library import MAX_UPLOAD as BACKGROUND_MAX_UPLOAD, BackgroundLibrary
@@ -324,7 +324,7 @@ class WebUiServer:
                 path = unquote(urlsplit(self.path).path)
                 try:
                     if path == '/api/resources/shop-catalog':
-                        self._send(200, shop_catalog())
+                        self._send(200, garrison_display_catalog())
                         return
                     if path in {"/api/background/state", "/api/background/image"}:
                         query = parse_qs(urlsplit(self.path).query)

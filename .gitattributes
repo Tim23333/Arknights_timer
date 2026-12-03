@@ -18,6 +18,12 @@ Ark_emulator/ark_sim/validation/reports/*.log -whitespace
 game_data/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 game_data/reference/** -whitespace
 
+# Keep static analysis files byte-identical to Ark_data/manifest.json.
+Ark_data/dump.cs -text -whitespace
+Ark_data/stringliteral.json -text
+Ark_data/Il2CppDumper_current/dump.cs -text -whitespace
+Ark_data/Il2CppDumper_current/stringliteral.json -text
+
 # Builtin and plugin catalogs hash exact bytes, including SVG, JSON and licenses.
 # Do not let core.autocrlf change those bytes on another developer's machine.
 resources/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

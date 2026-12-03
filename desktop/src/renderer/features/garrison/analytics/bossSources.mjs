@@ -1,6 +1,5 @@
-import catalog from './bossCatalog.mjs';
 import {operatorVisual} from '../../../shared/map/operators.mjs';
-import {garrisonTemplates, squadLookup} from '../squadIdentity.mjs';
+import {garrisonCatalogKey, garrisonOperatorName, garrisonTemplates, squadLookup} from '../squadIdentity.mjs';
 
 // Conflicting observations stay ambiguous regardless of their arrival order.
 function remember(map, key, value) {
@@ -10,8 +9,7 @@ function remember(map, key, value) {
 
 function operatorName(characterId) {
   if (!characterId) return null;
-  if (Object.hasOwn(catalog.operators,characterId)) return catalog.operators[characterId];
-  return operatorVisual({kind:'ally',characterId})?.definition.name;
+  return garrisonOperatorName(characterId) || operatorVisual({kind:'ally',characterId})?.definition.name;
 }
 
 export function bossIdentities(report, round) {
@@ -24,7 +22,9 @@ export function bossIdentities(report, round) {
   const modes = new Set([report.capture?.modeId, ...entries.map(row => row.modeId),
     ...observations.map(([, row]) => row.protocol_piece_mode)].filter(Boolean));
   const mode = modes.size === 1 ? [...modes][0] : null;
-  const table = garrisonTemplates(report.capture?.stageId,mode);
+  const currentKey = garrisonCatalogKey();
+  const table = currentKey && currentKey === report.capture?.garrisonCatalogKey
+    ? garrisonTemplates(report.capture.stageId,mode) : null;
   const templates = table?.byId, byChessId = table?.byChessId;
   const currentTypes = new Map(), previousTypes = new Map(), wireTypes = new Map();
   const characters = new Map(), previousCharacters = new Map(), pieces = new Map();

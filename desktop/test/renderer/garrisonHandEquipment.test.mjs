@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {garrisonPieceDisplay, handEquipmentText} from '../../src/renderer/features/garrison/preparation.mjs';
+import {installGarrisonFixture} from './garrisonCatalogFixture.mjs';
+
+installGarrisonFixture();
 
 const stage = 'act3autochess_m05', mode = 'mode_multi_normal';
 

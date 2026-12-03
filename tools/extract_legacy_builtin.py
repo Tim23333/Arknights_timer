@@ -21,7 +21,7 @@ def _json(path: Path, value: object) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _canonical(repository: Path, target: Path, catalogs: Path) -> dict:
+def _canonical(repository: Path, target: Path) -> dict:
     """Historical sources may be absent after migration; canonical bytes own IDs."""
     source = repository / "resources"
     catalog = json.loads((source / "catalog.json").read_text(encoding="utf-8"))
@@ -43,19 +43,16 @@ def _canonical(repository: Path, target: Path, catalogs: Path) -> dict:
         output.parent.mkdir(parents=True, exist_ok=True)
         if output.resolve() != path.resolve():
             shutil.copyfile(path, output)
-    mapping = repository / "game_data/catalogs/garrison_shop_images.json"
-    _json(catalogs / mapping.name, json.loads(mapping.read_text(encoding="utf-8")))
     return catalog
 
 
-def extract(repository: Path, target: Path | None = None, catalogs: Path | None = None) -> dict:
+def extract(repository: Path, target: Path | None = None) -> dict:
     target = target or repository / "resources"
-    catalogs = catalogs or repository / "game_data" / "catalogs"
     provenance = repository / "resources/sources.json"
     if provenance.is_file():
         recorded = json.loads(provenance.read_text(encoding="utf-8"))["files"]
         if any(not (repository / row["path"]).is_file() for row in recorded):
-            return _canonical(repository, target, catalogs)
+            return _canonical(repository, target)
     # Match decorative assets to the shipped UI. Keep the full game portrait collections below.
     manifest = repository / "resources/catalog.json"
     if not manifest.is_file():
@@ -137,7 +134,6 @@ def extract(repository: Path, target: Path | None = None, catalogs: Path | None 
         category = "operators/shop" if ident.startswith("char_") else "effects" if ident.startswith("band_") else "items"
         image(category + "/" + ident, "images/" + category + "/" + ident + ".png",
               base64.b64decode(encoded, validate=True), shop_source + "#png/" + ident, game_id=ident)
-    _json(catalogs / "garrison_shop_images.json", {key: value for key, value in shop.items() if key != "png"})
 
     for source, name in (("webui/assets/SOURCES.md", "enemy-sources.md"),
                          ("webui/garrison/assets/SOURCES.md", "garrison-sources.md"),

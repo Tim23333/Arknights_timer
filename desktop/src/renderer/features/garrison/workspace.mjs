@@ -528,7 +528,9 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
   }
 
   function drawRecords(scene) {
-    operationLog?.update(historyScene ?? scene,imagePack);
+    const selected = historyScene && !currentReportCatalog(historyScene.catalogKey)
+      ? {...historyScene, stageId:undefined} : historyScene;
+    operationLog?.update(selected ?? scene,imagePack);
   }
 
   function selectOperationReport(report, local, source) {
@@ -536,6 +538,7 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     selectedReport = report;
     historyScene = report ? {session:source, historical:true, round:report.capture?.round, selfSeat:report.capture?.self,
       stageId:report.capture?.stageId, modeId:report.capture?.modeId, squadNames:report.capture?.protocol_squad_names,
+      catalogKey:report.capture?.garrisonCatalogKey,
       records:report.records ?? legacyOperations(report)} : null;
     const redraw = () => { if (find('record').open) drawRecords(getScene()); };
     redraw();
@@ -553,12 +556,15 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     });
   }
 
+  const currentReportCatalog = key => imagePack.catalogKey && imagePack.catalogKey === key;
   const showHistory = (report, local) => showShopHistory(document, openContent, report, local,
-      (id, row, piece) => chessDisplay({stageId:row.stageId ?? report?.capture?.stageId,
+      (id, row, piece) => chessDisplay({stageId:currentReportCatalog(report?.capture?.garrisonCatalogKey)
+        ? row.stageId ?? report?.capture?.stageId : undefined,
         modeId:row.modeId ?? report?.capture?.modeId}, piece ?? {chessId:id}).label,
       row => {
         const snapshot = row.preparationInventory;
-        if (snapshot?.source !== 'protocol_preparation' || snapshot.session !== report?.captureSessionId || snapshot.seat !== row.seat
+        if (!currentReportCatalog(report?.capture?.garrisonCatalogKey) ||
+            snapshot?.source !== 'protocol_preparation' || snapshot.session !== report?.captureSessionId || snapshot.seat !== row.seat
             || snapshot.round !== row.round || snapshot.phase !== row.phase
             || snapshot.refreshSeq !== row.seq || snapshot.goodsType !== row.goodsType) return null;
         const sync = protocolHandPresentation(snapshot, row.stageId ?? report?.capture?.stageId,

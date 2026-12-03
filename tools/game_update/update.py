@@ -6,6 +6,7 @@ The Android target is explicitly restricted to a local emulator serial.
 from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -13,46 +14,41 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
 import zipfile
 
-from extract_tables import extract_tables
-from tools.game_data import REPO_ROOT, manifest, sha256_file, validate_bundle
+from extract_tables import TABLE_PREFIXES, extract_tables
+from tools.game_data import REPO_ROOT, sha256_file, validate_bundle
 from tools.game_update.metadata import normalize_metadata
 from tools.game_update.android_fields import decode_metadata, extract_fields
 from tools.game_update.coroutines import scheduler_coroutines
+from tools.game_update.garrison import build_garrison_catalogs
+from tools.game_update.resources import official_windows_version, prepare_windows_resources
 from tools.game_update.table_schema import build_table_schema
 from tools.enemy_health.update_from_unpack import build_offsets, parse_dump
-
-
-GARRISON_CATALOGS = (
-    'catalogs/garrison.json',
-    'catalogs/garrison_enemy_power.json',
-    'catalogs/garrison_operations.json',
-    'catalogs/garrison_shop_images.json',
-)
-
-
-def preserve_garrison_catalogs(output: Path, stage: Path) -> None:
-    """Carry one verified catalog set independently of the base/hot tables."""
-    previous_files = manifest(output).get('files', {}) if output.exists() else {}
-    if any(name in previous_files for name in GARRISON_CATALOGS):
-        source, files = output, previous_files
-    else:
-        source = REPO_ROOT / 'game_data'
-        files = manifest(source).get('files', {})
-    for name in GARRISON_CATALOGS:
-        path = source / name
-        if name not in files or not path.is_file():
-            raise ValueError(f'Missing garrison catalog: {path}')
-        copy = stage / name
-        shutil.copy2(path, copy)
-        if sha256_file(copy) != files[name]['sha256']:
-            raise ValueError(f'Invalid garrison catalog hash: {path}')
 
 
 def write_json(path: Path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+
+def replace_bundle(stage: Path, output: Path) -> None:
+    """Switch directories after the candidate passes validation."""
+    previous = output.with_name(f'.{output.name}-rollback-{uuid4().hex}')
+    if output.exists():
+        output.replace(previous)
+    try:
+        stage.replace(output)
+    except Exception:
+        if previous.exists():
+            previous.replace(output)
+        raise
+    if previous.exists():
+        if (previous.resolve().parent != output.parent or previous.is_symlink()
+                or getattr(previous, 'is_junction', lambda: False)()):
+            raise ValueError(f'Unexpected rollback directory: {previous}')
+        shutil.rmtree(previous)
 
 
 def run(command, log: Path, *, env=None):
@@ -62,45 +58,23 @@ def run(command, log: Path, *, env=None):
                                 stdout=stream, stderr=subprocess.STDOUT, env=env,
                                 creationflags=0x08000000 if os.name == 'nt' else 0)
     if result.returncode:
-        raise RuntimeError(f'Command failed ({result.returncode}); see {log}')
+        tail = log.read_text(encoding='utf-8', errors='replace').splitlines()[-12:]
+        raise RuntimeError(f'Command failed ({result.returncode}): {log.name}\n' + '\n'.join(tail))
 
 
-def copy_inputs(source: Path, destination: Path, *, prefix=None):
-    """Copy only original files: the bundled extractor writes CABs beside input."""
-    if not source.is_dir():
-        return
-    for file in source.rglob('*'):
-        if not file.is_file() or any(part.endswith('_unpacked') for part in file.parts):
-            continue
-        if prefix and not file.name.startswith(prefix):
-            continue
-        target = destination / file.relative_to(source)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(file, target)
-
-
-def reset_cache(path: Path, work: Path):
-    if not path.resolve().is_relative_to(work.resolve()) or path == work:
-        raise ValueError('Cache cleanup path guard failed')
-    if path.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction()):
-        raise ValueError('Cache reparse point rejected')
-    if path.exists():
-        shutil.rmtree(path)
-
-
-def dump_pc(game: Path, work: Path) -> tuple[Path, dict]:
+def dump_pc(game: Path, work: Path, *, full=False) -> tuple[Path, dict]:
     tool_dir = work / 'toolchain'
     tool_dir.mkdir(parents=True, exist_ok=True)
     tool = tool_dir / 'Il2CppDumper.exe'
     shutil.copy2(REPO_ROOT / 'Ark_data' / 'Il2CppDumper.exe', tool)
     config = json.loads((REPO_ROOT / 'Ark_data' / 'config.json').read_text(encoding='utf-8'))
-    config.update(RequireAnyKey=False, GenerateDummyDll=False, GenerateStruct=False,
+    config.update(RequireAnyKey=False, GenerateDummyDll=full, GenerateStruct=full,
                   ForceIl2CppVersion=False)
     write_json(tool_dir / 'config.json', config)
     source = game / 'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat'
     metadata = normalize_metadata(source, work / 'metadata_standard.dat')
     output = work / 'pc_dump'
-    output.mkdir(exist_ok=True)
+    output.mkdir()
     log = work / 'il2cpp.log'
     env = os.environ.copy()
     env['PATH'] = str(game) + os.pathsep + env.get('PATH', '')
@@ -108,7 +82,23 @@ def dump_pc(game: Path, work: Path) -> tuple[Path, dict]:
     text = log.read_text(encoding='utf-8', errors='replace')
     if 'Done!' not in text or 'Some errors in dumping' in text or 'An error occurred' in text:
         raise RuntimeError(f'IL2CPP extraction incomplete; see {log}')
+    if full and not all((output / name).exists() for name in ('il2cpp.h', 'script.json', 'stringliteral.json', 'DummyDll')):
+        raise RuntimeError(f'Incomplete full IL2CPP output; see {log}')
     return output / 'dump.cs', metadata
+
+
+def verify_ark_data(game: Path, client_version: str) -> dict:
+    root = REPO_ROOT / 'Ark_data'
+    data = json.loads((root / 'manifest.json').read_bytes())
+    if data['client_version'] != client_version:
+        raise ValueError('Refresh Ark_data for the current PC client first')
+    for name in ('GameAssembly.dll', 'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat',
+                 'Arknights_Data/globalgamemanagers'):
+        if sha256_file(game / name) != data['source_sha256'][name]:
+            raise ValueError(f'Installed PC client differs from Ark_data: {name}')
+    if sha256_file(root / 'dump.cs') != data['files']['dump.cs']['sha256']:
+        raise ValueError('Ark_data dump hash differs from manifest')
+    return data
 
 
 def snapshot_android(work: Path, serial: str) -> tuple[Path, dict]:
@@ -148,9 +138,12 @@ def snapshot_android(work: Path, serial: str) -> tuple[Path, dict]:
             with archive.open(name) as source, (root / Path(name).name).open('wb') as target:
                 shutil.copyfileobj(source, target, length=4 * 1024 * 1024)
     transform = decode_metadata(root / 'global-metadata.dat', root / 'metadata_decoded.dat')
+    apk_sha256 = sha256_file(apk)
     mc = MemCore(adb_path=adb, adb_serial=serial)
     try:
         mc.connect()
+        if mc.package != 'com.hypergryph.arknights' or not mc.process_apk_matches(apk_sha256):
+            raise ValueError('Running Android process does not match the source APK')
         maps = mc.shell(f'cat /proc/{mc.pid}/maps')
         biases = [int(row.split()[0].split('-')[0], 16)
                   for row in maps.splitlines()
@@ -173,7 +166,7 @@ def snapshot_android(work: Path, serial: str) -> tuple[Path, dict]:
         mc.close()
     info = {**apk_state, 'platform': 'android_arm64', 'metadata_transform': transform,
             'field_extraction': proof, 'missing_optional_fields': missing,
-            'apk_sha256': sha256_file(apk),
+            'apk_sha256': apk_sha256,
             'binary_sha256': sha256_file(root / 'libil2cpp.so'),
             'metadata_sha256': sha256_file(root / 'global-metadata.dat')}
     return root / 'fields.cs', info
@@ -184,8 +177,8 @@ def profile(dump: Path, platform: str, source: dict, *, defaults=None):
     if fatal:
         raise ValueError(f'{platform}: missing critical fields: {fatal}')
     raw, _ = parse_dump(dump)
-    inherited = defaults or {}
-    complete = {name: dict(values) for name, values in inherited.items()}
+    complete = {name: dict(values) for name, values in (defaults or {}).items()
+                if name not in enums}
     for name, fields in classes.items():
         complete.setdefault(name, {}).update(fields)
     bc = raw.get(('Torappu.Battle', 'BattleController'), {})
@@ -214,42 +207,51 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, default=REPO_ROOT / 'game_data')
     parser.add_argument('--work', type=Path, default=REPO_ROOT / '.cache/game_update')
     parser.add_argument('--android-serial', default='127.0.0.1:16384')
-    parser.add_argument('--reuse-extracted', action='store_true', help='Reuse this run\'s raw/effect cache for diagnostics')
     args = parser.parse_args(argv)
-    game, work, output = args.game.resolve(), args.work.resolve(), args.output.resolve()
-    if not work.is_relative_to(REPO_ROOT / '.cache'):
+    if args.output.is_symlink() or getattr(args.output, 'is_junction', lambda: False)():
+        raise ValueError('Refusing to replace a linked game_data directory')
+    game, work_root, output = args.game.resolve(), args.work.resolve(), args.output.resolve()
+    if not work_root.is_relative_to(REPO_ROOT / '.cache'):
         raise ValueError('Update work directory must stay inside project .cache')
-    work.mkdir(parents=True, exist_ok=True)
-    if output in (REPO_ROOT, game, work) or output.is_relative_to(work):
+    work_root.mkdir(parents=True, exist_ok=True)
+    if (output in (REPO_ROOT, game, work_root) or output.is_relative_to(work_root)
+            or work_root.is_relative_to(output) or output.is_relative_to(game)):
         raise ValueError('Invalid bundle output directory')
     if output.exists() and not (output / 'manifest.json').is_file():
         raise ValueError('Refusing to replace a directory without a game_data manifest')
-    base = game / 'Arknights_Data/StreamingAssets/AB/Windows'
-    hot = game / 'Arknights_Data/PersistentData/Bundles'
+    with tempfile.TemporaryDirectory(prefix='run-', dir=work_root) as scratch:
+        build_bundle(game, Path(scratch), output, args.android_serial)
+
+
+def build_bundle(game: Path, work: Path, output: Path, serial: str):
+    version = official_windows_version()
+    ark_data = verify_ark_data(game, version['clientVersion'])
     cli = REPO_ROOT / 'AssetStudio-ArknightsStudio/AssetStudioCLI/bin/Release/net8.0/ArknightsStudioCLI.exe'
-    for required in (game / 'GameAssembly.dll', cli, base / 'anon'):
-        if not required.exists():
-            raise FileNotFoundError(required)
+    if not cli.is_file():
+        raise FileNotFoundError(cli)
     print('[1/7] Extract base and hot tables from cache copies', flush=True)
-    if not args.reuse_extracted:
-        for name, source in (('base', base), ('hot', hot)):
-            if not (source / 'anon').is_dir():
-                continue
-            target = work / 'inputs' / name / 'anon'
-            reset_cache(target, work)
-            reset_cache(work / f'raw_{name}', work)
-            copy_inputs(source / 'anon', target)
+    resource_sources = prepare_windows_resources(game, work, version)
+    for name in ('base', 'hot'):
+        target = work / 'inputs' / name / 'anon'
+        if target.is_dir():
             run([cli, target, '-t', 'textAsset', '-m', 'exportRaw', '-g', 'none',
                  '-o', work / f'raw_{name}', '--log-level', 'warning'], work / f'assets_{name}.log')
     print('[2/7] Extract PC and emulator-specific structure sources', flush=True)
     pc_dump, pc_transform = dump_pc(game, work)
-    android_dump, android_source = snapshot_android(work, args.android_serial)
+    if sha256_file(pc_dump) != ark_data['files']['dump.cs']['sha256']:
+        raise ValueError('Fresh PC dump differs from the verified Ark_data dump')
+    android_dump, android_source = snapshot_android(work, serial)
+    if android_source['version'] != version['clientVersion']:
+        raise ValueError(f'Android client {android_source["version"]} differs from Windows {version["clientVersion"]}')
     print('[3/7] Build merged catalogs', flush=True)
     with tempfile.TemporaryDirectory(prefix='stage-', dir=work) as stage_name:
         stage = Path(stage_name)
         catalogs = stage / 'catalogs'
         tables = stage / 'tables'
         sources = extract_tables([work / 'raw_base', work / 'raw_hot'], tables)
+        missing_tables = set(TABLE_PREFIXES) - {'battle_misc_table'} - sources.keys()
+        if missing_tables:
+            raise ValueError(f'Incomplete resource tables: {sorted(missing_tables)}')
         schema = stage / 'schemas/table_fields.json'
         write_json(schema, build_table_schema(pc_dump))
         for side in ('character', 'enemy'):
@@ -260,19 +262,16 @@ def main(argv=None):
         from tools.enemy_health.enemy_db import parse_handbook
         write_json(catalogs / 'char_names.json', build_char_names(str(tables / 'character_table.bin')))
         write_json(catalogs / 'enemy_names.json', parse_handbook(str(tables / 'enemy_handbook_table.bin')))
-        preserve_garrison_catalogs(output, stage)
+        garrison_catalogs, garrison = build_garrison_catalogs(
+            tables, catalogs, pc_dump, version['resVersion'], int(datetime.now(timezone.utc).timestamp()))
+        for name, data in garrison_catalogs.items():
+            write_json(catalogs / f'{name}.json', data)
+        garrison['catalogs'] = sorted(f'catalogs/{name}.json' for name in garrison_catalogs)
         print('[4/7] Extract current animation and ability data', flush=True)
         effect_inputs = work / 'effect_inputs'
-        if not args.reuse_extracted:
-            reset_cache(effect_inputs, work)
-            reset_cache(work / 'effect_raw', work)
-            for source in (base, hot):
-                for name in ('battle', 'chararts', 'charpack', 'refs/arts'):
-                    copy_inputs(source / name, effect_inputs / name,
-                                prefix='enm_art' if name == 'refs/arts' else None)
-            run([cli, effect_inputs, '-t', 'textAsset,monoBehaviour', '-m', 'exportRaw',
-                 '-g', 'filename', '-o', work / 'effect_raw', '--log-level', 'warning'],
-                work / 'effects_assets.log')
+        run([cli, effect_inputs, '-t', 'textAsset,monoBehaviour', '-m', 'exportRaw',
+             '-g', 'filename', '-o', work / 'effect_raw', '--log-level', 'warning'],
+            work / 'effects_assets.log')
         run([sys.executable, REPO_ROOT / 'ark_parser/extract_effect_frames.py',
              '--assets-root', effect_inputs, '--catalogs-dir', catalogs,
              '--out', catalogs / 'effect_frames.json'], work / 'effect_frames.log')
@@ -281,31 +280,27 @@ def main(argv=None):
             if not any(row.get('anims') for row in effects.get(category, {}).values()):
                 raise ValueError(f'No {category} animation events extracted')
         print('[5/7] Write separate Android and PC profiles', flush=True)
-        from tools.enemy_health import game_structs
-        from tools.game_data import runtime_offsets
-        defaults = {name: {key: hex(value) for key, value in vars(cls).items()
-                           if key.isupper() and isinstance(value, int) and value >= 0}
-                    for name, cls in vars(game_structs).items() if isinstance(cls, type)}
+        from tools.enemy_health.game_structs import DECLARED_LAYOUT_DEFAULTS
         for platform, dump, info, baseline in (
-                ('pc_x64', pc_dump, {'metadata_transform': pc_transform,
+                ('pc_x64', pc_dump, {'version': version['clientVersion'], 'metadata_transform': pc_transform,
                                     'binary_sha256': sha256_file(game / 'GameAssembly.dll'),
                                     'metadata_sha256': sha256_file(game / 'Arknights_Data/il2cpp_data/Metadata/global-metadata.dat')}, None),
-                ('android_arm64', android_dump, android_source, defaults)):
+                ('android_arm64', android_dump, android_source, DECLARED_LAYOUT_DEFAULTS)):
             destination = stage / 'reference' / platform / 'dump.cs'
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dump, destination)
             write_json(stage / 'offsets' / f'{platform}.json', profile(destination, platform, info, defaults=baseline))
-        overrides = stage / 'overrides'
-        if (output / 'overrides').is_dir():
-            shutil.copytree(output / 'overrides', overrides)
-        else:
-            overrides.mkdir()
-            (overrides / 'README.md').write_text(
-                '此目录保存手工 JSON 修正，更新时保留。用法见 ../README.md。\n', encoding='utf-8')
+        approved_override = REPO_ROOT / 'game_data/overrides/android_arm64.json'
+        if approved_override.is_file():
+            patch = json.loads(approved_override.read_bytes())
+            bindings = patch.get('runtime', {}).get('stage_global', {}).get('counter_bindings', {})
+            if bindings and all(bindings.get(key) == android_source[key] for key in ('binary_sha256', 'metadata_sha256')):
+                write_json(stage / 'overrides/android_arm64.json',
+                           {'runtime': {'stage_global': {'counter_bindings': bindings}}})
         guide = REPO_ROOT / 'docs/game_data.md'
         if guide.is_file():
             shutil.copy2(guide, stage / 'README.md')
-        report = {'counts': {}, 'catalog_changes': {}, 'offset_changes': []}
+        report = {'counts': {}, 'catalog_changes': {}, 'offset_changes': [], 'garrison': garrison}
         for name in ('characters', 'skills', 'enemy_database', 'stage_enemy_usage'):
             current = json.loads((catalogs / f'{name}.json').read_text(encoding='utf-8'))
             report['counts'][name] = len(current)
@@ -325,43 +320,39 @@ def main(argv=None):
                     if replacement is not None and int(str(value), 0) != int(str(replacement), 0):
                         report['offset_changes'].append({'class': cls, 'field': field,
                                                          'before': value, 'after': replacement})
-        report['source_validation'] = {'android_emulator': args.android_serial,
+        report['source_validation'] = {'android_emulator': serial,
                                        'android_version': android_source['version'],
                                        'live_field_table': True}
         write_json(stage / 'update_report.json', report)
         print('[6/7] Hash and validate bundle', flush=True)
         files = {str(path.relative_to(stage)).replace('\\', '/'): {'sha256': sha256_file(path), 'size': path.stat().st_size}
-                 for path in sorted(stage.rglob('*')) if path.is_file() and 'overrides' not in path.relative_to(stage).parts}
-        identity = sha256_file(tables / 'hotupdate_meta_table.bin')[:12]
+                 for path in sorted(stage.rglob('*')) if path.is_file()}
+        inputs = {name: info['sha256'] for name, info in files.items()
+                  if name.startswith(('tables/', 'catalogs/', 'schemas/', 'reference/', 'overrides/'))}
+        inputs['android_apk'] = android_source['apk_sha256']
+        identity = sha256(json.dumps({'resources': resource_sources, 'files': inputs},
+                                     sort_keys=True).encode()).hexdigest()[:12]
         metadata = {'schema_version': 1, 'data_version': datetime.now().strftime('%Y-%m-%d') + '-' + identity,
                     'generated_at': datetime.now(timezone.utc).isoformat(), 'runtime_platform': 'android_arm64',
-                    'android_game_version': android_source['version'], 'emulator_serial': args.android_serial,
+                    'android_game_version': android_source['version'], 'emulator_serial': serial,
+                    'pc_game_version': version['clientVersion'], 'resource_data_version': version['resVersion'],
+                    'resource_sources': resource_sources, 'garrison': garrison,
                     'pc_game_path': str(game), 'files': files, 'tables': sources,
                     'tools': {'il2cpp_dumper_sha256': sha256_file(REPO_ROOT / 'Ark_data/Il2CppDumper.exe'),
                               'asset_studio_sha256': sha256_file(cli)}}
         for row in metadata['tables'].values():
-            row['source_layer'] = 'hot' if 'raw_hot' in row['source'] else 'base'
+            row['source_layer'] = 'hot' if Path(row['source']).parent.name == 'raw_hot' else 'base'
             row['source'] = f"{row['source_layer']}/{Path(row['source']).name}"
         write_json(stage / 'manifest.json', metadata)
         errors = validate_bundle(stage)
         if errors:
             raise ValueError(errors)
-        print('[7/7] Publish validated game_data (preserving overrides)', flush=True)
-        previous = work / 'previous_game_data'
-        if previous.exists():
-            if not previous.resolve().is_relative_to(work):
-                raise ValueError('Previous bundle path guard failed')
-            shutil.rmtree(previous)
-        if output.exists():
-            output.replace(previous)
-        try:
-            stage.replace(output)
-        except Exception:
-            if output.exists():
-                shutil.rmtree(output)
-            if previous.exists():
-                previous.replace(output)
-            raise
+        if official_windows_version() != version:
+            raise ValueError('Official Windows version changed during the update')
+        if not garrison['starts_at'] <= int(datetime.now(timezone.utc).timestamp()) <= garrison['ends_at']:
+            raise ValueError('Official garrison season changed during the update')
+        print('[7/7] Replace game_data with the complete candidate', flush=True)
+        replace_bundle(stage, output)
     print(f'Updated {output}; data version {metadata["data_version"]}; Android {android_source["version"]}', flush=True)
 
 

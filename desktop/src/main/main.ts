@@ -14,7 +14,9 @@ let startTask: Promise<void> | undefined;
 let windows: ReturnType<typeof createWindows> | undefined;
 let quitting = false;
 let cleaned = false;
-const base = app.isPackaged ? path.dirname(process.execPath) : path.dirname(app.getAppPath());
+const base = app.isPackaged
+  ? path.resolve(process.env.BREEZE_PORTABLE_ROOT || path.dirname(process.execPath))
+  : path.dirname(app.getAppPath());
 const defaultData = path.resolve(process.env.BREEZE_DATA_ROOT || path.join(base, 'data'));
 let dataPath = defaultData;
 const diagnostics = new HostDiagnostics(() => process.env.TIMELINE_LOG_DIR || path.join(dataPath, 'logs'));
@@ -71,7 +73,7 @@ async function startupFailed(title: string, action: 'migrate' | 'start' | 'load'
 
 function prepareProfile(): boolean {
   if (!app.isPackaged) return true;
-  const profile = path.join(path.dirname(process.execPath), 'data', 'desktop-profile');
+  const profile = path.join(base, 'data', 'desktop-profile');
   try {
     mkdirSync(profile, {recursive: true});
     // Creating an entry verifies the directory ACL even for an existing profile.

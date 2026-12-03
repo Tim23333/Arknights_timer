@@ -1,6 +1,5 @@
 import {operatorVisual} from '../../shared/map/operators.mjs';
-import catalog from './analytics/bossCatalog.mjs';
-import {garrisonTemplates} from './squadIdentity.mjs';
+import {garrisonOperatorName, garrisonTemplates} from './squadIdentity.mjs';
 
 export const stagedPhases = [2, 3, 101, 102, 103];
 export const combatPhases = [4, 5, 6, 104];
@@ -10,7 +9,7 @@ export function garrisonPieceDisplay(piece, definition, stageId, modeId) {
   const template = piece.squadType === 1 ? null : definition;
   const characterId = piece.characterId || template?.characterId;
   const visual = characterId && operatorVisual({kind:'ally', characterId});
-  const characterName = Object.hasOwn(catalog.operators, characterId) ? catalog.operators[characterId] : null;
+  const characterName = garrisonOperatorName(characterId);
   const fixedName = piece.squadType !== 1 && garrisonTemplates(stageId,modeId)?.byChessId.get(piece.chessId)?.[1];
   const matchingTemplate = !piece.characterId || piece.characterId === template?.characterId;
   return {

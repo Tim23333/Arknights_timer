@@ -4,15 +4,32 @@
 :root {
   --window-caption-height: env(titlebar-area-height, 0px);
 }
-html::before {
-  content: "";
-  display: block;
+html::before,
+.workbench-caption {
   position: sticky;
   top: 0;
   z-index: 2147483647;
   height: var(--window-caption-height);
   background: #a26a3a;
   app-region: drag;
+}
+html::before { content: ""; display: block; }
+html.workbench-page::before { display: none; }
+.workbench-caption {
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+.workbench-caption > span {
+  inline-size: env(titlebar-area-width, 0px);
+  margin-inline-start: env(titlebar-area-x, 0px);
+  padding-inline: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The artwork has its own layer so opacity never reaches text, maps or charts. */

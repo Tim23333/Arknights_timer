@@ -1,13 +1,13 @@
-"""应用版本的唯一配置入口。
+"""应用运行时与正式打包使用的版本号。
 
-发布新版本时只需要修改下面的 VERSION，然后重新运行 backend/build_exe.py。
+发行时同步更新 npm 工作区版本和对应的发行说明。
 """
 
 import re
 
 PRODUCT_NAME = "微风的工具包"
 # 用户可修改：支持 3.2.4、v3.2.4、3.2.4-beta 等写法。
-VERSION = "3.6.4"
+VERSION = "3.7.1"
 
 
 def _display_label(version: str) -> str:

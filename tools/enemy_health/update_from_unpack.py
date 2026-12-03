@@ -473,7 +473,7 @@ def build_offsets(dump_path: Path):
         'BuffDataFields': ('LIFE_TIME', 'TRIGGER_LIFE_TYPE', 'TRIGGER_COUNT',
                            'TRIGGER_INTERVAL', 'PRIORITY', 'BLACKBOARD',
                            'READ_SIZE'),
-        'BattleControllerFields': ('SCHEDULER', 'LEVEL_DATA', 'UNIT_MANAGER', 'PAUSE_STATE'),
+        'BattleControllerFields': ('SCHEDULER', 'LEVEL_DATA', 'UNIT_MANAGER', 'PAUSE_STATE', 'M_STATE'),
         'BattleCharacterDataFields': ('MAIN_SKILL_INDEX', 'MAIN_SKILL', 'TALENTS',
                                      'UNI_EQUIPS', 'RUNTIME_DATA', 'READ_SIZE'),
         'SchedulerFields': ('BATTLE_CONTROLLER',),

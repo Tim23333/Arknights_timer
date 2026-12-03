@@ -5,7 +5,7 @@ from math import floor
 from .garrison_events import PREPARATION_PHASES
 from .garrison_protocol_report import merge_piece_observations, merge_squad_observations
 from .garrison_report_power import load_power_catalog, single_precision, wave_power
-from .garrison_shop import load_garrison_catalog
+from .garrison_shop import garrison_catalog_key, load_garrison_catalog
 
 
 _PHASES = {
@@ -58,6 +58,8 @@ class BattleReportHistory:
         same_seed = type(seed) is int and capture.get('stageSeed') == seed
         if not (same_stage and same_seed):
             return
+        if capture.get('garrisonCatalogKey') != self._protocol_capture.get('garrisonCatalogKey'):
+            self._protocol_capture.pop('garrisonCatalogKey', None)
         self._record_squad_names(merge_squad_observations(capture.get('protocol_squad_names'),
                                                           capture.get('protocol_squad_conflicts')))
         # JSON 的键是字符串，运行期所有容器都用 int 座位/回合号；不规整会导致
@@ -105,6 +107,8 @@ class BattleReportHistory:
             self._session = session
             catalog = load_garrison_catalog()
             if value.get('stageId', '').startswith(catalog.get('activity', '') + '_'):
+                if key := garrison_catalog_key():
+                    self._protocol_capture['garrisonCatalogKey'] = key
                 schedule = catalog.get('battleRounds', {}).get(value.get('modeId'), {})
                 self._boss_rounds = tuple(sorted(schedule.values()))
                 power = load_power_catalog()

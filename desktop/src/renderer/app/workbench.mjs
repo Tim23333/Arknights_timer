@@ -66,6 +66,11 @@ const detailDialog = byId('overlay');
 const detailModal = bindContentDialog(detailDialog, releaseDetail);
 let drawerCleanup = null;
 if (window.breezeDesktop) {
+  void window.breezeDesktop.dataTools('status').then(({version}) => {
+    const label = byId('version');
+    label.textContent = `v${version}`;
+    label.hidden = false;
+  }).catch(error => reportDiagnostic('ui.action_failed', error));
   const backgrounds = createWorkspaceBackground({
     openDialog(content, onDismiss) {
       openContent('背景图片管理', content);

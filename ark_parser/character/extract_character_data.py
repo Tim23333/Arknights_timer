@@ -142,7 +142,7 @@ CHAR_ATTR_FLOAT = {
 CHAR_ATTR_BOOL = {
     'stunImmune', 'silenceImmune', 'sleepImmune', 'frozenImmune',
     'levitateImmune', 'disarmedCombatImmune', 'fearedImmune', 'palsyImmune',
-    'attractImmune', 'teleportImmune', 'groundBoundImmune',
+    'attractImmune', 'teleportImmune', 'groundBoundImmune', 'isolateImmune',
 }
 LEGACY_CHAR_ATTR_NAMES = CHAR_ATTR_NAMES
 CHAR_ATTR_NAMES = table_field_names('AttributesData', LEGACY_CHAR_ATTR_NAMES)

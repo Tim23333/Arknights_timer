@@ -827,6 +827,8 @@ class AbnormalCombo:
 ABNORMAL_COMBO_DEFS = (
     (0, 'SLEEPING', '睡眠'),
     (1, 'SHELTERING', '庇护'),
+    (2, 'ISOLATE', '隔离'),
+    (3, 'NIGHTMARE', '噩梦'),
 )
 ABNORMAL_COMBO_INTERNAL_NAMES = {idx: key for idx, key, _ in ABNORMAL_COMBO_DEFS}
 ABNORMAL_COMBO_CN_NAMES = {idx: name for idx, _, name in ABNORMAL_COMBO_DEFS}
@@ -1299,6 +1301,12 @@ def apply_generated_offsets(path=None):
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return False
 
+
+DECLARED_LAYOUT_DEFAULTS = {
+    name: {key: hex(value) for key, value in vars(cls).items()
+           if key.isupper() and isinstance(value, int) and value >= 0}
+    for name, cls in globals().items() if isinstance(cls, type)
+}
 
 apply_generated_offsets()
 

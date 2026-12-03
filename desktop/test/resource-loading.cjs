@@ -30,7 +30,9 @@ function scenario(body) {
           imageEntry('enemies/test','images/enemies/test.png','enemies','enemy_test'),
           imageEntry('effects/band_test','images/effects/band_test.png','effects','band_test'),
         ]};
-        const shop = {activity:'act3autochess',modes:{mode_test:'season'},items:{season:{piece_1:{name:'测试角色',characterId:'char_test'}}}};
+        const shop = {activity:'act3autochess',key:'test/act3autochess/V1',modes:{mode_test:'season'},
+          items:{season:{piece_1:{name:'测试角色',characterId:'char_test'}}},
+          operations:{season:{templates:{1:'piece_1'},recipes:{}}},operators:{char_test:'测试角色'}};
         await (${body.toString()})({assert,requests,response,resources,shop,...catalog,...portraits,...images,setFetch:value => {send=value;}});
         parentPort.postMessage({ok:true});
       })().catch(error => parentPort.postMessage({error:error.stack}));

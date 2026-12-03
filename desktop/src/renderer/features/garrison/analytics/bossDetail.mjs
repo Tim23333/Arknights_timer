@@ -1,4 +1,5 @@
 import {bossBoards, bossGroups, bossIdentities} from './bossSources.mjs';
+import {garrisonCatalogKey} from '../squadIdentity.mjs';
 import {bossChartRows, playerName} from './report.mjs';
 import {pieData} from '../../../shared/data/model.mjs';
 import {renderPie} from '../../../shared/components/pieChart.mjs';
@@ -68,7 +69,7 @@ export function createBossDetail(root, onSeat) {
     el.value = active; el.onchange = () => handler(el.value);
     return el;
   }
-  let report, round, seat, roster, cacheRow, cacheHistory, cacheSquads, names, groups, boards;
+  let report, round, seat, roster, cacheRow, cacheHistory, cacheSquads, cacheCatalog, names, groups, boards;
   let board = 0, opened = '', signature;
   const sourcePager = createPager('本端上报来源', () => { opened=''; hitPager.first(); draw(); }, 4);
   const hitPager = createPager('逐次上报', draw, 3);
@@ -133,7 +134,8 @@ export function createBossDetail(root, onSeat) {
     if (!players.includes(seat)) seat=players[0];
     const row=value.rounds[n] ?? {};
     const squads = value.capture?.protocol_squad_names;
-    if (row!==cacheRow || cacheHistory!==value.shopHistory?.rows || cacheSquads!==squads) {
+    const catalog = garrisonCatalogKey();
+    if (row!==cacheRow || cacheHistory!==value.shopHistory?.rows || cacheSquads!==squads || cacheCatalog!==catalog) {
       names=bossIdentities(value,n);
       if (!groups || hitRows !== row.boss_uplink_rows) {
         hitRows=row.boss_uplink_rows;
@@ -141,7 +143,7 @@ export function createBossDetail(root, onSeat) {
       }
       boards=bossBoards(row);
       if (board>=boards.length) board=0;
-      cacheRow=row; cacheHistory=value.shopHistory?.rows; cacheSquads=squads;
+      cacheRow=row; cacheHistory=value.shopHistory?.rows; cacheSquads=squads; cacheCatalog=catalog;
     }
     draw();
   };

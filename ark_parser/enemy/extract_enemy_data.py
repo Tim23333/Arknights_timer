@@ -236,10 +236,10 @@ ENEMY_ATTR_NAMES = [
     'moveSpeed', 'attackSpeed', 'baseAttackTime', 'respawnTime',
     'hpRecoveryPerSec', 'spRecoveryPerSec', 'maxDeployCount', 'massLevel',
     'baseForceLevel', 'tauntLevel', 'epDamageResistance', 'epResistance',
-    'damageHitratePhysical', 'damageHitrateMagical', 'epBreakRecoverSpeed',
+    'damageHitratePhysical', 'damageHitrateMagical', 'epBreakRecoverSpeed', 'blockVolume',
     'stunImmune', 'silenceImmune', 'sleepImmune', 'frozenImmune',
     'levitateImmune', 'disarmedCombatImmune', 'fearedImmune', 'palsyImmune',
-    'attractImmune', 'teleportImmune', 'groundBoundImmune',
+    'attractImmune', 'teleportImmune', 'groundBoundImmune', 'isolateImmune',
 ]
 ENEMY_ATTR_FLOAT = {
     'magicResistance', 'moveSpeed', 'attackSpeed', 'baseAttackTime',
@@ -250,7 +250,7 @@ ENEMY_ATTR_FLOAT = {
 ENEMY_ATTR_BOOL = {
     'stunImmune', 'silenceImmune', 'sleepImmune', 'frozenImmune',
     'levitateImmune', 'disarmedCombatImmune', 'fearedImmune', 'palsyImmune',
-    'attractImmune', 'teleportImmune', 'groundBoundImmune',
+    'attractImmune', 'teleportImmune', 'groundBoundImmune', 'isolateImmune',
 }
 
 ENEMY_DATA_NAMES = [
@@ -360,10 +360,10 @@ def parse_espdata(fb, pos):
     return out
 
 
-def parse_enemy_attributes(fb, pos):
+def parse_enemy_attributes(fb, pos, field_names=None):
     f = fb.table_fields(pos)
     out = {}
-    for i, name in enumerate(ENEMY_ATTR_NAMES):
+    for i, name in enumerate(field_names or ENEMY_ATTR_NAMES):
         if i >= len(f) or f[i] is None:
             out[name] = None
             continue
@@ -375,7 +375,7 @@ def parse_enemy_attributes(fb, pos):
     return out
 
 
-def parse_enemy_data(fb, pos):
+def parse_enemy_data(fb, pos, attribute_fields=None):
     f = fb.table_fields(pos)
     out = {}
     n = len(f)
@@ -388,7 +388,7 @@ def parse_enemy_data(fb, pos):
     out['prefabKey'] = undef_field(2)
     if 3 < n and f[3] is not None:
         t = fb.target_of(f[3])
-        out['attributes'] = parse_enemy_attributes(fb, t) if fb.is_table(t) else None
+        out['attributes'] = parse_enemy_attributes(fb, t, attribute_fields) if fb.is_table(t) else None
     else:
         out['attributes'] = None
     out['applyWay'] = undef_field(4, scalar=True)
@@ -426,7 +426,7 @@ def parse_enemy_data(fb, pos):
     return out
 
 
-def parse_enemy_database(fb):
+def parse_enemy_database(fb, attribute_fields=None):
     """Root: dict entry value = vector of EnemyLevel{0:level,1:enemyData}."""
     root_fields = fb.table_fields(fb.root)
     vec = root_fields[0] + fb.i32(root_fields[0])
@@ -449,7 +449,7 @@ def parse_enemy_database(fb):
             if len(f) > 1 and f[1] is not None:
                 t = fb.target_of(f[1])
                 if fb.is_table(t):
-                    ed = parse_enemy_data(fb, t)
+                    ed = parse_enemy_data(fb, t, attribute_fields)
             levels.append({'level': lv, 'data': ed})
         db[key] = levels
     return db
@@ -802,7 +802,8 @@ def main(argv=None):
     os.makedirs(OUT_DIR, exist_ok=True)
     print('== enemy_database ==')
     fb = FB(ENEMY_DB)
-    db = parse_enemy_database(fb)
+    attribute_fields = table_field_names('EnemyDatabase.AttributesData', ENEMY_ATTR_NAMES, args.schema)
+    db = parse_enemy_database(fb, attribute_fields)
     path = os.path.join(OUT_DIR, 'enemy_database.json')
     with open(path, 'w', encoding='utf-8') as f:
         json.dump(db, f, ensure_ascii=False)

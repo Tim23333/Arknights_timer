@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {inventoryChessId, lineupEquipment, operatorEquipment, protocolBoardPresentation, protocolHandPresentation}
   from '../../src/renderer/features/garrison/inventory.mjs';
 import {retainPreparation, shopForScene} from '../../src/renderer/features/garrison/preparation.mjs';
+import {installGarrisonFixture} from './garrisonCatalogFixture.mjs';
+
+installGarrisonFixture();
 
 const stage = 'act3autochess_m05', mode = 'mode_multi_normal', seen = '2026-11-27T13:10:22+08:00';
 const pack = {definition: (_stage, _mode, chessId) =>

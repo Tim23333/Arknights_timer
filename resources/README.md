@@ -8,7 +8,7 @@
 
 本目录是持续维护的唯一内置图片源。运行 `python tools/verify_builtin_resources.py` 校验全部规范图片与清单，运行同命令加 `--update` 记录有意替换后的图片大小和哈希。两种操作均不需要旧前端文件。`metadata/` 保留图像来源说明和干员原始清单。小微风插件资源由 `plugins/breeze/resources` 独立维护。
 
-`tools/extract_legacy_builtin.py` 仅为一次性迁移历史工具；旧 `webui/` 或 `desktop/assets/` 来源移除后，它会从本目录的规范图片、清单、来源记录和独立游戏映射重建，并拒绝哈希不符的输入。`sources.json` 继续保留迁移时的原始来源路径和原始文件哈希，作为历史出处。
+`tools/extract_legacy_builtin.py` 用于一次性迁移历史图片。迁移来源移除后，它使用本目录的规范图片、清单和来源记录重建，图片哈希不符时停止。`sources.json` 记录迁移时的原始来源路径和文件哈希。卫戍商品映射统一由 [游戏数据更新入口](../docs/game_data.md#更新) 从当版官方表生成。
 
 用户导入媒体使用可写 `data/art/library.sqlite3`、`files/` 和 `thumbnails/`，与本目录分离。数据库仅存元数据、内容哈希和命名空间引用；桌宠配置/角色/音效绑定独立保存在 `data/plugins/breeze/resources.sqlite3`。旧 `data/pet/resources.sqlite3`、`data/backgrounds/library.sqlite3` 通过只读快照迁移，原库保留。完成标记在文件与配置核验后随事务提交。失败回滚后可重试；最后一个引用删除后回收物理文件。背景原件保留原始字节，静态 WebP 显示和缩略图沿用原有行为。
 

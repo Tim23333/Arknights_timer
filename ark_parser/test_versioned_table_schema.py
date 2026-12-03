@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from ark_parser.character.extract_character_data import parse_char_attributes
+from ark_parser.enemy import extract_enemy_data
 from ark_parser.enemy.extract_enemy_data import STAGE_NAMES, parse_stages
 from tools.game_data import table_field_names
 from tools.game_update.table_schema import build_table_schema
@@ -43,14 +44,34 @@ def test_inserted_block_volume_preserves_float_attributes_and_boolean_immunity(n
     values = [('maxHp', 1000), ('damageHitrateMagical', 0.75)]
     if new_schema:
         values.append(('blockVolume', 3))
-    values += [('abilityRangeForwardExtend', 1.25), ('slowDown', 0.125), ('stunImmune', True)]
+    values += [('abilityRangeForwardExtend', 1.25), ('slowDown', 0.125), ('stunImmune', True),
+               ('isolateImmune', True)]
     data = bytearray(4 + len(values) * 4)
     for index, (_, value) in enumerate(values):
         struct.pack_into('<f' if isinstance(value, float) else '<i', data, 4 + index * 4, value)
     fb = SimpleNamespace(size=len(data), d=data,
                          table_fields=lambda pos: list(range(4, len(data), 4)),
                          i32=lambda pos: struct.unpack_from('<i', data, pos)[0])
-    assert parse_char_attributes(fb, 0, [name for name, _ in values]) == dict(values)
+    parsed = parse_char_attributes(fb, 0, [name for name, _ in values])
+    assert parsed == dict(values)
+    assert parsed['isolateImmune'] is True
+
+
+def test_enemy_block_volume_does_not_shift_immunity_fields(monkeypatch):
+    names = extract_enemy_data.ENEMY_ATTR_NAMES
+    expected = {'blockVolume': 3, 'stunImmune': False, 'groundBoundImmune': True,
+                'isolateImmune': False}
+    fields = [index if name in expected else None for index, name in enumerate(names)]
+    fb = SimpleNamespace(table_fields=lambda pos: fields)
+    monkeypatch.setattr(extract_enemy_data, 'unwrap_undef',
+                        lambda fb, pos, **kwargs: int(expected[names[pos]]))
+
+    parsed = extract_enemy_data.parse_enemy_attributes(fb, 0, names)
+
+    assert parsed['blockVolume'] == 3
+    assert parsed['stunImmune'] is False
+    assert parsed['groundBoundImmune'] is True
+    assert parsed['isolateImmune'] is False
 
 
 def test_table_schema_uses_current_declaration_order_and_removes_only_known_static_fields(tmp_path):
@@ -59,10 +80,13 @@ def test_table_schema_uses_current_declaration_order_and_removes_only_known_stat
                     ' public string levelMapId; // 0x100\n public int S_extraInfo; // 0x108\n}\n'
                     '// Namespace: Torappu\npublic class AttributesData\n{\n'
                     ' public static int ZERO; // 0x0\n public int maxHp; // 0x10\n'
-                    ' public int blockVolume; // 0x1DC\n}\n', encoding='utf-8')
+                    ' public int blockVolume; // 0x1DC\n}\n'
+                    '// Namespace: \npublic class EnemyDatabase.AttributesData\n{\n'
+                    ' public Undefinable<bool> isolateImmune; // 0xD6\n}\n', encoding='utf-8')
     result = build_table_schema(dump)
     assert result['classes'] == {'StageData': ['levelMapId', 'extraInfo'],
-                                 'AttributesData': ['maxHp', 'blockVolume']}
+                                 'AttributesData': ['maxHp', 'blockVolume'],
+                                 'EnemyDatabase.AttributesData': ['isolateImmune']}
     path = tmp_path / 'table_fields.json'
     path.write_text(json.dumps(result), encoding='utf-8')
     assert table_field_names('AttributesData', ['maxHp'], path) == ['maxHp', 'blockVolume']

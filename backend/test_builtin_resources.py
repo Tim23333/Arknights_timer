@@ -96,10 +96,6 @@ def test_source_manifest_and_shop_mapping_are_complete():
     icons = BuiltinResources(ROOT / "resources")
     for band_id in strategy_ids:
         assert icons.resolve("effects/" + band_id).is_file()
-    original = ROOT / "webui/garrison/assets/shop-images.json.gz"
-    if original.is_file():
-        original_data = json.loads(gzip.decompress(original.read_bytes()))
-        assert extracted == {key: value for key, value in original_data.items() if key != "png"}
 
 
 def test_only_registered_paths_are_exposed_and_package_root_is_overridable(tmp_path, monkeypatch):
@@ -109,6 +105,8 @@ def test_only_registered_paths_are_exposed_and_package_root_is_overridable(tmp_p
     with pytest.raises(LookupError):
         resources.resolve("../private")
     monkeypatch.setenv("BREEZE_RESOURCE_ROOT", str(tmp_path))
+    monkeypatch.setenv("ARKNIGHTS_GAME_DATA_DIR", str(tmp_path))
+    (tmp_path / 'manifest.json').write_text('{"schema_version":1}', encoding='utf-8')
     assert plugin_resources_root("breeze") == tmp_path / "plugins/breeze/resources"
     with pytest.raises(ValueError):
         plugin_resources_root("../breeze")
@@ -140,9 +138,11 @@ def test_electron_single_copy_resource_overrides_match_source_layout(tmp_path, m
     game_data = internal / "game_data/catalogs/garrison_shop_images.json"
     game_data.parent.mkdir(parents=True)
     game_data.write_bytes((ROOT / "game_data/catalogs/garrison_shop_images.json").read_bytes())
+    (game_data.parents[1] / 'manifest.json').write_text('{"schema_version":1}', encoding='utf-8')
     source_mapping = shop_catalog()
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(internal), raising=False)
+    monkeypatch.setenv('BREEZE_PORTABLE_ROOT', str(tmp_path))
     monkeypatch.setenv("BREEZE_ART_ROOT", str(art))
     monkeypatch.setenv("BREEZE_PLUGIN_ROOT", str(plugins))
     assert bundle_root() == internal
@@ -170,12 +170,9 @@ def test_canonical_verify_update_and_rebuild_need_no_legacy_source_tree(tmp_path
     (canonical / "sources.json").write_text(json.dumps(provenance), encoding="utf-8")
     (canonical / "metadata").mkdir()
     (canonical / "metadata/source.md").write_text("Recorded provenance", encoding="utf-8")
-    mapping = tmp_path / "game_data/catalogs/garrison_shop_images.json"
-    mapping.parent.mkdir(parents=True)
-    mapping.write_text('{"shopCatalog":{"items":{}}}', encoding="utf-8")
     assert verify(canonical) == 1
     rebuilt = tmp_path / "rebuilt"
-    assert extract(tmp_path, rebuilt, tmp_path / "rebuilt-catalogs") == catalog
+    assert extract(tmp_path, rebuilt) == catalog
     assert (rebuilt / row["path"]).read_bytes() == image.read_bytes()
     assert verify(rebuilt) == 1
     image.write_bytes(b"intentional replacement")
@@ -183,4 +180,4 @@ def test_canonical_verify_update_and_rebuild_need_no_legacy_source_tree(tmp_path
         verify(canonical)
     assert verify(canonical, update=True) == 1
     assert verify(canonical) == 1
-    assert extract(tmp_path, rebuilt, tmp_path / "rebuilt-catalogs")["entries"][0]["sha256"] == hashlib.sha256(image.read_bytes()).hexdigest()
+    assert extract(tmp_path, rebuilt)["entries"][0]["sha256"] == hashlib.sha256(image.read_bytes()).hexdigest()

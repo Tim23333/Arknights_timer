@@ -2,8 +2,8 @@
   "schema_version": 1,
   "platform": "pc_x64",
   "source": "reference/pc_x64/dump.cs",
-  "source_sha256": "af7f9697afe424ce923052c9243ebc876f5946e2ece2b72dd43ba7db4f391529",
-  "generated_at": "2026-11-01T05:51:06.537016+00:00",
+  "source_sha256": "13362d141a1621ac5de512ffb9bd954c80136e76b91821659f3d3862058f3c48",
+  "generated_at": "2026-12-02T02:41:10.078285+00:00",
   "classes": {
     "EntityFields": {
       "M_STATE_MACHINE": "0x38",
@@ -24,26 +24,26 @@
       "MINUS_HP": "0x180"
     },
     "EnemyFields": {
-      "M_CURRENT_TILE": "0x360",
-      "M_CURSOR": "0x370",
-      "M_CACHED_ROUTE": "0x378",
-      "M_CACHED_CURSOR_INDEX": "0x380",
-      "M_TRACE_TARGET_CURSOR": "0x390",
-      "M_BLOCKER": "0x3A0",
-      "M_BLOCK_POSITION": "0x408",
-      "M_POS_IN_LAST_FRAME": "0x418",
-      "M_ALL_SKILLS": "0x458",
-      "ROUTE_END_POS": "0x4C8",
-      "ROUTE_SPAWN_POS": "0x4D0",
-      "M_SKILLS": "0x4F0",
-      "ATTACK_ABILITY_CASTED": "0x508",
-      "COMBAT_ABILITY_CASTED": "0x510",
-      "COMBAT_NEXT_ESCAPE_TIME": "0x518",
-      "DATA": "0x530",
-      "OPTIONS": "0x538",
-      "ATTACK_WRAPPER": "0x578",
-      "COMBAT_WRAPPER": "0x580",
-      "READ_SIZE": "0x590"
+      "M_CURRENT_TILE": "0x398",
+      "M_CURSOR": "0x3A8",
+      "M_CACHED_ROUTE": "0x3B0",
+      "M_CACHED_CURSOR_INDEX": "0x3B8",
+      "M_TRACE_TARGET_CURSOR": "0x3C8",
+      "M_BLOCKER": "0x3D8",
+      "M_BLOCK_POSITION": "0x440",
+      "M_POS_IN_LAST_FRAME": "0x450",
+      "M_ALL_SKILLS": "0x490",
+      "ROUTE_END_POS": "0x500",
+      "ROUTE_SPAWN_POS": "0x508",
+      "M_SKILLS": "0x528",
+      "ATTACK_ABILITY_CASTED": "0x540",
+      "COMBAT_ABILITY_CASTED": "0x548",
+      "COMBAT_NEXT_ESCAPE_TIME": "0x550",
+      "DATA": "0x568",
+      "OPTIONS": "0x570",
+      "ATTACK_WRAPPER": "0x5B0",
+      "COMBAT_WRAPPER": "0x5B8",
+      "READ_SIZE": "0x5C8"
     },
     "EnemyOptionsFields": {
       "IS_SUMMON": "0x8",
@@ -144,9 +144,9 @@
       "M_MAX_VALID_STACK_CNT": "0xA0",
       "M_BLACKBOARD": "0xB8",
       "IS_FINISHED": "0x1FA",
-      "IS_ACTUALLY_ENABLED": "0x1FD",
-      "IS_VALID": "0x200",
-      "IS_EP_BREAK_BUFF": "0x201",
+      "IS_ACTUALLY_ENABLED": "0x1FE",
+      "IS_VALID": "0x201",
+      "IS_EP_BREAK_BUFF": "0x202",
       "KEY": "0x208",
       "OVERRIDE_KEY": "0x210",
       "INSTANCE_UID": "0x218",
@@ -164,12 +164,12 @@
     },
     "GlobalBuffFields": {
       "KEY": "0x18",
-      "BUFFS": "0x88",
-      "SOURCE_TYPE": "0xD4",
-      "TARGET_MAP": "0x148",
-      "BLACKBOARD": "0x150",
-      "INSTANCE_UID": "0x158",
-      "READ_SIZE": "0x160"
+      "BUFFS": "0x90",
+      "SOURCE_TYPE": "0xDC",
+      "TARGET_MAP": "0x158",
+      "BLACKBOARD": "0x160",
+      "INSTANCE_UID": "0x168",
+      "READ_SIZE": "0x170"
     },
     "BuffDataFields": {
       "ATTRIBUTES": "0x10",
@@ -204,21 +204,21 @@
       "READ_SIZE": "0xD0"
     },
     "CharacterFields": {
-      "CREATED_TIME": "0x398",
-      "DEAD_TIME": "0x3A0",
-      "ROOT_TILE": "0x3B0",
-      "BLOCK_MANAGER": "0x520",
-      "SKILL": "0x3C8",
-      "SKILL_DATA": "0x3D0",
-      "MAX_ES_RATIO": "0x430",
-      "RUNTIME_ANIMATOR": "0x448",
-      "CURRENT_SKIN": "0x448",
-      "DECK_BUFF_DATA": "0x450",
-      "DECK_BUFF_BLACKBOARD": "0x458",
-      "DEPLOY_COST_THIS_TIME": "0x4FC",
-      "CARD_UID": "0x528",
-      "DATA": "0x538",
-      "READ_SIZE": "0x550"
+      "CREATED_TIME": "0x3B8",
+      "DEAD_TIME": "0x3C0",
+      "ROOT_TILE": "0x3D0",
+      "BLOCK_MANAGER": "0x540",
+      "SKILL": "0x3E8",
+      "SKILL_DATA": "0x3F0",
+      "MAX_ES_RATIO": "0x450",
+      "RUNTIME_ANIMATOR": "0x468",
+      "CURRENT_SKIN": "0x468",
+      "DECK_BUFF_DATA": "0x470",
+      "DECK_BUFF_BLACKBOARD": "0x478",
+      "DEPLOY_COST_THIS_TIME": "0x51C",
+      "CARD_UID": "0x548",
+      "DATA": "0x558",
+      "READ_SIZE": "0x570"
     },
     "BattleCharacterDataFields": {
       "LEVEL": "0x40",
@@ -505,7 +505,8 @@
       "SLEEPING": 0,
       "SHELTERING": 1,
       "ISOLATE": 2,
-      "E_NUM": 3
+      "NIGHTMARE": 3,
+      "E_NUM": 4
     },
     "ElementType": {
       "NONE": 0,
@@ -542,16 +543,17 @@
     }
   },
   "source_info": {
+    "version": "2.8.01",
     "metadata_transform": {
       "normalized": true,
-      "path": "D:\\Arknights\\Arknights_timer\\.cache\\game_update_20261101\\metadata_standard.dat",
+      "path": "D:\\Arknights\\Arknights_timer\\.cache\\game_update\\run-3fjd16in\\metadata_standard.dat",
       "source_record_size": 92,
       "record_size": 88,
-      "type_count": 51811,
+      "type_count": 52271,
       "removed_field_offset": 64
     },
-    "binary_sha256": "cf7956bf88a61986859ef55c026d231713e2d12cf69ffd9a19779ab491cf76ff",
-    "metadata_sha256": "e58fb854ae519bc22f7d8bc7ac83502425a51b896a907a3374f5215202f9caa5"
+    "binary_sha256": "814b3bc4344cc46df5d1e0b5817acb41510f46d22e611c509688e9829e660c81",
+    "metadata_sha256": "b441c2bcee7b8fd309894239156ebff019d36cf76180901f45a8a231e99b0084"
   },
   "validation": {
     "critical_fields_present": true,

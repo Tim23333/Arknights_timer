@@ -3,11 +3,19 @@ from functools import lru_cache
 import json
 import logging
 
-from tools.game_data import catalog_path
+from tools.game_data import catalog_path, manifest
 from ..errors import ContractError, StorageError
 from .garrison_events import PREPARATION_PHASES
 
 _LOG = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1)
+def garrison_catalog_key():
+    data = manifest().get('garrison')
+    if data:
+        return '/'.join(data[key] for key in ('resource_data_version', 'activity', 'season'))
+    return None
 
 
 def local_preparation_inventory(session: str, value: dict, inventory: dict | None) -> dict | None:

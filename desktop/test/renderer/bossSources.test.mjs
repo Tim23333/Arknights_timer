@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {bossBoards,bossGroups,bossIdentities} from '../../src/renderer/features/garrison/analytics/bossSources.mjs';
+import {bossBoards,bossGroups,bossIdentities as identify} from '../../src/renderer/features/garrison/analytics/bossSources.mjs';
+import {garrisonCatalogKey, installGarrisonFixture} from './garrisonCatalogFixture.mjs';
+
+installGarrisonFixture();
+const bossIdentities = (report, round) => identify({...report, capture:{garrisonCatalogKey, ...report.capture}}, round);
+
+test('an archive from a different resource release does not resolve reused numeric chess IDs', () => {
+  const report = {capture:{garrisonCatalogKey:'older', stageId:'act3autochess_m05', modeId:'mode_multi_normal'},
+    rounds:{14:{protocol_pieces:[[1,50,221]]}}};
+  assert.equal(identify(report,14).rank({player:1,identifier:221}),'棋子 #221');
+  assert.equal(identify(report,14).attacker({player:1,attacker:50,source:1}),'干员实例 #50');
+});
 
 test('rank templates and hit instances resolve independently within the same round, seat and mode',()=>{
   const piece=(id,chessId,characterId)=>({id,chessId,characterId});

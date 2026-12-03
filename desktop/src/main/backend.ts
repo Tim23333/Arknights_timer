@@ -109,7 +109,7 @@ export async function connectBackend(opts: BackendOptions, signal: AbortSignal,
         BREEZE_ART_ROOT: opts.packaged ? path.join(opts.resources, 'art') : path.join(workdir, 'resources'),
         BREEZE_PLUGIN_ROOT: opts.packaged ? path.join(opts.resources, 'plugins') : path.join(workdir, 'plugins'),
         ...(opts.dataPath ? {BREEZE_DATA_ROOT:opts.dataPath} : {}),
-        ...(opts.packaged ? { BREEZE_PORTABLE_ROOT: path.dirname(opts.executable) } : {})},
+        ...(opts.packaged ? { BREEZE_PORTABLE_ROOT: process.env.BREEZE_PORTABLE_ROOT || path.dirname(opts.executable) } : {})},
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
     });

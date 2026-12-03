@@ -9,6 +9,7 @@ from urllib.request import urlopen
 import pytest
 
 from backend.app.services.webui_server import WebUiServer
+from backend.app.services.garrison_shop import garrison_catalog_key
 
 
 def read(server, path):
@@ -88,14 +89,22 @@ def test_installed_ui_art_plugin_and_game_catalog_roots_are_independent(tmp_path
         file.write_text("<html>installed UI</html>", encoding="utf-8")
     mapping = internal / "game_data/catalogs/garrison_shop_images.json"
     mapping.parent.mkdir(parents=True)
-    mapping.write_text('{"shopCatalog":{"items":{},"activity":"test"}}', encoding="utf-8")
+    shop = {"items":{}, "activity":"test", "modes":{}}
+    operations = {"activity":"test", "modes":{}, "version":"current"}
+    mapping.write_text(json.dumps({'shopCatalog': shop}), encoding="utf-8")
+    mapping.with_name('garrison_operations.json').write_text(json.dumps(operations), encoding='utf-8')
+    mapping.with_name('characters.json').write_text('{"char_test":{"name":"Test"}}', encoding='utf-8')
+    (mapping.parents[1] / 'manifest.json').write_text(json.dumps({'schema_version':1, 'garrison':{
+        'resource_data_version':'test', 'activity':'test', 'season':'current'}}), encoding='utf-8')
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(internal), raising=False)
+    monkeypatch.setenv('BREEZE_PORTABLE_ROOT', str(tmp_path))
     monkeypatch.delenv("BREEZE_RESOURCE_ROOT", raising=False)
     for variable, root in (("BREEZE_UI_ROOT", ui), ("BREEZE_ART_ROOT", art), ("BREEZE_PLUGIN_ROOT", plugins),
                            ("BREEZE_DATA_ROOT", tmp_path / "data")):
         monkeypatch.setenv(variable, str(root))
     server = WebUiServer(lambda: {}, lambda: {}, lambda *_: {}, lambda *_: {}, lambda *_: "")
+    garrison_catalog_key.cache_clear()
     try:
         server.start()
         assert read(server, "/resources/images/app/test.png") == (200, image.read_bytes())
@@ -104,7 +113,9 @@ def test_installed_ui_art_plugin_and_game_catalog_roots_are_independent(tmp_path
         assert read(server, "/plugins/breeze/src/index.mjs") == (200, emitted.read_bytes())
         for path in ("/", "/enemy-mini/", "/addressing/"):
             assert read(server, path) == (200, b"<html>installed UI</html>")
-        assert json.loads(read(server, "/api/resources/shop-catalog")[1]) == {"items": {}, "activity": "test"}
+        assert json.loads(read(server, "/api/resources/shop-catalog")[1]) == {
+            **shop, 'operations': operations, 'operators': {'char_test': 'Test'}, 'key': 'test/test/current'}
         assert read(server, "/resources/%2e%2e/backend/_internal/game_data/manifest.json")[0] == 404
     finally:
         server.stop()
+        garrison_catalog_key.cache_clear()
