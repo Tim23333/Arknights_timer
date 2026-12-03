@@ -16,7 +16,7 @@ class PcSpawnPlan:
         self._ids = {}
         self._next_id = 0
 
-    def read(self, scheduler, clock, waves, policy, *, wave_reader=None):
+    def read(self, scheduler, clock, waves, policy, *, wave_reader=None, names=None):
         m = self.memory
         fields = self.fields('SchedulerFields', scheduler, M_ACTION_QUEUE='u64', M_FRAGMENT_START_TIME='i64')
         origin_q32, queue = fields['M_FRAGMENT_START_TIME'], fields['M_ACTION_QUEUE']
@@ -55,6 +55,8 @@ class PcSpawnPlan:
             pass
 
         rows, ids = [], {}
+        names_on = policy.enabled('enemy.name')
+        enemy_names = (load_enemy_db() if names is None else names) if records and names_on else {}
         for token, enemy, eta, condition, kind, source, context in records:
             row_id = self._ids.get(token)
             if row_id is None:
@@ -65,8 +67,8 @@ class PcSpawnPlan:
                       'planned': True, 'spawnEta': eta, 'spawnCondition': condition,
                       'spawnKind': kind, 'spawnSource': source, 'spawnContext': context}
             usable = {'eid', 'life_status', 'spawn_wait'}
-            if policy.enabled('enemy.name'):
-                values['name'] = (load_enemy_db().get(enemy) or {}).get('name') or enemy
+            if names_on:
+                values['name'] = (enemy_names.get(enemy) or {}).get('name') or enemy
                 usable.add('name')
             rows.append((values, usable))
         return rows, ids

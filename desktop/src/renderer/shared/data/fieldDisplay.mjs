@@ -69,7 +69,9 @@ export function createFieldDisplay() {
             if (eligible && ['current','static','historical','last_known'].includes(cell.freshness)) {
               previous.set(column.key, {text, frame:sourceFrame});
             }
-            cell.title = `${text} · ${state === 'historical' ? '历史读数' : state === 'static' ? '已验证静态数据' : '当前有效读数'} · 来源帧 ${sourceFrame ?? '—'}`;
+            const label = state === 'last_known' ? '最后有效值（非当前值）' :
+              state === 'historical' ? '历史读数' : state === 'static' ? '已验证静态数据' : '当前有效读数';
+            cell.title = `${text} · ${label} · 来源帧 ${sourceFrame ?? '—'}`;
           }
           if (context.retained && cell.freshness === 'current') cell.freshness = 'last_known';
           cell.fieldId = fieldId;

@@ -80,6 +80,88 @@ def test_native_pc_domains_preserve_per_field_and_frame_evidence():
     assert payload['characters']['items'] == [] and payload['characters']['meta']['sourceFrame'] == 1473
 
 
+def test_native_pc_publishes_independent_domain_frames_without_restamping():
+    api = WebSocketApi(enabled=False, app_version='test')
+    level = 'Obt/Main/level_main_05-10'
+    sample = PcBattleSample((100, 200, level), level, 104, 3.47, None, 2, 1)
+    assert api.publish_pc_battle(sample, domains={
+        'enemies': {'value': [({'id': 'foe', 'enemyId': 'enemy_1', 'hp': 7, 'lifecycle': 'active',
+                               'position': {'x': 2, 'y': 3}}, {'eid', 'hp', 'life_status', 'pos'})], 'sourceFrame': 100},
+        'characters': {'value': [], 'sourceFrame': 101},
+        'total_enemies': {'value': 73, 'sourceFrame': 102},
+        'pause': {'value': False, 'sourceFrame': 104},
+    })
+    state = api.local_snapshot()
+    assert state['battle']['fixedFrame'] == 104
+    assert state['enemies']['meta']['sourceFrame'] == 100
+    assert state['enemies']['meta']['latestKnownFrame'] == 104
+    assert state['enemies']['items'][0]['fieldStates']['enemy.hp']['acceptedFrame'] == 100
+    assert state['characters']['meta']['sourceFrame'] == 101
+    assert state['stage_global']['meta']['runtimeFrame'] is None
+    assert state['stage_global']['fieldStates']['stage_global.totalEnemies']['sourceFrame'] == 102
+    assert state['stage_units']['fieldStates']['stage_global.enemyLayout']['sourceFrame'] == 100
+
+
+def test_pc_clock_overtakes_slow_but_valid_domain_work_and_keeps_its_source():
+    from dataclasses import replace
+
+    api = WebSocketApi(enabled=False, app_version='test')
+    level = 'Obt/Main/level_main_05-10'
+    clock = PcBattleSample((100, 200, level), level, 100, 3.33, None, 2, 1)
+    assert api.publish_pc_battle(clock, partial=True, domains={
+        'total_enemies': {'value': 73, 'sourceFrame': 100},
+        'stage_info': {'value': {'levelId': level, 'stageId': 'main_05-10'}, 'sourceFrame': 100},
+    })
+    advanced = replace(clock, frame=104, game_time=3.47)
+    assert api.publish_pc_battle(advanced, clock_only=True,
+                                domains={'pause': {'value': False, 'sourceFrame': 104}})
+    assert not api.publish_pc_battle(clock, clock_only=True)
+    assert api.publish_pc_battle(replace(clock, frame=102), partial=True, domains={
+        'enemies': {'value': [({'id': 'foe', 'enemyId': 'enemy_1', 'hp': 7, 'lifecycle': 'active',
+                               'skills': [{'name': 'example', 'remaining': 1.5}],
+                               'pathing': {'available': True, 'sample_frame': 102,
+                                           'next_waypoint': {'x': 2, 'y': 3}}},
+                              {'eid', 'hp', 'life_status', 'skill', 'next_waypoint'})], 'sourceFrame': 102},
+        'enemy_detail': {'value': {'foe': {'buffs': [{'key': 'example_buff'}]}}, 'sourceFrame': 102},
+    })
+    state = api.local_snapshot()
+    assert state['battle']['fixedFrame'] == 104 and state['battle']['isPaused'] is False
+    assert state['enemies']['meta']['sourceFrame'] == 102
+    assert state['enemies']['meta']['latestKnownFrame'] == 104
+    enemy = state['enemies']['items'][0]
+    assert enemy['fieldStates']['enemy.skill']['sourceFrame'] == 102
+    assert enemy['fieldStates']['enemy.next_waypoint']['sourceFrame'] == 102
+    assert state['enemy_pathing']['items'][0]['pathing']['sampleFrame'] == 102
+    detail = state['enemy_detail']['items'][0]
+    assert detail['fieldStates']['enemy_detail.skills']['sourceFrame'] == 102
+    assert detail['fieldStates']['enemy_detail.buffs']['sourceFrame'] == 102
+    assert state['stage']['stage']['stageId'] == 'main_05-10'
+    assert state['stage_global']['fieldStates']['stage_global.totalEnemies']['sourceFrame'] == 100
+    assert state['stage_global']['fieldStates']['stage_global.fixedFrame']['sourceFrame'] == 104
+
+    api.begin_session()
+    assert api.publish_pc_battle(clock, partial=True, domains={'enemies': {'value': [], 'sourceFrame': 100}})
+    assert 'totalEnemies' not in api.local_snapshot()['stage_global']['runtime']
+
+
+def test_pc_short_roster_delivers_earlier_verified_frame_and_marks_other_fields_unavailable():
+    api = WebSocketApi(enabled=False, app_version='test')
+    level = 'Obt/Main/level_main_05-10'
+    clock = PcBattleSample((100, 200, level), level, 105, 3.5, None, 2, 1)
+    readings = {'enemies': {'core': True, 'sourceFrame': 103, 'value': [
+        ({'id': 'foe', 'hp': 12, 'position': {'x': 2, 'y': 3}}, {'hp', 'pos'})],
+        'departures': [({'id': 'departed', 'hp': 7, 'skills': [], 'endFrame': 103, 'lifecycle': 'departed'},
+                       {'hp', 'skill', 'life_status', 'end_frame'}, {'hp': 102, 'skill': 99})]}}
+    assert api.publish_pc_battle(clock, domains=readings, partial=True)
+    topic = api.local_snapshot()['enemies']
+    live, departed = topic['items']
+    assert (topic['meta']['sourceFrame'], topic['meta']['latestKnownFrame']) == (103, 105)
+    assert live['hp'] == 12 and live['fieldStates']['enemy.hp']['sourceFrame'] == 103
+    assert live['fieldStates']['enemy.skill']['collectionState'] == 'unavailable'
+    assert departed['fieldStates']['enemy.hp']['sourceFrame'] == 102
+    assert departed['fieldStates']['enemy.skill']['sourceFrame'] == 99
+
+
 def test_invalid_unsubscribe_is_rejected_before_any_subscription_is_changed():
     from unittest.mock import AsyncMock, patch
     api = WebSocketApi(enabled=False, app_version='test')

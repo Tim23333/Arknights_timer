@@ -94,6 +94,9 @@ select.button { padding-block: 0; line-height: 1.2; vertical-align: middle; }
    shift when either value changes to unknown. No transitions during sampling. */
 .frame-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .frame-meta .meta-status { flex: 0 0 8em; white-space: nowrap; }
+.enemy-refresh-value { display: inline-block; min-width: 8ch; text-align: end; font-variant-numeric: tabular-nums; }
+.enemy-read-indicator { display: inline-grid; place-items: center; inline-size: 8px; }
+.enemy-read-failure { inline-size: 8px; block-size: 8px; border-radius: 50%; background-color: #bd303a; }
 .frame-meta .meta-field { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .frame-meta .meta-frame { box-sizing: content-box; display: inline-block; flex: none; width: 10ch; padding: 2px 4px; border: 1px solid #d1dddf; border-radius: 3px; background: #f7fafb; text-align: center; font-family: Consolas, monospace; font-variant-numeric: tabular-nums; }
 .table-scroll { overflow: auto; max-height: min(60vh,600px); }
@@ -145,7 +148,7 @@ select.button { padding-block: 0; line-height: 1.2; vertical-align: middle; }
 .data-table.stable-table th { position: sticky; }
 /* Explicit field widths must not stretch to fill the container: that would
    resize neighboring columns when a single boundary is fitted. */
-.column-fit-handle { position: absolute; top: 0; right: 0; bottom: 0; width: 10px; height: 100%; padding: 0; border: 0; border-right: 1px solid #cddadb; border-radius: 0; background: transparent; cursor: col-resize; }
+.column-fit-handle { position: absolute; top: 0; right: 0; bottom: 0; width: 10px; height: 100%; padding: 0; border: 0; border-right: 1px solid #cddadb; border-radius: 0; background: transparent; cursor: col-resize; touch-action: none; }
 .column-fit-handle:hover, .column-fit-handle:focus-visible { background: #cddadb; outline: 2px solid #59737d; outline-offset: -2px; }
 .table-column-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; padding:7px 12px; font-size:11px; color:var(--muted); background:var(--surface, var(--canvas)); }
 .table-column-tools button { padding:5px 9px; border:1px solid var(--control-rule, var(--line)); border-radius:4px; color:var(--control-ink, var(--ink)); background:var(--control-paper, var(--paper)); cursor:pointer; }

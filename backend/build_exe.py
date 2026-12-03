@@ -64,6 +64,19 @@ def _build_garrison_engine(backend_dir: Path, tools_dir: Path) -> Path:
     return executable
 
 
+def _build_pc_native_batch(backend_dir: Path, tool_dir: Path) -> Path:
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise RuntimeError("构建 PC 批量读取模块需要 Rust 工具链（cargo）")
+    target = backend_dir / "build" / "pc_native_batch"
+    subprocess.run([cargo, "build", "--offline", "--locked", "--release",
+                    "--manifest-path", str(tool_dir / "Cargo.toml"), "--target-dir", str(target)], check=True)
+    library = target / "release" / "pc_native_batch.dll"
+    if not library.is_file():
+        raise RuntimeError("PC 批量读取模块构建后找不到 DLL")
+    return library
+
+
 def _build_garrison_memsrv(backend_dir: Path, tools_dir: Path) -> list[Path]:
     source = tools_dir / "garrison_engine" / "android" / "private_memsrv.c"
     shared = tools_dir / "enemy_health" / "memsrv.c"
@@ -308,6 +321,10 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
                 cmd.extend(['--add-data', _add_data_arg(private_memsrv, 'tools/garrison_engine')])
             _build_android_tools(backend_dir)
             _bundle_android_tools(cmd, backend_dir)
+        elif entry_path.name == 'pc_native_batch':
+            if os.name == 'nt':
+                native = _build_pc_native_batch(backend_dir, entry_path)
+                cmd.extend(['--add-binary', _add_data_arg(native, 'tools')])
         elif entry_path.name == 'stage_global_state':
             for asset in stage_global_assets(entry_path):
                 cmd.extend(['--add-data', _add_data_arg(asset, 'tools/stage_global_state')])

@@ -912,6 +912,34 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertEqual(logs.records[0].code, 'STORAGE.WRITE_FAILED')
         self.assertNotIn('private-file-name', logs.output[0])
 
+    def test_pc_enemy_fast_packets_use_their_own_lane_and_reject_retired_session(self):
+        policy = self.window._field_policy.snapshot()
+        context = (1, (1, 0., 1), (1, 2, 'level'), policy.generation, ('session', 'origin', 1))
+        self.runtime.bind_pc_enemy_fast(context)
+        sample = SimpleNamespace(frame=105)
+        reading = {'value': [({'id': 'foe', 'hp': 13}, {'hp'})], 'sourceFrame': 103}
+        self.assertTrue(self.runtime.publish_pc_enemy_fast(context, policy, sample, reading))
+        packets = self.runtime._streams['enemy-fast'].read_after({}, timeout=0)
+        streams = {topic: json.loads(packet)['data'] for _, topic, packet in packets}
+        self.assertIsNone(streams['enemy_skills_live'])
+        self.assertIsNone(streams['enemy_paths_live'])
+        self.assertIsNone(streams['enemy_buffs_live'])
+        data = streams['enemy_fast']
+        self.assertEqual(data['meta']['sourceFrame'], 103)
+        self.assertEqual(data['meta']['latestKnownFrame'], 105)
+        self.assertEqual(data['items'][0]['fieldStates']['enemy.hp']['sourceFrame'], 103)
+        self.assertNotIn('enemy_fast', [item[1] for item in self.runtime._streams['modules'].read_after({}, timeout=0)])
+        buffs = {'value': [({'id': 'foe', 'buffs': [{'key': 'buff'}]}, {'buffs'})], 'sourceFrame': 104}
+        self.assertTrue(self.runtime.publish_pc_enemy_fields(context, policy, 'enemy_buffs_live', sample, buffs))
+        packets = self.runtime._streams['enemy-fast'].read_after({}, timeout=0)
+        payload = next(json.loads(packet)['data'] for _, topic, packet in packets if topic == 'enemy_buffs_live')
+        self.assertEqual(payload['items'][0]['fieldStates']['enemy_detail.buffs']['sourceFrame'], 104)
+        self.assertEqual(payload['items'][0]['buffs'], [{'key': 'buff'}])
+        self.runtime.bind_pc_enemy_fast(None)
+        self.assertFalse(self.runtime.publish_pc_enemy_fast(context, policy, sample, reading))
+        self.assertFalse(self.runtime.publish_pc_enemy_fields(context, policy, 'enemy_buffs_live', sample, buffs))
+        self.assertTrue(all(json.loads(packet)['data'] is None for _, _, packet in self.runtime._streams['enemy-fast'].read_after({}, timeout=0)))
+
     def test_failed_publication_retries_the_same_versions(self):
         self.runtime._values_signature = None
         stream = self.runtime._streams['modules']

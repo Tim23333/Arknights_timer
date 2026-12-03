@@ -16,7 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Signal, Slot, Qt
 
 from ..errors import BY_CODE, UiError, code_for_reason, code_of
-from ..field_policy import FIELD_REGISTRY
+from ..field_policy import FIELD_REGISTRY, collection_record, project_snapshot
 from ..models.enemy import ENEMY_COLUMN_DEFS, format_column_value
 from ..models.character import CHARACTER_COLUMN_DEFS, format_character_column, build_character_overview
 from ..version import VERSION
@@ -28,13 +28,22 @@ from .webui_server import WebUiServer, request_trace
 from .adb_selection import AdbSelection
 from .runtime_diagnostics import RuntimeDiagnostics
 from .webui_stream import LatestStream
+from .websocket_api import _public_pathing, _safe, _validate_pathing_frame
 from tools.enemy_health.memcore import probe_adb_presence
 from tools.enemy_health.frame_metrics import CaptureRate
+from tools.pc_domains import ENEMY_CORE_FIELDS
+from tools.pc_pathing import PATH_FIELDS
 from tools.stage_global_state.profiling import StageProfiler
 
 
 _LOG = logging.getLogger(__name__)
 _COMMAND_TIMEOUT = 4.0
+_PC_LIVE_FIELDS = {
+    'enemy_skills_live': ('enemy', ('skill',)),
+    'enemy_paths_live': ('enemy', tuple(PATH_FIELDS.values())),
+    'enemy_buffs_live': ('enemy_detail', ('buffs', 'specialShield')),
+    'enemy_global_buffs_live': ('enemy_detail', ('globalBuffs',)),
+}
 
 
 def _record_late_command(completed: Future) -> None:
@@ -95,10 +104,13 @@ class WebUiRuntime(QObject):
         self._capture_report = None
         self._presentation_revision = 0
         self._detail_targets = {}
-        self._streams = {key: LatestStream() for key in ('clock', 'modules')}
+        self._streams = {key: LatestStream() for key in ('clock', 'modules', 'enemy-fast')}
         self._stream_stop = threading.Event()
         self._module_pending = threading.Event()
         self._stream_threads = []
+        self._pc_enemy_lock = threading.Lock()
+        self._pc_enemy_context = None
+        self._pc_enemy_ids = frozenset()
         self._values = {}
         self._values_signature = None
         self._versions = {}
@@ -129,6 +141,83 @@ class WebUiRuntime(QObject):
         api = self.window._websocket_api
         return (getattr(self.window, '_source_epoch', 0), api.session_id if api is not None else None)
 
+    @property
+    def pc_enemy_fast_context(self):
+        return self._pc_enemy_context if self.window._presentation.web_active else None
+
+    def bind_pc_enemy_fast(self, context):
+        if context == self._pc_enemy_context:
+            return
+        with self._pc_enemy_lock:
+            if context != self._pc_enemy_context:
+                self._pc_enemy_context = context
+                self._pc_enemy_ids = frozenset()
+                self._streams['enemy-fast'].publish('enemy_fast', None)
+                for topic in _PC_LIVE_FIELDS:
+                    self._streams['enemy-fast'].publish(topic, None)
+
+    def publish_pc_enemy_fast(self, context, policy, sample, reading):
+        frame, rows = reading.get('sourceFrame'), reading.get('value')
+        valid = rows is not None and frame is not None
+        enabled = ENEMY_CORE_FIELDS & policy.collected_ids
+        records = {key: collection_record(frame, sample.frame, policy.generation, 'current', accepted_frame=frame)
+                   for key in enabled}
+        missing = collection_record(None, sample.frame, policy.generation, 'unavailable', 'pc_field_unverified')
+        items = [project_snapshot('enemy', {**values, 'fieldStates': {
+            key: record if key[6:] in usable else missing for key, record in records.items()
+        }}, policy, 'display') for values, usable in rows or ()]
+        session_id, session_origin, session_ordinal = context[-1]
+        payload = {'items': items, 'meta': {'sessionId': session_id, 'sessionOrigin': session_origin,
+            'sessionOrdinal': session_ordinal, 'policyGeneration': policy.generation,
+            'captureSource': 'pc', 'sourceFrame': frame if valid else None,
+            'latestKnownFrame': sample.frame, 'collectionState': 'current' if valid else 'unavailable',
+            'reason': reading.get('reason', '')}}
+        stream = self._streams['enemy-fast']
+        encoded = stream.encode(payload)
+        with self._pc_enemy_lock:
+            if context != self._pc_enemy_context or not self.window._presentation.web_active:
+                return False
+            if valid:
+                self._pc_enemy_ids = frozenset(row['id'] for row in items)
+            return stream.publish_encoded('enemy_fast', encoded)
+
+    def publish_pc_enemy_fields(self, context, policy, topic, sample, reading):
+        frame = reading['sourceFrame']
+        domain, keys = _PC_LIVE_FIELDS[topic]
+        enabled = tuple(key for key in keys if policy.enabled(domain + '.' + key, 'display'))
+        current = collection_record(frame, frame, policy.generation, 'current', accepted_frame=frame)
+        missing = collection_record(None, frame, policy.generation, 'unavailable', 'pc_field_unverified')
+        items = []
+        observed = {}
+        for values, usable in reading['value']:
+            row = {'id': values['id']}
+            if topic == 'enemy_paths_live' and 'pathing' in values:
+                path = _validate_pathing_frame(_public_pathing(values['pathing']), frame)
+                if path['available']:
+                    row['pathing'] = path
+                else:
+                    usable = set()
+            else:
+                row.update(values)
+                row.pop('enemyId', None)
+            row['fieldStates'] = {domain + '.' + key: current if key in usable else missing for key in enabled}
+            for key in keys:
+                if key in usable:
+                    name = domain + '.' + key
+                    observed[name] = observed.get(name, 0) + 1
+            items.append(project_snapshot(domain, _safe(row), policy, 'display'))
+        session_id, session_origin, session_ordinal = context[-1]
+        payload = {'items': items, 'meta': {'sessionId': session_id, 'sessionOrigin': session_origin,
+            'sessionOrdinal': session_ordinal, 'policyGeneration': policy.generation,
+            'captureSource': 'pc', 'sourceFrame': frame, 'latestKnownFrame': sample.frame,
+            'collectionState': 'current', 'observedFields': observed}}
+        stream = self._streams['enemy-fast']
+        encoded = stream.encode(payload)
+        with self._pc_enemy_lock:
+            if context != self._pc_enemy_context or not self.window._presentation.web_active:
+                return False
+            return stream.publish_encoded(topic, encoded)
+
     def _expire_detail_targets(self):
         now = time.monotonic()
         self._detail_targets = {client: owner for client, owner in self._detail_targets.items()
@@ -157,7 +246,7 @@ class WebUiRuntime(QObject):
     def start(self):
         url = self.server.start()
         if not self._stream_threads:
-            for channel in self._streams:
+            for channel in ('clock', 'modules'):
                 thread = threading.Thread(target=self._watch_source, args=(channel,),
                                           name='webui-' + channel, daemon=True)
                 self._stream_threads.append(thread)
@@ -227,6 +316,7 @@ class WebUiRuntime(QObject):
             if not self.window._presentation.web_active:
                 return {'presentationWaiting': True}
             result = copy.deepcopy(self._state)
+        result['enemyFastStream'] = True
         api = self.window._websocket_api
         if api is not None:
             result['clock'] = api.wait_local_update('clock', -1, timeout=0)[1] or {}
@@ -650,6 +740,11 @@ class WebUiRuntime(QObject):
                     payload = api.local_snapshot().get(topic, {}) if api is not None else {}
                     present = payload.get('meta', {}).get('collectionState') == 'current' and any(
                         row.get('id') == identity for row in payload.get('items', ()))
+                    if not present and kind == 'enemy' and api is not None:
+                        session = api.session_id
+                        with self._pc_enemy_lock:
+                            context = self._pc_enemy_context
+                            present = context is not None and context[-1][0] == session and identity in self._pc_enemy_ids
                 else:
                     from .websocket_api import entity_public_id
                     rows = getattr(w, '_webui_runtime_snapshot', {}).get(topic, ())

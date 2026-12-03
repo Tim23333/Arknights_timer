@@ -158,8 +158,11 @@ class EngineRuntime:
             if source == self._capture_source:
                 return
             self._pc_last_sample = None
+            self._pc_timeline_frame = None
             self._pc_stage_key = None
             self._pc_mapped_operations.clear()
+            if self._webui is not None:
+                self._webui.bind_pc_enemy_fast(None)
             if source == "pc":
                 self._general_before_pc = self._general_enabled
                 self._capture_source = source
@@ -185,8 +188,11 @@ class EngineRuntime:
                 raise ValueError("请先切换至 PC 端")
             self._pc_capture.configure(True)
             self._pc_last_sample = None
+            self._pc_timeline_frame = None
             self._pc_stage_key = None
             self._pc_mapped_operations.clear()
+            if self._webui is not None:
+                self._webui.bind_pc_enemy_fast(None)
             self._provider.begin_battle_session()
             if self._websocket_api is not None:
                 self._websocket_api.begin_session()
@@ -205,6 +211,8 @@ class EngineRuntime:
                     or not self._pc_capture.is_current(revision)):
                 return
             sample, previous = reading.sample, self._pc_last_sample
+            if sample is None and previous is not None and reading.state == 'frame_inconsistent':
+                return
             new_session = False
             if previous is not None and (
                 reading.state in {"waiting_game", "waiting_battle"}
@@ -212,16 +220,18 @@ class EngineRuntime:
                                             or sample.identity != previous.sample.identity
                                             or sample.frame < previous.sample.frame))
             ):
+                if self._webui is not None:
+                    self._webui.bind_pc_enemy_fast(None)
                 api.begin_session()
                 self._pc_last_sample = None
+                self._pc_timeline_frame = None
                 self._pc_stage_key = None
                 self._pc_mapped_operations.clear()
                 self._provider.begin_battle_session()
                 new_session = True
             if sample is not None:
                 self._pc_last_sample = reading
-                if sample.log_time is not None:
-                    self._provider.record_external_frame(sample.log_time, sample.frame)
+                self._record_pc_timeline(sample)
                 domains = reading.domains or {}
                 if new_session:
                     domains.pop('enemy_detail', None)
@@ -240,10 +250,80 @@ class EngineRuntime:
             stage_key = (sample.level_id if sample else None, reason, policy.generation)
             publish_stage = stage_key != self._pc_stage_key
             if sample is not None or publish_stage:
+                started = time.perf_counter()
                 if api.publish_pc_battle(sample, reason=reason, publish_stage=publish_stage,
                                          message=reading.message, policy_generation=policy.generation,
-                                         domains=reading.domains):
+                                         domains=reading.domains, partial=True):
                     self._pc_stage_key = stage_key
+                    if self._webui is not None:
+                        context = (revision, reading.process, sample.identity, policy.generation, api.session_marker()) if sample else None
+                        self._webui.bind_pc_enemy_fast(context)
+                    if reading.domains:
+                        elapsed = time.perf_counter() - started
+                        for topic in ('enemies', 'characters'):
+                            if topic in reading.domains:
+                                domain = reading.domains[topic]
+                                frame = domain.get('sourceFrame') if domain.get('value') is not None else None
+                                self._pc_capture.observe(revision, topic + '_publish', elapsed, 0, 0, frame)
+
+    def _record_pc_timeline(self, sample):
+        if (sample.log_time is not None and
+                (self._pc_timeline_frame is None or sample.frame > self._pc_timeline_frame)):
+            self._provider.record_external_frame(sample.log_time, sample.frame)
+            self._pc_timeline_frame = sample.frame
+
+    def _poll_pc_enemy_fast(self):
+        webui = self._webui
+        if webui is None:
+            return
+        context = webui.pc_enemy_fast_context
+        if context is None:
+            return
+        policy = self._field_policy.snapshot()
+        result = self._pc_capture.poll_enemy_fast(context, policy)
+        if (result is not None and self._pc_capture.is_current(context[0])
+                and self._field_policy.snapshot().generation == policy.generation):
+            sample, reading = result
+            started = time.perf_counter()
+            if webui.publish_pc_enemy_fast(context, policy, sample, reading):
+                self._pc_capture.trace_enemy_frame(context, 'published', reading.get('sourceFrame'), time.perf_counter())
+                self._pc_capture.observe(context[0], 'enemy_fast_publish', time.perf_counter() - started, 0, 0,
+                    reading.get('sourceFrame') if reading.get('value') is not None else None)
+
+    def _poll_pc_enemy_fields(self, topic):
+        webui = self._webui
+        context = webui.pc_enemy_fast_context if webui is not None else None
+        if context is None:
+            return
+        policy = self._field_policy.snapshot()
+        request = webui.detail_requests()['enemy_detail'] if 'buffs' in topic else {}
+        result = self._pc_capture.poll_enemy_fields(context, policy, topic, request)
+        if (result is not None and self._pc_capture.is_current(context[0])
+                and self._field_policy.snapshot().generation == policy.generation):
+            sample, reading = result
+            webui.publish_pc_enemy_fields(context, policy, topic, sample, reading)
+
+    def _poll_pc_clock(self):
+        policy = self._field_policy.snapshot()
+        reading = self._pc_capture.poll_clock(policy)
+        if reading is None or not self._pc_source_lock.acquire(blocking=False):
+            return
+        try:
+            revision, process, sample, domains = reading
+            api, previous = self._websocket_api, self._pc_last_sample
+            if (self._closing or self._capture_source != 'pc' or api is None or previous is None
+                    or previous.process != process or previous.sample.identity != sample.identity
+                    or sample.frame < previous.sample.frame
+                    or self._field_policy.snapshot().generation != policy.generation
+                    or not self._pc_capture.is_clock_current(revision, process)):
+                return
+            started = time.perf_counter()
+            if api.publish_pc_battle(sample, message='PC 战局采集中', policy_generation=policy.generation,
+                                     domains=domains, clock_only=True):
+                self._pc_capture.observe(revision, 'clock_publish', time.perf_counter() - started, 0, 0, sample.frame)
+                self._record_pc_timeline(sample)
+        finally:
+            self._pc_source_lock.release()
 
     def _set_protocol_tool(self, tool: str) -> None:
         if tool not in ("auto", "builtin", "safe"):

@@ -19,20 +19,26 @@ class LatestStream:
         self._slots = {}
         self.closed = False
 
-    def publish(self, topic, data):
+    @staticmethod
+    def encode(data):
         # Encode outside the condition: socket writers never hold up producers.
-        encoded = json.dumps(data, ensure_ascii=False, allow_nan=False,
-                             separators=(',', ':'))
+        return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+
+    def publish(self, topic, data):
+        return self.publish_encoded(topic, self.encode(data))
+
+    def publish_encoded(self, topic, encoded):
         with self._condition:
             previous = self._slots.get(topic)
             if self.closed or (previous and previous[1] == encoded):
-                return
+                return False
             self._sequence += 1
             packet = json.dumps({'streamId': self._id, 'sequence': self._sequence,
                                  'topic': topic}, separators=(',', ':'))[:-1]
             packet = (packet + ',"data":' + encoded + '}').encode('utf-8')
             self._slots[topic] = (self._sequence, encoded, packet)
             self._condition.notify_all()
+            return True
 
     def read_after(self, cursor, timeout=1):
         """Return only newer latest slots; an empty cursor bootstraps/reconnects."""

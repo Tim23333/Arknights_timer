@@ -281,8 +281,9 @@ def test_pc_session_reuses_one_helper_for_new_process_identity(monkeypatch):
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows PC capture source')
 def test_pc_rescan_and_source_switch_reuse_authorization(monkeypatch):
-    from contextlib import contextmanager
+    from contextlib import contextmanager, nullcontext
     from pathlib import PureWindowsPath
+    from backend.app.field_policy import PolicyStore
     from backend.app.runtime import pc_capture as pc
 
     image = PureWindowsPath('C:/game/Arknights.exe')
@@ -291,7 +292,7 @@ def test_pc_rescan_and_source_switch_reuse_authorization(monkeypatch):
     monkeypatch.setattr(pc.psutil, 'process_iter', lambda *_: [entry])
     monkeypatch.setattr(pc.psutil, 'Process', lambda *_: process)
     monkeypatch.setattr(pc, 'query_process_image', lambda *_: image)
-    monkeypatch.setattr(pc, 'monotonic', lambda: 10.)
+    monkeypatch.setattr(pc, 'perf_counter', lambda: 10.)
     deny = OSError('access denied')
     deny.winerror = 5
     monkeypatch.setattr(pc.WindowsProcessMemory, 'open', Mock(side_effect=deny))
@@ -305,7 +306,11 @@ def test_pc_rescan_and_source_switch_reuse_authorization(monkeypatch):
 
     monkeypatch.setattr(pc.WindowsProcessMemory, 'borrow', read_only_handle)
     reader = Mock()
-    reader.read_domains.return_value = object(), {}
+    reader.parallel_memory.side_effect = lambda: nullcontext(object())
+    sample = SimpleNamespace(identity=(1, 2, 'level'), frame=100)
+    reader.read.return_value = sample
+    reader.read_domains.return_value = sample, {}
+    policy = PolicyStore().snapshot()
     monkeypatch.setattr(pc.PcBattleReader, 'bind', Mock(return_value=reader))
     capture = pc.PcCapture()
     capture.close()
@@ -314,19 +319,22 @@ def test_pc_rescan_and_source_switch_reuse_authorization(monkeypatch):
     capture._access = permission
 
     capture.configure(True)
-    assert capture.poll(None, 1)[1].state == 'authorizing'
+    assert capture.poll(policy, 1)[1].state == 'authorizing'
     permission.authorize.assert_called_once()
     permission.open_process.return_value = 131
     permission.status.return_value = 'granted'
 
     capture.configure(True)
-    assert capture.poll(None, 1)[1].state == 'current'
+    revision, reading = capture.poll(policy, 1)
+    assert reading.state == 'current'
+    assert capture.is_clock_current(revision, reading.process)
     capture.configure(False)
     capture.suspend_worker()
+    assert not capture.is_clock_current(revision, reading.process)
     handle_closed.assert_called_once_with(131)
     permission.close.assert_not_called()
     capture.configure(True)
-    assert capture.poll(None, 1)[1].state == 'current'
+    assert capture.poll(policy, 1)[1].state == 'current'
     permission.authorize.assert_called_once()
     capture.release()
     capture.close()

@@ -139,6 +139,8 @@ class BackendRuntime(
         self._webui_runtime_snapshot = {}
         self._memory_thread = None
         self._lifecycle_thread = None
+        self._pc_enemy_thread = None
+        self._pc_enemy_fields_threads = ()
         self._hook_port = 0
         self._hook_socket = None
         self._hook_thread = None
@@ -148,6 +150,7 @@ class BackendRuntime(
         self._pc_source_lock = threading.RLock()
         self._pc_capture = PcCapture()
         self._pc_last_sample = None
+        self._pc_timeline_frame = None
         self._pc_stage_key = None
         self._pc_mapped_operations = {}
         self._general_enabled = engines.get("general_default") is not False
@@ -438,6 +441,8 @@ class BackendRuntime(
             for thread in (
                 self._memory_thread,
                 self._lifecycle_thread,
+                self._pc_enemy_thread,
+                *self._pc_enemy_fields_threads,
                 self._hook_thread,
             )
         )

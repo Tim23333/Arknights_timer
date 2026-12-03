@@ -1,6 +1,70 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {assessField, pathValues, metaLabel, metaParts, formatClock, policyFields} from "../../src/renderer/shared/data/model.mjs";
+import {assessField, pathValues, metaLabel, metaParts, formatClock, policyFields, entityColumnValue, createEnemyRosterProjection} from "../../src/renderer/shared/data/model.mjs";
+import {createEnemyLiveFieldProjection, enemyLiveDetail} from '../../src/renderer/shared/data/model.mjs';
+
+test('independent PC enemy fields keep their own frames and reject old sessions and retired units', () => {
+  const project = createEnemyLiveFieldProjection();
+  const meta = (sourceFrame, extra = {}) => ({sourceFrame, sessionId:'battle', policyGeneration:4,
+    collectionState:'current', captureSource:'pc', ...extra});
+  const source = sourceFrame => ({collectionState:'current', sourceFrame});
+  const base = {meta:meta(202), items:[{id:'a',hp:750,fieldStates:{'enemy.hp':source(202)}},
+    {id:'b',lifecycle:'departed'}]};
+  const skills = {meta:meta(201),items:[{id:'a',skills:[{name:'技能'}],fieldStates:{'enemy.skill':source(201)}},
+    {id:'b',skills:[{}],fieldStates:{'enemy.skill':source(201)}}]};
+  const paths = {meta:meta(203),items:[{id:'a',pathing:{sampleFrame:203},fieldStates:{'enemy.current_route':source(203)}}]};
+  const result = project(base, skills, paths);
+  assert.equal(result.items[0].fieldStates['enemy.hp'].sourceFrame, 202);
+  assert.equal(result.items[0].fieldStates['enemy.skill'].sourceFrame, 201);
+  assert.equal(result.items[0].fieldStates['enemy.current_route'].sourceFrame, 203);
+  assert.equal(result.items[1].skills, undefined);
+  assert.equal(project(base, {...skills,meta:meta(210,{sessionId:'other'})},null), base);
+  const buffs = {meta:meta(204),items:[{id:'a',buffs:[{key:'buff'}],fieldStates:{'enemy_detail.buffs':source(204)}}]};
+  const detail = enemyLiveDetail(undefined,base.meta,'a',skills,buffs);
+  assert.equal(detail.row.fieldStates['enemy_detail.skills'].sourceFrame, 201);
+  assert.equal(detail.row.fieldStates['enemy_detail.buffs'].sourceFrame, 204);
+  assert.equal(enemyLiveDetail(undefined,base.meta,'different',skills,buffs).row, undefined);
+});
+
+test('PC list joins the same roster without restamping slow values or rolling back after a failed fast read', () => {
+  const project = createEnemyRosterProjection();
+  const meta = (sourceFrame, overrides = {}) => ({
+    sourceFrame, latestKnownFrame: sourceFrame, captureSource: 'pc', collectionState: 'current',
+    sessionId: 'battle-1', policyGeneration: 2, ...overrides,
+  });
+  const full = {meta: meta(100), items: [
+    {id:'a',hp:10,maxHp:20,skills:[{id:'skill'}],fieldStates:{
+      'enemy.hp':{collectionState:'current',sourceFrame:100},
+      'enemy.skill':{collectionState:'current',sourceFrame:99},
+    }},
+    {id:'departed',lifecycle:'departed'},
+  ]};
+  const fast = {meta:meta(102),items:[{
+    id:'a',hp:9,fieldStates:{'enemy.hp':{collectionState:'current',sourceFrame:102}},
+  }]};
+  const state = project(full, fast);
+  assert.equal(state.meta.sourceFrame,102);
+  assert.equal(state.items[0].hp,9);
+  assert.equal(state.items[0].maxHp,undefined);
+  assert.deepEqual(state.items[0].fieldStates['enemy.skill'], {collectionState:'last_known',sourceFrame:99});
+  assert.equal(state.items[1].id,'departed');
+
+  const failed = {items:[],meta:meta(null,{latestKnownFrame:103,collectionState:'unavailable',reason:'frame_inconsistent'})};
+  assert.equal(project(full,failed).meta.collectionState,'unavailable');
+  const caughtUp = {...full,meta:meta(103)};
+  assert.equal(project(caughtUp,failed),caughtUp);
+  assert.equal(project(caughtUp,{...fast,meta:meta(104,{sessionId:'old-battle'})}),caughtUp);
+});
+
+test('positions display only x and y at the selected decimal precision', () => {
+  const enemy = {position:{x:9.025027275, y:6}, precisePosition:{x:-1.5, y:0}, columns:{pos:'(9.025, 6)'}};
+  assert.equal(entityColumnValue(enemy, {key:'pos', path:'enemies.items[].position'}, 0), '(9.03, 6.00)');
+  assert.equal(entityColumnValue(enemy, {key:'precise_pos'}, 0, 3), '(-1.500, 0.000)');
+  const character = {position:{row:2, col:1, x:1, y:2}};
+  assert.equal(entityColumnValue(character, {key:'pos', path:'characters.items[].position'}, 0, 1), '(1.0, 2.0)');
+  assert.equal(entityColumnValue({position:{row:2, col:0}}, {key:'pos'}, 0, 0), '(0, 2)');
+  assert.equal(entityColumnValue({position:{row:2}}, {key:'pos'}, 0), '—');
+});
 
 test("WS probe accepts zero and empty status list but not null or missing fields", () => {
   const field = {id: "enemy.hp", domain: "enemy", paths: ["items[].hp"], collect: true};

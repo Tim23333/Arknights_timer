@@ -71,27 +71,41 @@ class PcPathReader:
                 main_count = count
 
     def capture(self, address, clock, static_fields, policy):
+        return self.capture_many([address], clock, static_fields, policy).get(address)
+
+    def capture_many(self, addresses, clock, static_fields, policy):
         if not self._compatible:
-            return None
+            return {}
         delta_data = self.memory.read(static_fields + 0x48, 8)
         if delta_data is None:
-            return None
+            return {}
         delta = struct.unpack('<q', delta_data)[0] / 2**32
         if not 0.000001 <= delta <= 1.0:
-            return None
+            return {}
         self._configured_routes(clock.identity[1])
         decoder = self._decoder
         decoder.set_capture_policy(policy)
-        operations = []
-        first = decoder._append_path_chain(operations, address)
-        second = decoder._append_path_chain(operations, address)
-        results = self._execute(operations)
-        try:
-            return decoder._decode_path_record(results, first, second, clock.frame, clock.game_time, delta)
-        except (ValueError, TypeError, IndexError, struct.error):
-            return None
+        paths = {}
+        for start in range(0, len(addresses), 128):
+            first_ops, verification_ops = [], []
+            layouts = {address: decoder._append_path_chain(first_ops, address)
+                       for address in addresses[start:start + 128]}
+            for address in layouts:
+                decoder._append_path_chain(verification_ops, address)
+            results = self._execute(first_ops) + self._execute(verification_ops)
+            for address, first in layouts.items():
+                second = {name: index + len(first_ops) for name, index in first.items()}
+                try:
+                    paths[address] = decoder._decode_path_record(results, first, second, clock.frame, clock.game_time, delta)
+                except (ValueError, TypeError, IndexError, struct.error):
+                    continue
+        return paths
 
     def _execute(self, operations):
+        native = getattr(getattr(self.memory, 'memory', None), 'execute_native_chain', None)
+        values = native(operations) if native is not None else None
+        if values is not None:
+            return values
         results = []
         for kind, *arguments in operations:
             if kind == 'direct':

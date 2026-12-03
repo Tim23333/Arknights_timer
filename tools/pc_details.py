@@ -9,10 +9,11 @@ from .stage_global_state.memory import ReadFailure
 
 
 class PcDetails:
-    def __init__(self, memory, typed, fields):
+    def __init__(self, memory, typed, fields, layout):
         self.memory = memory
         self.typed = typed
         self.fields = fields
+        self.layout = layout
 
     def read(self, battle, entity, unit_id, domain, demand, buffs):
         readers = {'talents': lambda: {'talents': self._talents(entity)},
@@ -119,28 +120,37 @@ class PcDetails:
     def _global_buffs(self, battle, entity):
         m = self.memory
         source = self.fields('BattleControllerFields', battle, M_GLOBAL_BUFFS='u64')['M_GLOBAL_BUFFS']
+        objects = tuple(p for (p,) in m.list_records(source, '<Q', 256))
+        for raw in m.batch_read([(p, 8) for p in objects]):
+            if raw is None:
+                raise ReadFailure('binding_invalid')
+            m.expect_derived_class(struct.unpack('<Q', raw)[0], 'GlobalBuff')
+        records = self.layout('GlobalBuffFields', dict(KEY='u64', BUFFS='u64', SOURCE_TYPE='i32',
+            TARGET_MAP='u64', BLACKBOARD='u64', INSTANCE_UID='u32')).read_many(m, objects)
+        m.read_ustrings(data['KEY'] for data in records)
+        boards = read_boards(self.typed, (data['BLACKBOARD'] for data in records), runtime=True)
+        definition_layout = self.layout('BuffDataFields', dict(BUFF_KEY='u64', TEMPLATE_KEY='u64',
+            DURATION_KEY='u64', LIFE_TIME_TYPE='u8', LIFE_TIME='f32', PRIORITY='i32'))
         result = []
-        for (buff,) in m.list_records(source, '<Q', 256):
-            m.expect_derived(buff, 'GlobalBuff')
-            data = self.fields('GlobalBuffFields', buff, KEY='u64', BUFFS='u64', SOURCE_TYPE='i32',
-                               TARGET_MAP='u64', BLACKBOARD='u64', INSTANCE_UID='u32')
+        for data in records:
             targets = self._buff_targets(data['TARGET_MAP'])
+            addresses = m.reference_array(data['BUFFS'], 'BuffData[]', 128)
+            m.expect_many(addresses, 'BuffData')
+            rows = definition_layout.read_many(m, addresses)
+            string_fields = ('BUFF_KEY', 'TEMPLATE_KEY', 'DURATION_KEY')
+            m.read_ustrings(fields[key] for fields in rows for key in string_fields)
             definitions = []
-            for definition in m.reference_array(data['BUFFS'], 'BuffData[]', 128):
-                m.expect(definition, 'BuffData')
-                fields = self.fields('BuffDataFields', definition, BUFF_KEY='u64', TEMPLATE_KEY='u64',
-                                     DURATION_KEY='u64', LIFE_TIME_TYPE='u8', LIFE_TIME='f32', PRIORITY='i32')
+            for fields in rows:
                 if not math.isfinite(fields['LIFE_TIME']):
                     raise ReadFailure('binding_invalid')
-                definitions.append({**{key.lower(): m.read_ustring(fields[key])
-                                      for key in ('BUFF_KEY', 'TEMPLATE_KEY', 'DURATION_KEY')},
+                definitions.append({**{key.lower(): m.read_ustring(fields[key]) for key in string_fields},
                     'life_time_type': fields['LIFE_TIME_TYPE'], 'life_time': fields['LIFE_TIME'],
                     'priority': fields['PRIORITY']})
             side = data['SOURCE_TYPE']
             result.append({'key': m.read_ustring(data['KEY']), 'instance_uid': data['INSTANCE_UID'],
                 'source_type': side, 'source_name': {0: '友方', 1: '敌方', 2: '中立', 3: '全部'}.get(side, str(side)),
                 'target_count': len(targets), 'applies_to_selected': entity in targets,
-                'blackboard': self._board(data['BLACKBOARD']), 'buff_defs': definitions})
+                'blackboard': boards[data['BLACKBOARD']] or [], 'buff_defs': definitions})
         if source != self.fields('BattleControllerFields', battle, M_GLOBAL_BUFFS='u64')['M_GLOBAL_BUFFS']:
             raise ReadFailure('binding_invalid')
         return result

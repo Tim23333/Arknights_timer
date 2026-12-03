@@ -7,10 +7,20 @@ export function formatValue(value, precision = 2) {
   return String(value);
 }
 
+const coordinateKeys = new Map([['pos', 'position'], ['precise_pos', 'precisePosition']]);
+const coordinatePaths = new Set(['position', 'precisePosition', 'blockedPosition', 'spawnPosition']);
+
 export function entityColumnValue(item, column, index, precision = 2) {
   if (column.key === 'row') return index + 1;
+  const path = (column.path || coordinateKeys.get(column.key) || column.key).replace(/^(enemies|characters)\.items\[\]\./, '');
+  if (coordinatePaths.has(path)) {
+    const position = pathValues(item, path)[0];
+    const x = position?.x ?? position?.col;
+    const y = position?.y ?? position?.row;
+    return Number.isFinite(x) && Number.isFinite(y)
+      ? `(${x.toFixed(precision)}, ${y.toFixed(precision)})` : item.columns?.[column.key] ?? '—';
+  }
   if (item.columns && Object.hasOwn(item.columns, column.key)) return item.columns[column.key];
-  const path = (column.path || column.key).replace(/^(enemies|characters)\.items\[\]\./, '');
   return formatValue(pathValues(item, path)[0], precision);
 }
 
@@ -111,13 +121,135 @@ export function isDepartedEnemy(item) {
     (historical('end_reason') && typeof item.endReason === 'string' && item.endReason.length > 0);
 }
 
+/** PC scheduler rows use a reserved ID even when lifecycle is hidden by field policy. */
+export function enemyMonitorSnapshot(payload) {
+  if (payload?.meta?.captureSource !== 'pc' || !Array.isArray(payload.items)) return payload;
+  const items = payload.items.filter(row => row.lifecycle !== 'pending' &&
+    !(typeof row.id === 'string' && row.id.startsWith('pc-spawn-')));
+  return items.length === payload.items.length ? payload : {...payload, items};
+}
+
+export const enemyLiveFieldTopics = ['enemy_skills_live', 'enemy_paths_live', 'enemy_buffs_live', 'enemy_global_buffs_live'];
+
+const liveFieldValues = [
+  ['skills'], ['pathing'], ['buffs', 'globalBuffs', 'specialShield', 'specialShieldMask', 'specialShieldSources'],
+];
+
+function liveFieldsMatch(base, patch) {
+  return base?.captureSource === 'pc' && patch?.collectionState === 'current'
+    && base.sessionId === patch.sessionId && base.policyGeneration === patch.policyGeneration;
+}
+
+function applyLiveFields(row, patch, frame, values, detailSkills = false) {
+  if (!patch) return row;
+  const entries = Object.entries(patch.fieldStates || {});
+  if (!entries.length) return row;
+  if (values[0] === 'pathing' && entries.some(([key]) => frame < (row.fieldStates?.[key]?.sourceFrame ?? -1))) return row;
+  const next = {...row, fieldStates:{...row.fieldStates}};
+  for (const [key, record] of entries) {
+    const field = key === 'enemy.skill' ? 'skills' : key.startsWith('enemy_detail.') ? key.split('.')[1] : 'pathing';
+    const id = detailSkills && key === 'enemy.skill' ? 'enemy_detail.skills' : key;
+    if (frame < (next.fieldStates[id]?.sourceFrame ?? -1)) continue;
+    next.fieldStates[id] = record;
+    const keys = field === 'specialShield' ? values.filter(value => value.startsWith(field)) : [field];
+    for (const value of keys) {
+      if (Object.hasOwn(patch, value)) next[value] = patch[value];
+      else delete next[value];
+    }
+  }
+  return next;
+}
+
+export function createEnemyLiveFieldProjection() {
+  let last = [], result;
+  return (base, skills, paths) => {
+    const inputs = [base, skills, paths];
+    if (inputs.every((value, index) => value === last[index]) && last.length) return result;
+    last = inputs;
+    const updates = [skills, paths].flatMap((payload, i) => liveFieldsMatch(base?.meta, payload?.meta)
+      ? [{items:new Map(payload.items.map(row => [row.id, row])), frame:payload.meta.sourceFrame, values:liveFieldValues[i]}] : []);
+    if (!updates.length || base?.meta?.collectionState !== 'current') return result = base;
+    return result = {...base, items:base.items.map(row => isDepartedEnemy(row) ? row
+      : updates.reduce((item, update) => applyLiveFields(item, update.items.get(row.id), update.frame, update.values), row))};
+  };
+}
+
+export function enemyLiveDetail(base, rosterMeta, id, skills, buffs, globalBuffs) {
+  let row = base?.items?.find(item => item.id === id), meta = base?.meta;
+  for (const [payload, values, detailSkills] of [[skills, liveFieldValues[0], true],
+    [buffs, liveFieldValues[2], false], [globalBuffs, liveFieldValues[2], false]]) {
+    if (!liveFieldsMatch(rosterMeta, payload?.meta)) continue;
+    const patch = payload.items.find(item => item.id === id);
+    if (!patch) continue;
+    row = applyLiveFields(row || {id}, patch, payload.meta.sourceFrame, values, detailSkills);
+    if (!meta?.sessionId || meta.collectionState !== 'current') meta = payload.meta;
+    else meta = {...meta, latestKnownFrame:Math.max(meta.latestKnownFrame ?? 0, payload.meta.sourceFrame)};
+  }
+  return {row, meta};
+}
+
+export function createEnemyRosterProjection() {
+  let previousFull, previousFast, indexedFull, rows, departed, acceptedFast, result;
+  const lastKnown = new WeakMap();
+  return (full, fast) => {
+    if (full === previousFull && fast === previousFast) return result;
+    previousFull = full; previousFast = fast;
+    const meta = full?.meta, core = fast?.meta;
+    if (meta?.captureSource !== 'pc' || !core || meta.sessionId !== core.sessionId ||
+        meta.policyGeneration !== core.policyGeneration) {
+      acceptedFast = null;
+      result = full;
+      return result;
+    }
+    if (core.collectionState === 'current') acceptedFast = core;
+    const floor = acceptedFast?.sessionId === meta.sessionId && acceptedFast?.policyGeneration === meta.policyGeneration
+      ? acceptedFast.sourceFrame : null;
+    if (meta.collectionState === 'current' && (floor === null || meta.sourceFrame >= floor)) {
+      result = full;
+      return result;
+    }
+    if (core.collectionState !== 'current') {
+      result = floor === null ? full : {items:[], meta:{...meta, ...core}};
+      return result;
+    }
+    if (indexedFull !== full) {
+      indexedFull = full;
+      rows = new Map((full.items || []).map(row => [String(row.id), row]));
+      departed = (full.items || []).filter(isDepartedEnemy);
+    }
+    const liveIds = new Set();
+    const live = fast.items.map(sample => {
+      const id = String(sample.id), prior = rows.get(id);
+      liveIds.add(id);
+      if (!prior || isDepartedEnemy(prior)) return sample;
+      let fieldStates = lastKnown.get(prior);
+      if (!fieldStates) {
+        fieldStates = Object.fromEntries(Object.entries(prior.fieldStates || {}).map(([key, record]) =>
+          [key, record.collectionState === 'current' ? {...record, collectionState:'last_known'} : record]));
+        lastKnown.set(prior, fieldStates);
+      }
+      const row = {...prior, ...sample, fieldStates:{...fieldStates, ...sample.fieldStates}};
+      if (sample.attributes) row.attributes = {...prior.attributes, ...sample.attributes};
+      if (sample.fieldStates?.['enemy.hp']?.collectionState === 'current' && !Object.hasOwn(sample, 'maxHp')) delete row.maxHp;
+      if (prior.columns) {
+        row.columns = Object.fromEntries(Object.entries(prior.columns)
+          .filter(([key]) => !Object.hasOwn(sample.fieldStates || {}, 'enemy.' + key)));
+      }
+      return row;
+    });
+    result = {meta:{...meta, ...core, latestKnownFrame:Math.max(core.latestKnownFrame ?? 0, meta.latestKnownFrame ?? 0)},
+      items:[...live, ...departed.filter(row => !liveIds.has(String(row.id)))]};
+    return result;
+  };
+}
+
 /**
  * Projects departed roster entries without reading recycled game objects.
  * Use when: rendering historical enemies separately from the live table.
  * Expects: policy-projected entities and per-field sampling states.
  * Returns: filtered rows and last observed values; unknown departure is not death.
  */
-export function departedView(items = [], filter = 'all') {
+export function departedView(items = [], filter = 'all', precision = 2) {
   const departed = items.filter(isDepartedEnemy);
   // Never reconstruct raw codes from the lossy endReason summary. Ignore stale
   // values explicitly invalidated by field policy or a failed memory read.
@@ -144,7 +276,7 @@ export function departedView(items = [], filter = 'all') {
         finishReason: raw === null ? '未观测' : String(raw),
         endFrame: item.endFrame == null ? '未观测' : `F${item.endFrame}`,
         hp: sampled('hp') ? item.columns?.hp ?? (Number.isFinite(item.hp) && Number.isFinite(item.maxHp) ? `${item.hp}/${item.maxHp}` : '不可用') : '不可用',
-        position: sampled('pos') ? item.columns?.pos ?? formatValue(item.position) : '不可用',
+        position: sampled('pos') ? entityColumnValue(item, {key:'pos'}, 0, precision) : '不可用',
         hpFrame: sampled('hp') && item.fieldStates['enemy.hp'].sourceFrame != null ? `F${item.fieldStates['enemy.hp'].sourceFrame}` : '未观测',
         positionFrame: sampled('pos') && item.fieldStates['enemy.pos'].sourceFrame != null ? `F${item.fieldStates['enemy.pos'].sourceFrame}` : '未观测',
       }};

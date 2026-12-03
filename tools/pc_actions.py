@@ -170,13 +170,13 @@ class PcActions:
         attack = state_id == gs.EnemyState.ATTACK
         field = 'ATTACK_WRAPPER' if attack else 'COMBAT_WRAPPER'
         ptr = self.fields('EnemyFields', entity, **{field: 'u64'})[field]
-        m.expect(ptr, 'AttackWrapper' if attack else 'CombatWrapper')
-        if m.pointer(ptr + 0x10) != entity:
+        klass, owner, combat, attack_pointer, fallback = m.unpack(ptr, '<Q8xQQ8xQQ')
+        if (m.klass_name(klass) != ('AttackWrapper' if attack else 'CombatWrapper') or owner != entity):
             raise ReadFailure('binding_invalid')
-        ability = m.pointer(ptr + (0x28 if attack else 0x18)) or m.pointer(ptr + 0x30)
+        ability = (attack_pointer if attack else combat) or fallback
         result = self._ability(entity, ability)
         if not attack:
-            interrupted = m.unpack(ptr + 0x29, '<B')[0]
+            interrupted = (attack_pointer >> 8) & 0xFF  # CombatWrapper.interrupted at +0x29.
             if interrupted not in (0, 1):
                 raise ReadFailure('binding_invalid')
             result['combat_interrupted'] = bool(interrupted)
@@ -203,11 +203,12 @@ class PcActions:
             raise ReadFailure('unsupported_layout')
         return m.pointer(face + 0x10)
 
-    def _animation_name(self, track):
+    def _animation_name(self, animation):
         m = self.memory
-        animation = m.pointer(track + gs.SpineTrackEntryFields.ANIMATION)
-        m.expect(animation, 'Animation')
-        return m.read_ustring(m.pointer(animation + gs.SpineAnimationFields.NAME))
+        klass, name = m.unpack(animation, '<Q8xQ')
+        if m.klass_name(klass) != 'Animation':
+            raise ReadFailure('binding_invalid')
+        return m.read_ustring(name)
 
     def _animation(self, entity, domain, with_timing, with_next):
         m = self.memory
@@ -216,27 +217,32 @@ class PcActions:
         kind = m.read_klass_name(animator)
         skeleton = self._skeleton(animator, kind)
         m.expect_derived(skeleton, 'SkeletonAnimation')
-        state = m.pointer(skeleton + gs.SkeletonAnimationFields.STATE)
-        m.expect(state, 'AnimationState')
-        tracks = m.pointer(state + gs.SpineAnimationStateFields.TRACKS)
-        m.expect(tracks, 'ExposedList`1')
-        items, count = m.unpack(tracks + 0x10, '<Qi')
-        if not 0 < count <= min(16, m.unpack(items + 0x18, '<Q')[0]):
+        skeleton_fields, state_fields = gs.SkeletonAnimationFields, gs.SpineAnimationStateFields
+        state, skeleton_speed = m.unpack(skeleton + skeleton_fields.STATE,
+            f'<Q{skeleton_fields.TIME_SCALE - skeleton_fields.STATE - 8}xf')
+        state_data = m.unpack(state, f'<{state_fields.TIME_SCALE + 4}s')[0]
+        if m.klass_name(struct.unpack_from('<Q', state_data)[0]) != 'AnimationState':
             raise ReadFailure('binding_invalid')
-        track = m.pointer(items + 0x20)
-        m.expect(track, 'TrackEntry')
+        tracks = struct.unpack_from('<Q', state_data, state_fields.TRACKS)[0]
+        state_speed = struct.unpack_from('<f', state_data, state_fields.TIME_SCALE)[0]
+        track_list_class, items, count = m.unpack(tracks, '<Q8xQi')
+        if m.klass_name(track_list_class) != 'ExposedList`1' or not 0 < count <= 16:
+            raise ReadFailure('binding_invalid')
+        capacity, track = m.unpack(items + 0x18, '<QQ')
+        if count > capacity:
+            raise ReadFailure('binding_invalid')
         raw = m.read(track, gs.SpineTrackEntryFields.READ_SIZE)
         fields = gs.SpineTrackEntryFields
-        if raw is None or raw[fields.LOOP] not in (0, 1) or struct.unpack_from('<i', raw, 0x60)[0] != 0:
+        if (raw is None or m.klass_name(struct.unpack_from('<Q', raw)[0]) != 'TrackEntry'
+                or raw[fields.LOOP] not in (0, 1) or struct.unpack_from('<i', raw, 0x60)[0] != 0):
             raise ReadFailure('binding_invalid')
         start, end, elapsed, speed = [struct.unpack_from('<f', raw, offset)[0] for offset in (
             fields.ANIMATION_START, fields.ANIMATION_END, fields.TRACK_TIME, fields.TIME_SCALE)]
-        skeleton_speed = m.unpack(skeleton + gs.SkeletonAnimationFields.TIME_SCALE, '<f')[0]
-        state_speed = m.unpack(state + gs.SpineAnimationStateFields.TIME_SCALE, '<f')[0]
         key, animator_speed = m.unpack(animator + 0xD8, '<Qf')
         if not all(math.isfinite(value) for value in (start, end, elapsed, speed, skeleton_speed, state_speed, animator_speed)):
             raise ReadFailure('binding_invalid')
-        result = {'animation_track_name': self._animation_name(track), 'animation_track_time': elapsed,
+        animation = struct.unpack_from('<Q', raw, fields.ANIMATION)[0]
+        result = {'animation_track_name': self._animation_name(animation), 'animation_track_time': elapsed,
                   'animation_track_speed': speed * skeleton_speed * state_speed, 'animation_exact': True,
                   'animation_loop': bool(raw[fields.LOOP]), 'animation_key': m.read_ustring(key),
                   'animation_speed': animator_speed}
@@ -246,11 +252,14 @@ class PcActions:
         if with_next:
             queued = struct.unpack_from('<Q', raw, fields.NEXT)[0]
             if queued:
-                m.expect(queued, 'TrackEntry')
-                result['animation_next_track_name'] = self._animation_name(queued)
-        if (m.pointer(slot) != animator or self._skeleton(animator, kind) != skeleton
-                or m.pointer(skeleton + gs.SkeletonAnimationFields.STATE) != state
-                or m.pointer(state + gs.SpineAnimationStateFields.TRACKS) != tracks
-                or m.unpack(tracks + 0x10, '<Qi') != (items, count) or m.pointer(items + 0x20) != track):
+                queued_class, queued_animation = m.unpack(queued, '<Q8xQ')
+                if m.klass_name(queued_class) != 'TrackEntry':
+                    raise ReadFailure('binding_invalid')
+                result['animation_next_track_name'] = self._animation_name(queued_animation)
+        requests = [(slot, 8), (skeleton + skeleton_fields.STATE, 8), (state + state_fields.TRACKS, 8),
+                    (tracks + 0x10, 12), (items + 0x20, 8)]
+        expected = [struct.pack('<Q', animator), struct.pack('<Q', state), struct.pack('<Q', tracks),
+                    struct.pack('<Qi', items, count), struct.pack('<Q', track)]
+        if m.batch_read(requests) != expected or self._skeleton(animator, kind) != skeleton:
             raise ReadFailure('inconsistent_capture')
         return result

@@ -14,8 +14,9 @@ import logging
 import math
 import socket
 import threading
-from time import monotonic
+from time import monotonic, perf_counter, sleep
 from .workers import GuestAddressWorker
+from .pc_capture import ENEMY_LIVE_SCOPES, PC_CLOCK_PERIOD, PC_ENEMY_FAST_PERIOD
 
 
 def _decode_hook(data: bytes) -> tuple[str, str]:
@@ -101,6 +102,15 @@ class LifecycleRuntime:
             target=self._lifecycle_worker, name="ak-lifecycle-worker", daemon=True
         )
         self._lifecycle_thread.start()
+        self._pc_enemy_thread = threading.Thread(
+            target=self._pc_enemy_worker, name="ak-pc-enemy-worker", daemon=True
+        )
+        self._pc_enemy_thread.start()
+        self._pc_enemy_fields_threads = tuple(threading.Thread(
+            target=self._pc_enemy_fields_worker, args=(scope,), name=f"ak-pc-{scope}", daemon=True
+        ) for scope in ENEMY_LIVE_SCOPES)
+        for thread in self._pc_enemy_fields_threads:
+            thread.start()
 
     @staticmethod
     def _scan_worker_attr(kind: str) -> str:
@@ -242,7 +252,25 @@ class LifecycleRuntime:
     def _lifecycle_worker(self) -> None:
         """Independent low-rate IO; events retain the existing Qt owner gate."""
         failed = False
+        next_pc_tick = 0.
         while not self._stop_event.is_set():
+            if self._capture_source == 'pc':
+                started = perf_counter()
+                if next_pc_tick <= started - PC_CLOCK_PERIOD:
+                    next_pc_tick = started
+                next_pc_tick += PC_CLOCK_PERIOD
+                try:
+                    self._poll_pc_clock()
+                    failed = False
+                except Exception:
+                    if not failed:
+                        logging.getLogger(__name__).exception('PC 时钟读取失败', extra={
+                            'evt': 'runtime.pc.clock', 'code': 'CAPTURE.READ_FAILED'})
+                    failed = True
+                # On Windows Event.wait can round 8 ms up to a 15.6 ms tick.
+                # Python's sleep uses a high-resolution waitable timer here.
+                sleep(max(0, next_pc_tick - perf_counter()))
+                continue
             if not self._general_enabled:
                 self._stop_event.wait(0.25)
                 continue
@@ -261,6 +289,40 @@ class LifecycleRuntime:
                     failed = True
             self._stop_event.wait(0.01)
 
+    def _pc_enemy_worker(self) -> None:
+        failed = False
+        while not self._stop_event.is_set():
+            if self._capture_source != 'pc':
+                self._stop_event.wait(.1)
+                continue
+            started = perf_counter()
+            try:
+                self._poll_pc_enemy_fast()
+                failed = False
+            except Exception:
+                if not failed:
+                    logging.getLogger(__name__).exception('PC 敌方基础数据读取失败', extra={
+                        'evt': 'runtime.pc.enemy', 'code': 'CAPTURE.READ_FAILED'})
+                failed = True
+            sleep(max(0, PC_ENEMY_FAST_PERIOD - (perf_counter() - started)))
+
+    def _pc_enemy_fields_worker(self, scope) -> None:
+        failed = False
+        while not self._stop_event.is_set():
+            if self._capture_source != 'pc':
+                self._stop_event.wait(.1)
+                continue
+            started = perf_counter()
+            try:
+                self._poll_pc_enemy_fields(scope)
+                failed = False
+            except Exception:
+                if not failed:
+                    logging.getLogger(__name__).exception('PC 敌方字段读取失败', extra={
+                        'evt': 'runtime.pc.enemy.fields', 'code': 'CAPTURE.READ_FAILED'})
+                failed = True
+            sleep(max(0, PC_CLOCK_PERIOD - (perf_counter() - started)))
+
     def _memory_worker(self) -> None:
         try:
             self._run_memory_worker()
@@ -272,6 +334,7 @@ class LifecycleRuntime:
         next_verification = 0.
         while not self._stop_event.is_set():
             if self._capture_source == "pc":
+                started = perf_counter()
                 try:
                     self._poll_pc()
                     failed = False
@@ -280,7 +343,7 @@ class LifecycleRuntime:
                         logging.getLogger(__name__).exception("PC 采集刷新失败", extra={
                             "evt": "runtime.pc.refresh", "code": "CAPTURE.READ_FAILED"})
                     failed = True
-                self._stop_event.wait(1 / 30)
+                sleep(max(0, PC_CLOCK_PERIOD - (perf_counter() - started)))
                 continue
             self._pc_capture.suspend_worker()
             if not self._general_enabled:

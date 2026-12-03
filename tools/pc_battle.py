@@ -3,7 +3,10 @@
 from dataclasses import dataclass
 import math
 from pathlib import Path
+from secrets import token_bytes
 from struct import Struct
+from time import perf_counter
+from types import SimpleNamespace
 
 from .game_data import load_offsets, sha256_file
 from .pc_memory import PcFieldLayout
@@ -52,6 +55,44 @@ class PcBattleSample:
     log_time: float | None = None
 
 
+class _CountedMemory:
+    def __init__(self, memory):
+        self.source = memory
+        self.calls = 0
+
+    def read(self, address, size):
+        self.calls += 1
+        return self.source.read(address, size)
+
+    def batch_native(self, requests, fields=()):
+        if not getattr(self.source, 'native_batches', False):
+            return None
+        result = self.source.read_native_batch(requests, fields)
+        if result is not None:
+            rows, calls = result
+            self.calls += calls
+            return rows
+        return None
+
+    def execute_native_chain(self, operations):
+        if getattr(self.source, 'native_batches', False):
+            result = self.source.execute_native_chain(operations)
+            if result is not None:
+                values, calls = result
+                self.calls += calls
+                return values
+        return None
+
+    def native_buff_membership(self, entity, container_offset, buffs_offset):
+        if getattr(self.source, 'native_batches', False):
+            result = self.source.read_native_buff_membership(entity, container_offset, buffs_offset)
+            if result is not None:
+                membership, calls = result
+                self.calls += calls
+                return membership
+        return None
+
+
 class PcBattleReader:
     @classmethod
     def bind(cls, memory, image):
@@ -77,8 +118,9 @@ class PcBattleReader:
         return cls(memory, base + rva, profile, stage_type_slot=base + _BATTLE_IN_OUT_RVA,
                    handbook_type_slot=base + _HANDBOOK_RVA, unity=unity)
 
-    def __init__(self, memory, type_slot, profile=None, *, stage_type_slot=None, handbook_type_slot=None, unity=None):
-        self._memory = memory
+    def __init__(self, memory, type_slot, profile=None, *, stage_type_slot=None, handbook_type_slot=None, unity=None,
+                 enemy_id_key=None, enemy_catalog=None):
+        self._memory = _CountedMemory(memory)
         self._type_slot = type_slot
         self._profile = profile if profile is not None else load_offsets('pc_x64')
         if self._profile is None:
@@ -90,10 +132,14 @@ class PcBattleReader:
         self._stage_type_slot = stage_type_slot
         self._handbook_type_slot = handbook_type_slot
         self._unity = unity
+        self._enemy_id_key = enemy_id_key if enemy_id_key is not None else token_bytes(16)
+        self._enemy_catalog = enemy_catalog if enemy_catalog is not None else SimpleNamespace(names=None, refresh_at=0.)
+        self._roster_fence = None
+        self._native_roster = None
 
-    def _controller_layout(self, policy):
+    def _controller_layout(self, policy, *, timings=True):
         speed = policy is None or policy.enabled('battle.speedLevel')
-        real_time = policy is None or policy.enabled('battle.realPlayTime')
+        real_time = timings and (policy is None or policy.enabled('battle.realPlayTime'))
         key = speed, real_time
         if key not in self._controllers:
             fields = {'LEVEL_DATA': 'u64', 'M_STATE': 'i32'}
@@ -173,21 +219,181 @@ class PcBattleReader:
                                   real_time, state, speed, game_time_float)
         raise InconsistentPcFrame('PC 战斗帧在采样期间变化')
 
-    def read_domains(self, clock, policy, predict_count, detail_requests=None):
+    def fork(self, memory=None):
+        return PcBattleReader(self._memory.source if memory is None else memory, self._type_slot, self._profile,
+                              stage_type_slot=self._stage_type_slot, handbook_type_slot=self._handbook_type_slot,
+                              unity=self._unity, enemy_id_key=self._enemy_id_key, enemy_catalog=self._enemy_catalog)
+
+    def parallel_memory(self):
+        return self._memory.source.parallel_reader()
+
+    def refresh_enemy_catalog(self, policy):
+        """Check the local names catalog on the owner before opening a game-frame fence."""
+        catalog = self._enemy_catalog
+        now = perf_counter()
+        if policy.enabled('enemy.name') and (catalog.names is None or now >= catalog.refresh_at):
+            from .enemy_health.enemy_db import load_enemy_db
+            catalog.names = load_enemy_db()
+            catalog.refresh_at = now + 1.
+
+    def _prepare_roster_fence(self, identity, policy):
+        memory = self._memory
+        layout = self._controller_layout(policy, timings=False)
+        instance, level, level_id = identity
+        key = identity, layout
+        if self._roster_fence is None or self._roster_fence[0] != key:
+            initial = self.read(policy)
+            if initial.identity != identity:
+                raise InconsistentPcFrame('PC 战局实例正在切换')
+            klass, clock, singleton = self._class_binding
+            level_klass = self._pointer(level)
+            text_address = self._level.read(memory, level)['LEVEL_ID']
+            text = level_id.encode('utf-16-le')
+            level_text = _INTEGER.pack(len(text) // 2) + text
+            requests = [(self._type_slot, 8), (singleton, 8), (instance, 8), (clock + 0x14, _CLOCK.size),
+                        layout._request(instance), (level, 8), self._level._request(level),
+                        (text_address + 0x10, len(level_text))]
+            pointers = tuple(_POINTER.pack(pointer) for pointer in (klass, instance, level_klass, text_address))
+            self._roster_fence = key, requests, pointers, level_text
+        return layout
+
+    def read_enemy_native(self, identity, policy, last_frame, *, trace=None):
+        from .pc_native_roster import NativeEnemyRoster, project_enemy_rows
+
+        memory = self._memory
+        if not getattr(memory.source, 'native_batches', False):
+            return None
+        if self._enemy_catalog.names is None:
+            self.refresh_enemy_catalog(policy)
+        if self._native_roster is None:
+            self._native_roster = NativeEnemyRoster(memory.source, self._profile)
+        self._prepare_roster_fence(identity, policy)
+        _, requests, pointers, text = self._roster_fence
+        if not self._native_roster.configure((identity, policy.generation), self._class_binding,
+                                             requests, pointers, text, policy):
+            return None
+        started = perf_counter()
+        result = self._native_roster.capture(last_frame)
+        if result is None:
+            return None
+        status, raw, rows = result
+        memory.calls += raw.calls
+        if status in (0, 1, 2) and trace is not None:
+            finished = perf_counter()
+            trace('observed', raw.started_frame, started)
+            if status == 2:
+                trace('observed', raw.frame, finished)
+            elif status == 0:
+                trace('validated', raw.frame, finished)
+        if status == 1:
+            return False
+        if status not in (0, 2):
+            self._roster_fence = None
+            return None
+        sample = PcBattleSample(identity, identity[2], raw.frame, raw.fixed_time / 2**32, None,
+                                raw.state, None if raw.speed == -1 else raw.speed, raw.log_time)
+        if status == 2:
+            return sample, {'value': None, 'reason': 'frame_inconsistent'}
+        return sample, {'value': project_enemy_rows(rows, policy, self._enemy_id_key, self._enemy_catalog.names or {}),
+                        'sourceFrame': sample.frame, 'reason': ''}
+
+    def read_roster_fence(self, identity, policy, *, paired=False):
+        """Bracket the Python fallback using verified, exact frame probes."""
+        memory = self._memory
+        layout = self._prepare_roster_fence(identity, policy)
+        _, level, level_id = identity
+        _, requests, pointers, level_text = self._roster_fence
+
+        def exact_batch():
+            data = memory.batch_native(requests)
+            if data is None:
+                data = [memory.read(address, size) for address, size in requests]
+            if any(raw is None for raw in data):
+                raise InconsistentPcFrame('PC 基础采样来源暂不可用')
+            return data
+
+        for _ in range(2):
+            before = exact_batch()
+            if (before[0], before[1], before[5], before[6]) != pointers or before[2] != pointers[0] or before[7] != level_text:
+                self._roster_fence = None
+                raise InconsistentPcFrame('PC 战局实例正在切换')
+            controller = layout._decode(before[4])
+            if controller['LEVEL_DATA'] != level or controller['M_STATE'] not in (1, 2, 3):
+                raise InconsistentPcFrame('PC 战局实例正在切换')
+            if not paired and before != exact_batch():
+                continue
+            frame, fixed_time, log_time = _CLOCK.unpack(before[3])
+            game_time = fixed_time / 2**32
+            speed = controller.get('M_SPEED_LEVEL')
+            if speed not in (None, 0, 1, 2, 3) or game_time < 0 or not math.isfinite(log_time) or log_time < 0:
+                raise UnsupportedPcLayout('PC 基础采样时钟超出当前布局约定')
+            return PcBattleSample(identity, level_id, frame, game_time, None, controller['M_STATE'], speed, log_time)
+        raise InconsistentPcFrame('PC 基础采样时钟正在推进')
+
+    def pc_frame_hint(self, identity):
+        """Cheap duplicate check. Acceptance still uses both complete fences."""
+        if self._roster_fence is None or self._roster_fence[0][0] != identity:
+            return None
+        clock_address = self._roster_fence[1][3][0]
+        return _INTEGER.unpack(self._memory.read(clock_address, 4))[0]
+
+    def read_domains(self, clock, policy, predict_count, detail_requests=None, *, scopes=None, observe=None, fence=None):
         from .pc_domains import PcDomainReader
 
         if self._domains is None:
             self._domains = PcDomainReader(self._memory, self._profile, stage_type_slot=self._stage_type_slot,
                                            handbook_type_slot=self._handbook_type_slot,
-                                           unity=self._unity)
+                                           unity=self._unity, enemy_id_key=self._enemy_id_key,
+                                           enemy_catalog=self._enemy_catalog)
         _, static_fields, _ = self._class_binding
-        for _ in range(2):
-            values = self._domains.sample(clock, static_fields, policy, predict_count, detail_requests)
-            end = self.read(policy)
-            if end.identity != clock.identity:
+        # HP-to-output attribution requires both rosters in the same frame.
+        roster = ('roster',) if policy.enabled('character.unattributed_damage') else ('enemy', 'character')
+        domains = {}
+        if scopes is None:
+            scopes = (*roster, 'world', 'map', 'waves', 'rng', 'spawn', 'clock')
+        for scope in scopes:
+            clock, readings = self._read_scope(clock, static_fields, policy, predict_count, detail_requests, scope, observe, fence)
+            domains.update(readings)
+            if scope in ('enemy', 'roster') and readings.get('enemies', {}).get('reason') == 'frame_inconsistent':
+                clock, core = self._read_scope(clock, static_fields, policy, predict_count, None, 'enemy_core', observe)
+                if core.get('enemies', {}).get('value') is not None:
+                    domains.update(core)
+        return clock, domains
+
+    def _read_scope(self, clock, static_fields, policy, predict_count, detail_requests, scope, observe, fence=None):
+        start, calls = perf_counter(), self._memory.calls
+        rejected, accepted = 0, None
+        readings = {}
+        components = {}
+        # The independent fast worker can try the next logical frame directly.
+        # Keep the existing same-call retries for the full collectors.
+        from .pc_domains import ENEMY_LIVE_SCOPES
+        independent = scope in ENEMY_LIVE_SCOPES
+        for _ in range(1 if independent or scope in ('spawn', 'enemy_fast') else 2):
+            values = self._domains.sample(clock, static_fields, policy, predict_count, detail_requests, scope=scope)
+            if observe is not None:
+                for name, (elapsed, count) in getattr(self._domains, 'component_stats', {}).items():
+                    old_elapsed, old_count = components.get(name, (0., 0))
+                    components[name] = old_elapsed + elapsed, old_count + count
+            if not values:
+                break
+            end = self.read(policy) if fence is None else fence()
+            if end.identity != clock.identity or end.frame < clock.frame:
                 raise InconsistentPcFrame('PC 战局在领域采样期间切换')
-            if (end.frame, end.state, end.speed_level) == (clock.frame, clock.state, clock.speed_level):
-                self._domains.accept_frame(end, values, policy)
-                return end, values
+            consistent = (end.frame, end.state, end.speed_level) == (clock.frame, clock.state, clock.speed_level)
             clock = end
-        return clock, {name: {'value': None, 'reason': 'frame_inconsistent'} for name in values}
+            if consistent:
+                if not independent:
+                    self._domains.accept_frame(end, values, policy)
+                readings = {name: {**reading, 'sourceFrame': end.frame} for name, reading in values.items()}
+                if any(reading.get('value') is not None or not reading.get('reason') for reading in values.values()):
+                    accepted = end.frame
+                break
+            rejected += 1
+        else:
+            readings = {name: {'value': None, 'reason': 'frame_inconsistent'} for name in values}
+        if observe is not None and readings:
+            observe(scope, perf_counter() - start, self._memory.calls - calls, rejected, accepted)
+            for name, (elapsed, count) in components.items():
+                observe(name, elapsed, count, rejected, accepted)
+        return clock, readings

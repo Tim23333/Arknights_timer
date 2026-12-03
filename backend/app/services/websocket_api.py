@@ -568,6 +568,8 @@ class WebSocketApi:
         # disabling the external service must not prevent the local Web UI working.
         self._source_snapshots: dict[str, Any] = {}
         self._capture_signature = self._policy_provider().collected_ids
+        self._pc_readings = {}
+        self._pc_reading_generation = None
 
     def local_snapshot(self, topics: set[str] | None = None) -> dict[str, Any]:
         """Return display-filtered accepted values, independently of WS service state."""
@@ -597,6 +599,10 @@ class WebSocketApi:
     def session_id(self) -> str:
         with self._lock:
             return self._session_id
+
+    def session_marker(self):
+        with self._lock:
+            return self._session_id, self._session_origin, self._session_ordinal
 
     def wait_local_update(self, channel: str, revision: int, timeout: float = 1):
         """Wait for accepted local data without memory reads or external WS gates.
@@ -892,6 +898,8 @@ class WebSocketApi:
             self._session_id = f"session-{uuid.uuid4().hex}"
             self._session_ordinal += 1
             self._last_detail_revision = None
+            self._pc_readings.clear()
+            self._pc_reading_generation = None
             self._encoded_payloads.clear()
             self._resyncs += 1
             for client in self._clients:
@@ -1018,7 +1026,7 @@ class WebSocketApi:
             return expected_session == self._session_id and self._publish_timer_locked(cache, expected_session)
 
     def publish_pc_battle(self, sample, *, reason='', publish_stage=False, message='',
-                          policy_generation=None, domains=None) -> bool:
+                          policy_generation=None, domains=None, partial=False, clock_only=False) -> bool:
         """Commit a native PC clock and its runtime fields through the shared policy."""
         with self._lock:
             generation = self._policy_provider().generation
@@ -1026,8 +1034,16 @@ class WebSocketApi:
                 return False
             now = time.time()
             frame = sample.frame if sample is not None else None
+            previous = self._source_snapshots.get('battle', {})
+            previous_meta = previous.get('meta', {})
+            same_clock = (previous_meta.get('captureSource') == 'pc'
+                          and previous_meta.get('policyGeneration') == generation and previous.get('connected'))
+            latest = previous_meta.get('sourceFrame') if same_clock else None
+            if clock_only and type(latest) is int and frame < latest:
+                return False
+            latest = max(latest, frame) if type(latest) is int and frame is not None else frame
             meta = {'sessionId': self._session_id, 'policyGeneration': generation,
-                    'sourceFrame': frame, 'latestKnownFrame': frame, 'sampledAt': now,
+                    'sourceFrame': frame, 'latestKnownFrame': latest, 'sampledAt': now,
                     'collectionState': 'current' if sample is not None else 'unavailable',
                     'reason': reason, 'captureSource': 'pc'}
             cache = {'policy_generation': generation, 'last_refresh': now, 'frame_count': frame,
@@ -1040,12 +1056,26 @@ class WebSocketApi:
                        'speed_level': sample.speed_level if sample is not None else None,
                        'real_play_time': sample.real_play_time if sample is not None else None}
             if domains is not None:
-                runtime['pause_keys_active'] = domains.get('pause', {}).get('value')
-                runtime['time_scale'] = domains.get('timeScale', {}).get('value')
-            published = self._publish_timer_locked(cache, self._session_id, self._battle(runtime))
+                for topic, key in (('pause', 'pause_keys_active'), ('timeScale', 'time_scale')):
+                    reading = domains.get(topic, {})
+                    if reading.get('sourceFrame', frame) == frame:
+                        runtime[key] = reading.get('value')
+            battle = self._battle(runtime)
+            if clock_only and same_clock and frame == previous_meta.get('sourceFrame') and now - (previous.get('sampledAt') or 0) < .25:
+                if all(previous.get(key) == battle.get(key) for key in ('stateCode', 'speedLevel', 'isPaused', 'timeScale', 'realPlayTime')):
+                    return False
+            # A domain worker may finish after the fast clock has moved on.
+            # Its independently accepted domains can still be published.
+            skip_clock = (partial and not clock_only and sample is not None and same_clock
+                          and (latest > frame or now - (previous.get('sampledAt') or 0) < .25))
+            published = skip_clock or self._publish_timer_locked(cache, self._session_id, battle,
+                refresh_stage_clock=not clock_only and (domains is None or sample is None))
             if published:
+                if clock_only:
+                    return True
                 if domains is not None and sample is not None:
-                    self._publish_pc_domains(sample, domains, meta)
+                    if domains or publish_stage or not partial:
+                        self._publish_pc_domains(sample, domains, meta, partial=partial)
                 elif publish_stage:
                     stage = {'stage': {'levelId': sample.level_id}} if sample is not None else {}
                     self._publish('stage', {**stage, 'meta': meta}, force=sample is None)
@@ -1055,44 +1085,66 @@ class WebSocketApi:
                                                  'stage_global', 'stage_map', 'stage_units'), reason)
             return published
 
-    def _publish_pc_domains(self, sample, domains, meta):
+    def _publish_pc_domains(self, sample, domains, meta, *, partial=False):
         policy = self._policy_provider()
         if policy.generation != meta['policyGeneration']:
             return
+        stage_topics = (('total_enemies', 'totalEnemies'), ('pause', 'isPaused'), ('map', 'map'),
+                        ('timeScale', 'timeScale'), ('mapId', 'mapId'), ('mapRuntime', 'mapRuntime'),
+                        ('killedEnemies', 'killedEnemies'), ('missedEnemies', 'missedEnemies'),
+                        ('lifePoints', 'lifePoints'), ('currentCost', 'currentCost'), ('mode', 'mode'))
+        cached = domains
+        if partial:
+            if self._pc_reading_generation != policy.generation:
+                self._pc_readings.clear()
+                self._pc_reading_generation = policy.generation
+            retained = {'waves', 'enemy_spawn_plan', *(name for name, _ in stage_topics)}
+            self._pc_readings.update((name, {'sourceFrame': sample.frame, **copy.deepcopy(reading)})
+                                     for name, reading in domains.items() if name in retained)
+            cached = self._pc_readings
+
+        def source_frame(reading):
+            return reading.get('sourceFrame', sample.frame)
 
         def domain_meta(reading):
             if reading.get('value') is not None:
-                return {**meta, 'frameConsistent': True, 'acceptedFrame': sample.frame}
+                frame = source_frame(reading)
+                return {**meta, 'frameConsistent': True, 'sourceFrame': frame, 'acceptedFrame': frame}
             return {**meta, 'collectionState': 'unavailable', 'sourceFrame': None,
                     'frameConsistent': False, 'reason': reading.get('reason') or 'not_collected'}
 
         for topic, domain in (('enemies', 'enemy'), ('characters', 'character')):
+            if partial and topic not in domains:
+                continue
             reading = domains.get(topic, {})
+            frame = source_frame(reading)
             items = []
-            rows = reading.get('value') or ()
+            rows = [(values, usable, frame) for values, usable in reading.get('value') or ()]
             if topic == 'enemies' and reading.get('value') is not None:
-                plan = domains.get('enemy_spawn_plan', {}).get('value')
+                plan = cached.get('enemy_spawn_plan', {}).get('value')
                 if plan is not None:
-                    rows = [*rows, *plan[0]]
-            for values, usable in rows:
+                    plan_frame = source_frame(cached['enemy_spawn_plan'])
+                    rows.extend((values, usable, plan_frame) for values, usable in plan[0])
+            for values, usable, row_frame in rows:
                 if 'action' in values:
                     values = {**values, 'action': _public_action(domain, values['action'])}
                 if topic == 'enemies' and 'pathing' in values:
-                    values = {**values, 'pathing': _validate_pathing_frame(_public_pathing(values['pathing']), sample.frame)}
-                items.append(self._pc_unit(domain, values, usable, sample.frame, policy))
+                    values = {**values, 'pathing': _validate_pathing_frame(_public_pathing(values['pathing']), row_frame)}
+                items.append(self._pc_unit(domain, values, usable, row_frame, policy))
             for values, usable, last_live_frame in reading.get('departures', ()):
                 items.append(self._pc_departure(values, usable, last_live_frame, sample.frame, policy))
             payload = {'items': items, 'meta': domain_meta(reading)}
             if topic == 'characters':
                 summary = domains.get('character_damage_summary', {}).get('value')
                 if summary is not None:
-                    payload['globalDamageSummary'] = self._pc_unit(domain, *summary, sample.frame, policy)
+                    payload['globalDamageSummary'] = self._pc_unit(domain, *summary,
+                        source_frame(domains['character_damage_summary']), policy)
             self._publish(topic, payload)
             detail_topic = domain + '_detail'
             if detail_topic in domains:
                 details = domains[detail_topic]
                 fields_by_id = details.get('value') or {}
-                selected_items = [self._pc_detail(item, fields_by_id[item['id']], detail_topic, sample.frame, policy)
+                selected_items = [self._pc_detail(item, fields_by_id[item['id']], detail_topic, source_frame(details), policy)
                                   for item in items if item['id'] in fields_by_id and item.get('lifecycle') != 'departed']
                 self._publish(detail_topic, {'items': selected_items, 'loading': False, 'meta': domain_meta(details)})
             if topic == 'enemies':
@@ -1102,44 +1154,56 @@ class WebSocketApi:
 
         operations = domains.get('deployment', {})
         recording = operations.get('value') or {}
-        stage_info = domains.get('stage_info', {}).get('value') or {'levelId': sample.level_id}
-        stage = {'stage': stage_info, 'meta': meta}
+        stage_read = domains.get('stage_info', {})
+        stage_info = stage_read.get('value') or {'levelId': sample.level_id}
+        stage_source = stage_read if stage_read.get('value') is not None else operations
+        stage = {'stage': stage_info, 'meta': {**meta, 'sourceFrame': source_frame(stage_source)}}
         if 'squad' in recording:
             stage['squad'] = recording['squad']
-        self._publish('stage', stage)
+        if not partial or 'stage_info' in domains or 'deployment' in domains or 'stage' not in self._source_snapshots:
+            self._publish('stage', stage)
         deploy = {'events': recording['events']} if 'events' in recording else {}
         journal = domains.get('journal', {})
         if journal.get('value') is not None:
             deploy['journal'] = journal['value']
-        deploy_evidence = {'value': deploy or None, 'reason': operations.get('reason') or journal.get('reason')}
-        self._publish('deploy', {**deploy, 'meta': domain_meta(deploy_evidence)})
+        deploy_source = operations if 'events' in recording else journal
+        deploy_evidence = {'value': deploy or None, 'reason': operations.get('reason') or journal.get('reason'),
+                           'sourceFrame': source_frame(deploy_source)}
+        if not partial or 'deployment' in domains or 'journal' in domains:
+            self._publish('deploy', {**deploy, 'meta': domain_meta(deploy_evidence)})
         rng = domains.get('rng', {})
-        self._publish('rng', {**_rng_payload(rng.get('value') or {}), 'meta': domain_meta(rng)})
+        if not partial or 'rng' in domains:
+            self._publish('rng', {**_rng_payload(rng.get('value') or {}), 'meta': domain_meta(rng)})
 
         frame = sample.frame
+        latest = meta['latestKnownFrame']
         state_names = {0: 'none', 1: 'inited', 2: 'playing', 3: 'finished'}
         values = {'stage_global.state': {'state': state_names.get(sample.state), 'stateCode': sample.state}}
         records = {'stage_global.state': collection_record(frame, frame, policy.generation, 'current')}
         if sample.speed_level is not None:
             values['stage_global.speedLevel'] = sample.speed_level
             records['stage_global.speedLevel'] = collection_record(frame, frame, policy.generation, 'current')
-        for topic, name in (('total_enemies', 'totalEnemies'), ('pause', 'isPaused'), ('map', 'map'),
-                            ('timeScale', 'timeScale'),
-                            ('mapId', 'mapId'), ('mapRuntime', 'mapRuntime'),
-                            ('killedEnemies', 'killedEnemies'), ('missedEnemies', 'missedEnemies'),
-                            ('lifePoints', 'lifePoints'), ('currentCost', 'currentCost'), ('mode', 'mode')):
-            reading = domains.get(topic, {})
+        for topic, name in stage_topics:
+            reading = cached.get(topic, {})
             field = 'stage_global.' + name
+            if partial and topic in ('pause', 'timeScale'):
+                battle = self._source_snapshots.get('battle', {})
+                evidence = battle.get('fieldStates', {}).get('battle.' + name, {})
+                if evidence.get('generation') == policy.generation and evidence.get('collectionState') == 'current':
+                    reading = {'value': battle.get(name), 'sourceFrame': evidence['sourceFrame']}
+                elif 'fieldStates' in battle:
+                    reading = {'value': None, 'reason': evidence.get('reason') or 'source_unavailable'}
             value = reading.get('value')
             if value is not None or (topic == 'mapId' and reading and not reading.get('reason')):
                 values[field] = value
-                records[field] = collection_record(frame, frame, policy.generation,
+                accepted = source_frame(reading)
+                records[field] = collection_record(accepted, latest, policy.generation,
                                                    'static' if topic in ('map', 'mapId') else 'current',
-                                                   'not_provided' if value is None else '')
+                                                   'not_provided' if value is None else '', accepted_frame=accepted)
             elif reading.get('reason'):
-                records[field] = collection_record(None, frame, policy.generation,
+                records[field] = collection_record(None, latest, policy.generation,
                                                    'unavailable', reading['reason'])
-        wave_read = domains.get('waves', {})
+        wave_read = cached.get('waves', {})
         waves = wave_read.get('value') or {}
         selection = waves.get('_nextSelection') or (waves.get('nextWave') or {}).get('nextSelection')
         for key in WAVE_FIELDS:
@@ -1153,13 +1217,20 @@ class WebSocketApi:
                 if key == 'waveWait' and waves[key].get('remainingSeconds') is None:
                     reason = 'timing_basis_unverified'
                 values[field] = waves[key]
-                records[field] = collection_record(frame, frame, policy.generation, 'current', reason)
+                accepted = source_frame(wave_read)
+                records[field] = collection_record(accepted, latest, policy.generation, 'current', reason,
+                                                   accepted_frame=accepted)
             elif wave_read.get('reason'):
-                records[field] = collection_record(None, frame, policy.generation,
+                records[field] = collection_record(None, latest, policy.generation,
                                                    'unavailable', wave_read['reason'])
+        # Each PC read scope already passed its own frame fence. A mixed
+        # aggregate carries per-field evidence and no shared runtime frame.
+        frames = {frame, *(record['sourceFrame'] for record in records.values() if record['sourceFrame'] is not None)}
+        frames.update(source_frame(reading) for reading in domains.values() if reading.get('value') is not None)
+        runtime_frame = frame if not partial and len(frames) == 1 else None
         self.publish_stage_global({'stage_global': {'values': values, 'field_states': records,
-            'meta': {'sourceSessionId': meta['sessionId'], 'latestKnownFrame': frame}},
-            'fixed_frame': frame, 'frame_consistent': True, 'policy_generation': policy.generation})
+            'meta': {'sourceSessionId': meta['sessionId'], 'latestKnownFrame': latest, 'runtimeFrame': runtime_frame}},
+            'fixed_frame': runtime_frame, 'frame_consistent': True, 'policy_generation': policy.generation})
 
     @staticmethod
     def _pc_unit(domain, values, usable, frame, policy):
@@ -1179,7 +1250,8 @@ class WebSocketApi:
         for spec in FIELDS_BY_DOMAIN['enemy']:
             key = spec.id.split('.', 1)[1]
             enabled = policy.enabled(spec.id)
-            observed = values['endFrame'] if key in terminal_fields else last_live_frame
+            observed = values['endFrame'] if key in terminal_fields else (
+                last_live_frame.get(key) if isinstance(last_live_frame, dict) else last_live_frame)
             state = 'not_collected' if not enabled else 'historical' if key in usable else 'unavailable'
             states[spec.id] = collection_record(observed if state == 'historical' else None, frame,
                 policy.generation, state, 'departed' if state == 'historical' else 'departure_not_observed')
@@ -1219,7 +1291,7 @@ class WebSocketApi:
                 policy.generation, state, reason)
         return detail
 
-    def _publish_timer_locked(self, cache, expected_session, runtime=None):
+    def _publish_timer_locked(self, cache, expected_session, runtime=None, *, refresh_stage_clock=True):
         timer = copy.deepcopy(cache)
         if timer.get("policy_generation", self._policy_provider().generation) != self._policy_provider().generation:
             return False
@@ -1262,7 +1334,8 @@ class WebSocketApi:
         self._merge_battle(update)
         if expected_session != self._session_id:
             return False
-        self._refresh_global_clock(update, policy)
+        if refresh_stage_clock:
+            self._refresh_global_clock(update, policy)
         with self._local_changed:
             if (expected_session == self._session_id
                     and policy.generation == self._policy_provider().generation):

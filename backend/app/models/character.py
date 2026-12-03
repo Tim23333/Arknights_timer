@@ -58,7 +58,7 @@ CHARACTER_COLUMN_DEFS = [
     _col("level", "等级", 62, True),
     _col("hp", "生命", 185, True, True),
     _col("sp", "技力", 125, True, True),
-    _col("pos", "位置", 86, True),
+    _col("pos", "位置", 112, True),
     _col("action_state", "行为状态", 84, True),
     _col("action_phase", "动作阶段", 190, True),
     _col("remaining_time", "剩余帧/时间", 170, True),

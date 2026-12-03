@@ -7,7 +7,7 @@ import {metaParts} from './model.mjs';
  * Only changed Text nodes are updated; fixed frame slots prevent shifting the
  * entire header when a frame alternates between a number and an em dash.
  */
-export function createSourceMeta(container, {sourceLabel='来源帧', additionalFrames=[]} = {}) {
+export function createSourceMeta(container, {sourceLabel='来源帧', additionalFrames=[], showStatus=true} = {}) {
   const document = container.ownerDocument;
   const status = document.createElement('span');
   status.className = 'meta-status';
@@ -24,14 +24,15 @@ export function createSourceMeta(container, {sourceLabel='来源帧', additional
     group.append(caption, value);
     container.append(group);
   }
-  container.prepend(status);
+  if (showStatus) container.prepend(status);
   container.classList.add('frame-meta');
   for (const value of [status, source, latest, ...extra.map(field=>field.element)]) value.append(document.createTextNode('—'));
 
   return {
     update(meta, statusText) {
       const parts = metaParts(meta);
-      for (const [element, text] of [[status, statusText ?? parts.status], [source, parts.source], [latest, parts.latest], ...extra.map(field=>[field.element,String(meta?.[field.key] ?? '—')])]) {
+      if (showStatus && status.firstChild.data !== (statusText ?? parts.status)) status.firstChild.data = statusText ?? parts.status;
+      for (const [element, text] of [[source, parts.source], [latest, parts.latest], ...extra.map(field=>[field.element,String(meta?.[field.key] ?? '—')])]) {
         if (element.firstChild.data !== text) element.firstChild.data = text;
       }
     },

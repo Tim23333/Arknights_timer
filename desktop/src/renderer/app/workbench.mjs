@@ -1,7 +1,8 @@
 import {deviceFallbackSource, protocolStateText, protocolTools} from '../features/garrison/protocol.mjs';
 import {observePageErrors, preference, reportDiagnostic, requestJson} from '../shared/api/diagnostics.mjs';
 import {sourceStopped, observedAttribute} from '../shared/components/attributeValue.mjs';
-import {formatValue, formatClock, fieldTopic, assessField, metaLabel, policyFields, deployView, pieData, departedView, isDepartedEnemy, monitorStatus, entityColumnValue} from "../shared/data/model.mjs";
+import {formatValue, formatClock, fieldTopic, assessField, metaLabel, policyFields, deployView, pieData, departedView, isDepartedEnemy, enemyMonitorSnapshot, createEnemyRosterProjection, monitorStatus, entityColumnValue} from "../shared/data/model.mjs";
+import {createEnemyLiveFieldProjection, enemyLiveDetail, enemyLiveFieldTopics} from '../shared/data/model.mjs';
 import {bindGoldFoil} from '../shared/components/goldFoil.mjs';
 import {bindReportDirectory} from '../shared/components/desktopDataTools.mjs';
 import {bindDependencySettings} from '../shared/components/dependencySettings.mjs';
@@ -50,8 +51,17 @@ const staleAttributeTopics = new Set();
 const monitoredAttributeTopics = ['enemies','characters','stage_global','stage','rng','characterOverview'];
 const fieldDisplays = {enemy:createFieldDisplay(), character:createFieldDisplay()};
 let enemyMiniPublisher, enemyMiniPayload, lastEnemyProjection;
+let setEnemyFastStream;
+const projectEnemyRoster = createEnemyRosterProjection();
+const projectEnemyLiveFields = createEnemyLiveFieldProjection();
 const displayExpiry = {enemy:null, character:null};
-const sourceMetadata = {enemy:createSourceMeta(byId('enemy-meta')), character:createSourceMeta(byId('character-meta'))};
+const sourceMetadata = {enemy:createSourceMeta(byId('enemy-meta'), {showStatus:false}), character:createSourceMeta(byId('character-meta'))};
+const idleEnemyReasons = new Set(['not_collected', 'capture_source_changed', 'general_engine_disabled',
+  'pc_scanning', 'pc_authorizing', 'pc_waiting_game', 'pc_waiting_battle']);
+let enemyRefreshTimer;
+let enemyRefreshSamples = 0;
+let enemyRefreshWindow = 0;
+let enemyRefreshSession;
 const notificationStorage = 'timeline.notifications.cursor';
 const showToast = createToastStack(byId('toast-stack'));
 const readNotifications = createNotificationReader(
@@ -128,6 +138,7 @@ const rootOffer = {timer: null, waitingFor: null, asked: new Set(), busy: false}
 const rootMissingCode = 'ADB.ROOT_MISSING';
 const pendingCapture = {};
 let captureSourceChanging = false;
+let renderedCaptureSource;
 
 function captureOptions(data) {
   return Object.keys(pendingCapture).length ? {...data?.captureEngines, ...pendingCapture} : data?.captureEngines;
@@ -246,6 +257,7 @@ function offerPacketToolFallback(data) {
 
 function showPage(page) {
   ui.page = byId("page-" + page) ? page : "overview";
+  if (ui.page !== 'overview') resetEnemyRefresh();
   for (const element of document.querySelectorAll(".content > .page")) element.classList.toggle("active", element.id === "page-" + ui.page);
   for (const button of document.querySelectorAll('#pet-menu [data-page]')) {
     if (button.dataset.page === ui.page) button.setAttribute('aria-current', 'page');
@@ -262,17 +274,19 @@ function renderSettings(data) {
   const tool = engines?.protocol_tool;
   const pcSource = engines?.source === 'pc';
   const detectionHelp = byId('pc-detection-help');
-  detectionHelp.hidden = !engines?.garrison_enabled || !engines.garrison_pc_only || tool === 'safe';
+  detectionHelp.toggleAttribute('hidden', !engines?.garrison_enabled || !engines.garrison_pc_only || tool === 'safe');
   for (const input of document.querySelectorAll('[data-protocol-tool]')) {
-    input.checked = input.value === tool;
-    input.disabled = pcSource || !Object.hasOwn(protocolTools, tool) || Object.hasOwn(pendingCapture, 'protocol_tool');
+    const checked = input.value === tool;
+    if (input.checked !== checked) input.checked = checked;
+    input.toggleAttribute('disabled', pcSource || !Object.hasOwn(protocolTools, tool) || Object.hasOwn(pendingCapture, 'protocol_tool'));
   }
   for (const input of document.querySelectorAll('[data-engine]')) {
     if (input.dataset.saving) continue;
     const value = data.captureEngines?.[input.dataset.engine + '_' + input.dataset.engineKey];
-    input.disabled = typeof value !== 'boolean' || (pcSource &&
-      (input.dataset.engineKey === 'pc_only' || (input.dataset.engine === 'general' && input.dataset.engineKey === 'enabled')));
-    input.checked = value === true;
+    const emulatorOnly = input.dataset.engineKey === 'pc_only' ||
+      (input.dataset.engine === 'general' && input.dataset.engineKey === 'enabled');
+    input.toggleAttribute('disabled', typeof value !== 'boolean' || (pcSource && emulatorOnly));
+    if (input.checked !== (value === true)) input.checked = value === true;
   }
   offerPacketToolFallback(data);
   if (document.activeElement !== byId("ws-toggle")) byId("ws-toggle").checked = !!ws.enabled;
@@ -336,7 +350,7 @@ function openEntityViewer(title, kind, id, demand = null, orderKeyPrefix) {
 function openEntityDetails(kind, item, historical = false) {
   if (!item) return toast('对象已更新，请重新选择', 'warn');
   historical ||= kind === 'enemy' && isDepartedEnemy(item);
-  const basicMeta = ui.data[kind === 'enemy' ? 'enemies' : 'characters']?.meta || {};
+  const basicMeta = entitySnapshot(kind)?.meta || {};
   const target = {kind, id:String(item.id), historical, sessionId:basicMeta.sessionId,
     generation:ui.policy.generation, ...(historical ? {snapshot:structuredClone(item), basicMeta:structuredClone(basicMeta)} : {})};
   // History is a frozen projected snapshot: never request a retired address.
@@ -348,7 +362,7 @@ function openEntityDetails(kind, item, historical = false) {
 function renderEntityDetails() {
   if (!ui.detail || !entityDetails) return;
   const target = ui.detail;
-  const basicTopic = ui.data[target.kind === 'enemy' ? 'enemies' : 'characters'] || {};
+  const basicTopic = entitySnapshot(target.kind) || {};
   const detailTopic = ui.data[target.kind + '_detail'] || {};
   if (target.sessionId !== basicTopic.meta?.sessionId || target.generation !== ui.policy.generation) {
     detailModal.close();
@@ -370,11 +384,15 @@ function renderEntityDetails() {
       target.lastBasic=current;target.lastBasicMeta=basicTopic.meta;
     }
   }
+  const detail = target.kind === 'enemy' && !target.historical && current
+    ? enemyLiveDetail(detailTopic, basicTopic.meta, target.id, ui.data.enemy_skills_live, ui.data.enemy_buffs_live,
+      ui.data.enemy_global_buffs_live)
+    : {row:detailTopic.items?.find(item => String(item.id) === target.id), meta:detailTopic.meta};
   const view = entityDetails.update({
     basic:target.historical ? target.snapshot : current,
-    detail:target.historical ? null : detailTopic.items?.find(item => String(item.id) === target.id),
+    detail:target.historical ? null : detail.row,
     basicMeta:target.historical ? target.basicMeta : basicTopic.meta,
-    detailMeta:target.historical ? {} : detailTopic.meta,
+    detailMeta:target.historical ? {} : detail.meta,
     policy:ui.policy,historical:target.historical,connected:ui.connected,
   });
   set('drawer-title',view.title + (target.historical ? ' · 历史快照' : ' · 详情'));
@@ -447,24 +465,58 @@ function entityColumns(kind, items) {
   return [...chosen.filter(column => column.key !== "detail"), {key: "detail", label: "详情"}];
 }
 
+function resetEnemyRefresh() {
+  clearInterval(enemyRefreshTimer);
+  enemyRefreshTimer = undefined;
+  enemyRefreshSamples = 0;
+  set('enemy-refresh-rate', '— Hz');
+}
+
+function updateEnemyReadout(meta, newSnapshot) {
+  const state = meta?.collectionState ?? meta?.state;
+  const active = state === 'current' || (state === 'unavailable'
+    && !sourceStopped(meta) && !idleEnemyReasons.has(meta.reason));
+  const stale = staleAttributeTopics.has('enemies');
+  const failed = active && (stale || state === 'unavailable');
+  byId('enemy-read-failure').toggleAttribute('hidden', !failed);
+  if (!active || stale) {
+    resetEnemyRefresh();
+    return;
+  }
+  if (meta.sessionId !== enemyRefreshSession) {
+    resetEnemyRefresh();
+    enemyRefreshSession = meta.sessionId;
+  }
+  if (newSnapshot && state === 'current') enemyRefreshSamples++;
+  if (enemyRefreshTimer !== undefined) return;
+  enemyRefreshWindow = performance.now();
+  enemyRefreshTimer = setInterval(() => {
+    const now = performance.now();
+    set('enemy-refresh-rate', (1000 * enemyRefreshSamples / (now - enemyRefreshWindow)).toFixed(1) + ' Hz');
+    enemyRefreshSamples = 0;
+    enemyRefreshWindow = now;
+  }, 1000);
+}
+
 function renderEntities(kind) {
   const domain = kind === "enemy" ? "enemies" : "characters";
-  const payload = ui.data[domain] || {};
+  const payload = entitySnapshot(kind) || {};
   const columns = entityColumns(kind, payload.items || []);
   const valueOf = (item, column, index) => entityColumnValue(item, column, index, ui.precision[kind] ?? 2);
   const view = fieldDisplays[kind].project(payload,
     {kind, retained:staleAttributeTopics.has(domain), policy:ui.policy, precision:ui.precision[kind] ?? 2}, columns, valueOf);
-  if (kind === 'enemy') {
-    const samePayload = lastEnemyProjection?.payload === payload;
-    lastEnemyProjection = {payload, columns, view, precision:ui.precision.enemy ?? 2};
-    if (samePayload) enemyMiniPublisher?.publish();
-  }
   if (kind === 'enemy') renderDeparted({...payload, items:view.rows});
   let items = view.rows;
   if (kind === "enemy" && byId("hide-departed").checked) items = items.filter(item => !isDepartedEnemy(item) && !["dead", "removed"].includes(item.lifecycle));
   if (kind === "character" && !byId("show-tokens").checked) items = items.filter(item => ["operator", "干员"].includes(item.kind));
   updateTable(kind + "-table", columns, items, view.cell);
   sourceMetadata[kind].update(payload.meta);
+  if (kind === 'enemy') {
+    const samePayload = lastEnemyProjection?.payload === payload;
+    lastEnemyProjection = {payload, columns, view, precision:ui.precision.enemy ?? 2};
+    if (samePayload) enemyMiniPublisher?.publish();
+    updateEnemyReadout(payload.meta, !samePayload);
+  }
   clearTimeout(displayExpiry[kind]);
   if (view.expiresAt !== null) {
     // Expire even when the failed producer stops sending packets. This is a
@@ -472,6 +524,12 @@ function renderEntities(kind) {
     displayExpiry[kind] = setTimeout(() => renderEntities(kind), Math.max(1, view.expiresAt - performance.now() + 1));
   }
   if (kind === "character") set("character-status", monitorStatus(payload, undefined, view.heldCount));
+}
+
+function entitySnapshot(kind) {
+  if (kind !== 'enemy') return ui.data.characters;
+  const roster = projectEnemyRoster(ui.data.enemies, ui.data.enemy_fast);
+  return projectEnemyLiveFields(roster, ui.data.enemy_skills_live, ui.data.enemy_paths_live);
 }
 
 function renderDeploy() {
@@ -497,7 +555,7 @@ function renderDeparted(payload) {
   const items = payload.items || [];
   set('departed-count', `${items.filter(isDepartedEnemy).length} 条`);
   if (!byId('departed-enemies').open) return;
-  const view = departedView(items, byId('departed-filter').value);
+  const view = departedView(items, byId('departed-filter').value, ui.precision.enemy ?? 2);
   set('departed-status', ui.connected ? '本局历史记录 · 不额外读取离场对象' : '后端连接中断 · 最后已知历史记录');
   updateTable('enemy-departed-table', [
     {key: 'name', label: '名称', width: 120}, {key: 'code', label: '编号', width: 70},
@@ -698,7 +756,7 @@ function renderTargetStatus() {
       }
       if (pcReconnect.error) lines.push(pcReconnect.error);
       set('pc-target-status', lines.join('\n'));
-      byId('pc-reconnect').disabled = !pcStreamOnline || pcReconnect.busy;
+      byId('pc-reconnect').toggleAttribute('disabled', !pcStreamOnline || pcReconnect.busy);
     } else detailModal.close();
   }
   if (engines?.garrison_pc_only && byId('adb-path')) detailModal.close();
@@ -706,22 +764,24 @@ function renderTargetStatus() {
 
 function renderCaptureSource(engines) {
   const pc = engines?.source === 'pc';
-  const toggle = byId('capture-source');
-  toggle.disabled = !engines?.source || captureSourceChanging;
-  set('capture-source', pc ? '切换至模拟器' : '切换至PC端');
-  set('capture-mode', pc ? 'PC端模式' : '模拟器模式');
-  byId('pc-overview').hidden = !pc;
+  setEnemyFastStream?.(pc);
+  byId('capture-source').toggleAttribute('disabled', !engines?.source || captureSourceChanging);
   if (pc) {
     set('pc-capture-notice', engines.pc_capture?.message || '正在扫描 PC 客户端…');
-    document.querySelector('[data-action="pc-scan"]').disabled = engines.pc_capture?.state === 'authorizing';
+    document.querySelector('[data-action="pc-scan"]').toggleAttribute('disabled', engines.pc_capture?.state === 'authorizing');
   }
+  if (renderedCaptureSource === pc) return;
+  renderedCaptureSource = pc;
+  byId('pc-overview').toggleAttribute('hidden', !pc);
+  set('capture-source', pc ? '切换至模拟器' : '切换至PC端');
+  set('capture-mode', pc ? 'PC端模式' : '模拟器模式');
   for (const control of document.querySelectorAll('.overview-tools button, .top-command [data-action="cache"]')) {
-    control.disabled = pc;
+    control.toggleAttribute('disabled', pc);
   }
   for (const control of byId('modules').querySelectorAll('button[data-action]')) {
     const action = control.dataset.action;
     if (action.endsWith('-scan') || action.endsWith('-stop') || action.endsWith('-export') || action === 'mini') {
-      control.hidden = pc;
+      control.toggleAttribute('hidden', pc);
     }
   }
 }
@@ -731,10 +791,15 @@ function render(changed = null) {
   if (has('policyGeneration')) renderCaptureControls();
   if (has('characterOverview')) renderCharacterOverview();
   const data = ui.data;
-  offerAdbRoot(data);
-  offerPacketToolFallback(data);
-  if (data.options?.toast && document.activeElement !== byId('toast-enabled') && !byId('toast-enabled').disabled) byId('toast-enabled').checked = data.options.toast.enabled !== false;
-  for (const input of document.querySelectorAll("[data-duration]")) if (document.activeElement !== input && data.options?.toast?.duration_ms?.[input.dataset.duration] !== undefined) input.value = data.options.toast.duration_ms[input.dataset.duration];
+  if (has('service') || has('garrison') || has('captureEngines')) offerAdbRoot(data);
+  if (has('captureEngines') && !settingsDialog.open) offerPacketToolFallback(data);
+  if (has('options')) {
+    if (data.options?.toast && document.activeElement !== byId('toast-enabled') && !byId('toast-enabled').disabled) byId('toast-enabled').checked = data.options.toast.enabled !== false;
+    for (const input of document.querySelectorAll('[data-duration]')) {
+      const duration = data.options?.toast?.duration_ms?.[input.dataset.duration];
+      if (document.activeElement !== input && duration !== undefined && input.value !== String(duration)) input.value = duration;
+    }
+  }
   if (has("service")) logs.metadata(data.service?.logs);
   if (has("service") || has("garrison") || has("captureEngines")) {
     operations.update(pcStreamOnline, data.captureEngines, data.service, data.garrison);
@@ -742,9 +807,11 @@ function render(changed = null) {
   if (has('clock') || has('policyGeneration')) renderClock();
   if (has('captureEngines')) renderCaptureSource(data.captureEngines);
   if (has("service") || has("captureEngines")) renderTargetStatus();
-  const stageMatchesSource = (data.stage?.meta?.captureSource === 'pc') === (data.captureEngines?.source === 'pc');
-  set("stage-name", stageMatchesSource && (data.stage?.stage?.name || data.stage?.name || data.stage?.stageId ||
-    data.stage?.stage?.levelId) || "—");
+  if (has('stage') || has('captureEngines')) {
+    const stageMatchesSource = (data.stage?.meta?.captureSource === 'pc') === (data.captureEngines?.source === 'pc');
+    set("stage-name", stageMatchesSource && (data.stage?.stage?.name || data.stage?.name || data.stage?.stageId ||
+      data.stage?.stage?.levelId) || "—");
+  }
   if (has('columns') || has('garrison')) {
     garrison.show(data.columns?.enemy, data.garrison, ui.garrisonCurrent, ui.page === 'garrison');
   }
@@ -755,8 +822,9 @@ function render(changed = null) {
     if ((has('deploy') || has('stage')) && byId("overview-deploy").open) renderDeploy();
     if (has('rng') && byId("overview-rng").open) renderRng();
   }
-  if (settingsDialog.open) renderSettings(data);
-  if (ui.detail && (has('enemies') || has('characters') || has('enemy_detail') || has('character_detail') || has('policyGeneration'))) renderEntityDetails();
+  if (settingsDialog.open && (has('captureEngines') || has('options') || has('service'))) renderSettings(data);
+  if (ui.detail && (has(ui.detail.kind === 'enemy' ? 'enemies' : 'characters') ||
+    has(ui.detail.kind + '_detail') || has('policyGeneration'))) renderEntityDetails();
 }
 
 function renderPolicy() {
@@ -1014,8 +1082,19 @@ async function action(name) {
       return openContent("可选显示字段设置", content);
     }
     if (name.endsWith("-precision")) {
-      const kind = name.startsWith("enemy") ? "enemy" : "character"; const label = node("label", "number-setting", "小数位 "); const input = node("input"); input.type = "number"; input.min = "0"; input.max = "6"; input.value = ui.precision[kind] ?? 2;
-      input.onchange = async () => { ui.precision[kind] = Math.max(0, Math.min(6, Number(input.value) || 0)); try { await command("precision", {kind, places: ui.precision[kind]}); } catch (error) { toast(error.message, "error"); } renderEntities(kind); }; label.append(input); return openContent("小数位设置", label);
+      const kind = name.startsWith("enemy") ? "enemy" : "character";
+      const label = node("label", "number-setting", "小数位 ");
+      const input = node("input");
+      input.type = "number"; input.min = "0"; input.max = "6"; input.step = "1";
+      input.value = ui.precision[kind] ?? 2;
+      input.onchange = async () => {
+        const places = Math.max(0, Math.min(6, Math.trunc(input.valueAsNumber || 0)));
+        input.value = ui.precision[kind] = places;
+        renderEntities(kind);
+        try { await command("precision", {kind, places}); } catch (error) { toast(error.message, "error"); }
+      };
+      label.append(input);
+      return openContent("小数位设置", label);
     }
     if (name.endsWith("-fit")) {
       const tableId = name.startsWith("enemy") ? "enemy-table" : "character-table";
@@ -1113,7 +1192,10 @@ async function startLive() {
   });
   // Bootstrap once; every page independently consumes the same accepted backend
   // snapshots. Opening a page never retires desktop or another web consumer.
-  try { ui.data = await api('/api/state'); } catch (error) { toast(error.message, 'error'); }
+  try {
+    ui.data = await api('/api/state');
+    ui.data.enemies = enemyMonitorSnapshot(ui.data.enemies);
+  } catch (error) { toast(error.message, 'error'); }
   render();
   showNotifications();
   let clockPublisher = null, relayClock = ui.data.clock ?? null;
@@ -1123,6 +1205,8 @@ async function startLive() {
   } catch (error) { void reportDiagnostic('ui.action_failed', error); }
   const connected = new Set();
   enemyMiniPayload = ui.data.enemies;
+  let miniFull = ui.data.enemies, miniFast;
+  const projectMiniRoster = createEnemyRosterProjection();
   try {
     enemyMiniPublisher = createEnemyMiniPublisher({
       onDetail(id) {
@@ -1155,22 +1239,37 @@ async function startLive() {
       if (value === null) delete ui.data[key]; else ui.data[key] = value;
     }
     const keys = new Set(Object.keys(values));
+    if (keys.has('enemy_fast') || keys.has('enemy_skills_live') || keys.has('enemy_paths_live')) keys.add('enemies');
+    if (keys.has('enemy_buffs_live') || keys.has('enemy_global_buffs_live')) keys.add('enemy_detail');
     if (keys.has('garrison')) ui.garrisonCurrent = connected.has('modules');
-    if (keys.has('clock')) renderClock();
-    keys.delete('clock');
-    if (keys.size) {
-      render(keys);
-      if (keys.has('notifications')) showNotifications();
-      updatePolicies().catch(error => toast(error.message, 'error'));
+    if (keys.size === 1 && keys.has('clock')) {
+      renderClock();
+      return;
     }
-  }, {sessionTopics:['clock','stage_global','stage_map','stage_units'], onClock:publishClock,
+    render(keys);
+    if (keys.has('notifications')) showNotifications();
+    updatePolicies().catch(error => toast(error.message, 'error'));
+  }, {sessionTopics:['clock','enemies','enemy_fast',...enemyLiveFieldTopics,'stage_global','stage_map','stage_units'], onClock:publishClock,
     initialSession:ui.data.stage_global?.meta?.sessionId || ui.data.clock?.meta?.sessionId || null,
     initialOrder:ui.data.stage_global?.meta || ui.data.clock?.meta || null});
-  const sources = ['clock', 'modules'].map(channel => {
+  const channels = ['clock', 'modules', ...(ui.data.enemyFastStream ? ['enemy-fast'] : [])];
+  const sources = channels.map(channel => {
     let source, retry, closed=false;
+    let enabled = channel !== 'enemy-fast' || ui.data.captureEngines?.source === 'pc';
     const status = active => {
       if (active) connected.add(channel); else connected.delete(channel);
-      ui.connected = connected.size === 2;
+      ui.connected = connected.has('clock') && connected.has('modules');
+      if (channel === 'enemy-fast') {
+        if (!active) {
+          delete ui.data.enemy_fast;
+          for (const topic of enemyLiveFieldTopics) delete ui.data[topic];
+          miniFast = null;
+          enemyMiniPayload = projectMiniRoster(miniFull, miniFast);
+          enemyMiniPublisher?.publish();
+          render(new Set(['enemies','enemy_detail']));
+        }
+        return;
+      }
       if (channel === 'clock' && !active) currentClockSample = null;
       if (channel === 'modules' && !active && ui.garrisonCurrent) {
         ui.garrisonCurrent = false;
@@ -1195,6 +1294,7 @@ async function startLive() {
     const receive = event => {
       try {
         const message = JSON.parse(event.data);
+        if (channel === 'modules' && message?.topic === 'enemies') message.data = enemyMonitorSnapshot(message.data);
         if (!connected.has(channel) && source.readyState === EventSource.OPEN && typeof message?.topic === 'string') status(true);
         const clockReplay = channel === 'clock' && message?.topic === 'clock'
           && connected.has(channel) && currentClockSample === null;
@@ -1204,9 +1304,16 @@ async function startLive() {
           && (staleAttributeTopics.has(message?.topic) || (!ui.garrisonCurrent && message?.topic === 'garrison')
             || (!ui.adbCurrent && message?.topic === 'service')
             || (currentPcCheck === null && message?.topic === 'captureEngines'));
-        const accepted = updates.receive(channel, message, {allowReplay: allowReplay || clockReplay});
+        const fastReplay = channel === 'enemy-fast' && connected.has(channel) && miniFast == null;
+        const accepted = updates.receive(channel, message, {allowReplay: allowReplay || clockReplay || fastReplay});
         if (accepted && message.topic === 'enemies') {
-          enemyMiniPayload = message.data;
+          miniFull = message.data;
+          enemyMiniPayload = projectMiniRoster(miniFull, miniFast);
+          enemyMiniPublisher?.publish();
+        }
+        if (accepted && message.topic === 'enemy_fast') {
+          miniFast = message.data;
+          enemyMiniPayload = projectMiniRoster(miniFull, miniFast);
           enemyMiniPublisher?.publish();
         }
         if (accepted && ['clock','stage_global','stage_map','stage_units'].includes(message.topic)) {
@@ -1215,6 +1322,8 @@ async function startLive() {
               && enemyMiniPayload.meta.sessionId !== session) {
             enemyMiniPayload = {items:[], meta:{sessionId:session, policyGeneration:ui.policy.generation,
               collectionState:'waiting', reason:'session_changed'}};
+            miniFull = enemyMiniPayload;
+            miniFast = null;
             enemyMiniPublisher?.publish();
           }
         }
@@ -1230,7 +1339,7 @@ async function startLive() {
       }
     };
     function connect() {
-      if (closed) return;
+      if (closed || !enabled) return;
       source = new EventSource('/api/stream/' + channel+'?client='+encodeURIComponent(presentationClient));
       source.onopen = () => status(true);
       source.onmessage = receive;
@@ -1238,13 +1347,24 @@ async function startLive() {
         status(false);
         // HTTP 409/503 makes EventSource terminal, unlike a dropped socket.
         // Retry one connection at a time while the owner watcher can retire us.
-        if (source.readyState === 2 && !closed) {
+        if (source?.readyState === 2 && !closed && enabled) {
           source.close(); clearTimeout(retry); retry=setTimeout(connect,2000);
         }
       };
     }
+    if (channel === 'enemy-fast') setEnemyFastStream = value => {
+      if (value === enabled) return;
+      enabled = value;
+      if (enabled) connect();
+      else {
+        clearTimeout(retry);
+        source?.close();
+        source = null;
+        status(false);
+      }
+    };
     connect();
-    return {close(){closed=true;clearTimeout(retry);source.close();}};
+    return {close(){closed=true;clearTimeout(retry);source?.close();}};
   });
   // A small heartbeat releases stale web detail demand after an abandoned
   // tab. Transport failures do not retire healthy desktop or web consumers.
@@ -1276,7 +1396,7 @@ document.addEventListener("click", async event => {
     openEntityDetails('enemy',item,true);
     return;
   }
-  if (detail) { const kind = detail.dataset.detailKind; const item = ui.data[kind === "enemy" ? "enemies" : "characters"]?.items?.find(item => String(item.id) === detail.dataset.entity); openEntityDetails(kind,item); return; }
+  if (detail) { const kind = detail.dataset.detailKind; const item = entitySnapshot(kind)?.items?.find(item => String(item.id) === detail.dataset.entity); openEntityDetails(kind,item); return; }
   const button = event.target.closest("[data-action]"); if (button) action(button.dataset.action);
 });
 byId("field-search").oninput = renderPolicy;
@@ -1350,7 +1470,10 @@ async function saveProtocolTool(value) {
 for (const input of document.querySelectorAll('[data-protocol-tool]')) input.onchange = () => {
   if (input.checked) void saveProtocolTool(input.value);
 };
-for (const slot of document.querySelectorAll(".index-note")) slot.addEventListener("toggle", () => render());
+for (const slot of document.querySelectorAll(".index-note")) slot.addEventListener("toggle", () => {
+  if (slot.id === 'overview-enemies' && !slot.open) resetEnemyRefresh();
+  render();
+});
 for (const block of document.querySelectorAll(".raw-block")) {
   block.addEventListener("toggle", () => { if (block.open) render(); });
 }
