@@ -462,7 +462,7 @@ class WebUiServer:
                                 self.close_connection = True
                                 _LOG.exception("日志下载中断", extra={"code": "STORAGE.READ_FAILED",
                                                                    "evt": "webui.logs.download"})
-                    elif path in ("/api/docs/guide", "/api/docs/api"):
+                    elif path in ("/api/docs/guide", "/api/docs/api", "/api/docs/announcements"):
                         self._send(200, {"markdown": owner._docs(path.rsplit("/", 1)[1])})
                     elif path.startswith("/api/"):
                         self._send(404, {"error": "未知接口"})

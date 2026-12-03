@@ -421,14 +421,24 @@ function rawBlock(title, data) {
 /** Use text nodes for Markdown, so local docs cannot execute HTML or scripts. */
 function markdown(source) {
   const body = node("div", "doc-content");
+  function paragraph(text) {
+    const result = node("p");
+    let end = 0;
+    for (const match of text.matchAll(/\*\*([^*]+)\*\*|`([^`]+)`/g)) {
+      result.append(text.slice(end, match.index), node(match[1] === undefined ? "code" : "strong", "", match[1] ?? match[2]));
+      end = match.index + match[0].length;
+    }
+    result.append(text.slice(end));
+    return result;
+  }
   let code = null;
   for (const line of String(source).split(/\r?\n/)) {
     if (line.startsWith("```")) { if (code) { body.append(code); code = null; } else code = node("pre"); continue; }
     if (code) { code.textContent += line + "\n"; continue; }
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
     if (heading) body.append(node("h" + heading[1].length, "", heading[2]));
-    else if (/^\s*[-*]\s/.test(line)) body.append(node("p", "", "• " + line.replace(/^\s*[-*]\s/, "")));
-    else if (line.trim()) body.append(node("p", "", line));
+    else if (/^\s*[-*]\s/.test(line)) body.append(paragraph("• " + line.replace(/^\s*[-*]\s/, "")));
+    else if (line.trim()) body.append(paragraph(line));
   }
   if (code) body.append(code);
   return body;
@@ -1053,7 +1063,12 @@ async function action(name) {
     if (name === 'settings') return openSettings();
     if (name === 'logs' || name === 'diagnostics') return openSettings('logs');
     if (name === "ws-check") return runWsCheck();
-    if (name === "announcements") return openContent("公告", node("p", "empty-state", "暂无公告。"));
+    if (name === "announcements") {
+      const source = window.breezeDesktop
+        ? await window.breezeDesktop.dataTools("notes")
+        : (await api("/api/docs/announcements")).markdown;
+      return openContent("公告", source.trim() ? markdown(source) : node("p", "empty-state", "暂无公告。"));
+    }
     if (["guide", "api"].includes(name)) { const data = await api("/api/docs/" + name); return openContent(name === "guide" ? "使用教程" : "WS 接口说明", markdown(data.markdown)); }
     if (name === "adb") {
       if (captureOptions(ui.data)?.garrison_pc_only !== true) return openAdbDrawer();

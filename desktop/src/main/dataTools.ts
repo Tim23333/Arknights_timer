@@ -18,8 +18,13 @@ export function registerDataTools(origin: string, main: () => BrowserWindow | un
     }
     if (action === 'status') return { version:app.getVersion(), current:data.owned ? data.current : null,
       pending:data.pending && path.join(data.pending, '微风的工具包数据') };
+    if (action === 'notes') {
+      const name = 'RELEASE_NOTES_v' + app.getVersion() + '.md';
+      const dir = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), '..', 'docs');
+      return await readFile(path.join(dir, name), 'utf8');
+    }
     if (busy) throw new Error('请先完成当前操作。');
-    if (action !== 'open' && action !== 'migrate' && action !== 'notes' && action !== 'verify'
+    if (action !== 'open' && action !== 'migrate' && action !== 'verify'
         && action !== 'npcap-detect' && action !== 'npcap-install') {
       throw new Error('当前运行方式不支持此操作。');
     }
@@ -37,11 +42,6 @@ export function registerDataTools(origin: string, main: () => BrowserWindow | un
         const result = await dialog.showOpenDialog(win, {title:'选择存放工具包数据的位置', properties:['openDirectory','createDirectory']});
         if (!result.canceled) return await data.schedule(result.filePaths[0]);
         return;
-      }
-      if (action === 'notes') {
-        const name = 'RELEASE_NOTES_v' + app.getVersion() + '.md';
-        const dir = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), '..', 'docs');
-        return await readFile(path.join(dir, name), 'utf8');
       }
       if (action === 'verify') {
         const result = await dialog.showOpenDialog(win, {title:'选择附带发行清单的工具包 ZIP', properties:['openFile'],

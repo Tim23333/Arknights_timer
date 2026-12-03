@@ -25,6 +25,7 @@ from PySide6.QtCore import QSettings, QEvent, QTimer
 from backend import desktop_app
 from backend.app.services.webui_runtime import WebUiRuntime
 from backend.app.services.websocket_api import WebSocketApi
+from backend.app.version import VERSION_LABEL
 
 
 class SourceWatcherTests(unittest.TestCase):
@@ -603,11 +604,15 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertEqual(durations["info"], 222)
         self.assertEqual(durations["warn"], 12345)
 
-    def test_both_doc_sources_are_readable(self):
+    def test_builtin_docs_and_release_announcement_are_readable(self):
         self.assertIn("选择 ADB", self.request("api/docs/guide")["markdown"])
         doc = self.request("api/docs/api")["markdown"]
         self.assertIn("enemy.checkpoint_countdown", doc)
         self.assertIn("/v2/game", doc)
+        announcement = self.request("api/docs/announcements")["markdown"]
+        release_notes = Path(__file__).resolve().parents[1] / "docs" / f"RELEASE_NOTES_{VERSION_LABEL}.md"
+        self.assertTrue(announcement.strip())
+        self.assertEqual(announcement, release_notes.read_text(encoding="utf-8"))
 
     def test_queued_enemy_wake_cannot_restore_current_values_after_stop(self):
         # A Qt signal can already be queued when stop invalidates the source.

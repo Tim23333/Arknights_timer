@@ -15,11 +15,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot, Qt
 
+from ..desktop_paths import renderer_root
 from ..errors import BY_CODE, UiError, code_for_reason, code_of
 from ..field_policy import FIELD_REGISTRY, collection_record, project_snapshot
 from ..models.enemy import ENEMY_COLUMN_DEFS, format_column_value
 from ..models.character import CHARACTER_COLUMN_DEFS, format_character_column, build_character_overview
-from ..version import VERSION
+from ..version import VERSION, VERSION_LABEL
 from ..enemy_buff_descriptions import (
     describe_blackboard, buff_chinese_name, describe_active_buff,
     global_buff_chinese_name, describe_global_buff, describe_buff_def,
@@ -823,5 +824,9 @@ class WebUiRuntime(QObject):
         if name == "guide":
             path = self._root() / "docs" / "新手使用教程.md"
             return path.read_text(encoding="utf-8") if path.is_file() else "# 使用教程\n\n教程文件尚未安装。"
+        if name == "announcements":
+            directory = renderer_root().parent if getattr(sys, "frozen", False) else self._root() / "docs"
+            path = directory / f"RELEASE_NOTES_{VERSION_LABEL}.md"
+            return path.read_text(encoding="utf-8") if path.is_file() else ""
         from .websocket_docs import api_documentation
         return api_documentation()
