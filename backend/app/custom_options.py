@@ -23,9 +23,9 @@ TOAST_LEVELS: tuple[str, ...] = LEVELS
 
 DEFAULTS: dict[str, Any] = {
     "field_policy": {"version": 1, "fields": {}},
-    # 卫戍引擎统一管理协议生命周期，抓包方式与检测目标各自保存。
+    # 模拟器抓包偏好独立保存，PC 始终使用安全模式。
     "capture_engines": {"general_default": True, "garrison_default": False,
-                        "protocol_tool": "auto", "garrison_pc_only": False},
+                        "protocol_tool": "auto"},
     "auto_detect_stage_change": {
         "enabled": True,
     },
@@ -72,6 +72,7 @@ def load(path: str | Path | None = None) -> dict[str, Any]:
         invalid = [key for key in DEFAULTS if key in data and not isinstance(data[key], dict)]
         for key in invalid:
             del data[key]
+        data.get("capture_engines", {}).pop("garrison_pc_only", None)
         toast = data.get("toast", {})
         if "duration_ms" in toast:
             durations = toast["duration_ms"]

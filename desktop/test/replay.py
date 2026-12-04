@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 from backend.app.services.webui_preferences import WebUiPreferences
 from backend.app.services.webui_server import WebUiServer
 from backend.app.services.webui_stream import LatestStream
+from backend.app.version import VERSION
 
 
 def run(directory):
@@ -50,7 +51,8 @@ def run(directory):
                 streams["clock"].publish("clock", dict(sample))
 
     server = WebUiServer(
-        lambda: {"clock": dict(sample), "service": {}, "options": {}, "policyGeneration": 0, **metrics_state},
+        lambda: {"clock": dict(sample), "service": {}, "options": {}, "policyGeneration": 0,
+                 "version": VERSION, **metrics_state},
         lambda: policy,
         lambda *_: policy,
         command,

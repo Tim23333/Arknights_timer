@@ -1,69 +1,43 @@
-const pcCheckLifetimeMs = 8000;
-const pcChecks = new Map([
-  ['waiting_game', ['offline', '等待 Arknights.exe 启动']],
-  ['waiting_connection', ['pending', '已检测到 Arknights.exe，等待游戏建立连接']],
-  ['connected', ['online', '已核实 Arknights.exe 的 TCP 连接']],
-  ['ambiguous_target', ['pending', '游戏进程或连接归属不唯一，等待重新核查']],
-  ['discovery_unavailable', ['offline', '暂时无法读取系统进程或连接信息，将自动重试']],
-]);
-
-export function targetStatus(engines, service, {adbCurrent, pcCurrent, now = Date.now()}) {
-  if (engines?.garrison_pc_only !== true) {
-    const presence = adbCurrent ? service?.adb?.presence : null;
-    const caption = presence === 'device' ? '已连接'
-      : ['offline', 'absent'].includes(presence) ? '未连接' : '连接尚未确认';
-    return {label:'选择 ADB', tone:presence === 'device' ? 'online' : 'offline', caption:'ADB ' + caption};
+export function targetStatus(engines, service, {adbCurrent, pcCurrent}) {
+  if (engines?.source === 'pc') {
+    const status = pcCurrent ? engines.pc_capture : null;
+    const tone = ['current', 'waiting_battle'].includes(status?.state) ? 'online'
+      : ['waiting_game', 'read_failed', 'unsupported_layout', 'platform_unsupported'].includes(status?.state) ? 'offline' : 'pending';
+    return {label:'PC端', tone, caption:status?.message || '等待 PC 客户端状态'};
   }
-  const label = '选择PC端';
-  const check = pcCurrent ? engines.pc_check : null;
-  if (check?.state === 'disabled') return {label, tone:'idle', caption:'PC 端核查已关闭'};
-  if (!check || !pcChecks.has(check.state)) return {label, tone:'pending', caption:'等待 PC 客户端核查结果'};
-  const checked = check.checked_at_ms;
-  if (!Number.isSafeInteger(checked) || checked <= 0 || checked > now || now - checked >= pcCheckLifetimeMs) {
-    return {label, tone:'pending', caption:'PC 核查结果已失效，等待重新检测'};
-  }
-  const [tone, caption] = pcChecks.get(check.state);
-  return {label, tone, caption, expiresAt:checked + pcCheckLifetimeMs};
+  const presence = adbCurrent ? service?.adb?.presence : null;
+  const caption = presence === 'device' ? '已连接'
+    : ['offline', 'absent'].includes(presence) ? '未连接' : '连接尚未确认';
+  return {label:'模拟器', tone:presence === 'device' ? 'online' : 'offline', caption:'ADB ' + caption};
 }
 
-export function createPcReconnect(send, redraw) {
-  let pending = null;
-  let error = '';
-  function reset() {
-    if (pending) clearTimeout(pending.timer);
-    pending = null;
-    error = '';
-  }
-  return {
-    get busy() { return pending !== null; },
-    get error() { return error; },
-    reset,
-    observe(revision) {
-      if (pending?.revision != null && Number.isSafeInteger(revision) && revision >= pending.revision) reset();
-    },
-    async run() {
-      if (pending) return;
-      error = '';
-      const request = {revision:null, timer:setTimeout(() => {
-        reset();
-        error = '等待核验结果超时，请重试。';
-        redraw();
-      }, 15000)};
-      pending = request;
-      redraw();
-      try {
-        const reply = await send();
-        if (pending !== request) return;
-        if (reply?.accepted !== true || !Number.isSafeInteger(reply.revision) || reply.revision < 1) {
-          throw new Error('未能确认核验请求，请重试。');
-        }
-        request.revision = reply.revision;
-      } catch (failure) {
-        if (pending !== request) return;
-        reset();
-        error = failure.message || '核验请求失败，请重试。';
-      }
-      redraw();
-    },
-  };
+const pcStates = new Map([
+  ['scanning', ['正在扫描', '待确认']],
+  ['waiting_game', ['等待确认客户端', '待确认']],
+  ['authorizing', ['已发现客户端', '等待 Windows 确认']],
+  ['needs_authorization', ['已发现客户端', '需要只读授权']],
+  ['authorization_cancelled', ['已发现客户端', '只读授权已取消']],
+  ['authorization_timeout', ['已发现客户端', '只读授权已超时']],
+  ['authorization_ipc_failed', ['已发现客户端', '只读授权连接断开']],
+  ['waiting_battle', ['已连接', '已取得只读权限']],
+  ['current', ['已连接', '已取得只读权限']],
+  ['frame_inconsistent', ['已连接', '已取得只读权限']],
+  ['read_failed', ['读取中断，正在重试', '待确认']],
+  ['unsupported_layout', ['采集数据包不匹配', '待确认']],
+  ['platform_unsupported', ['需要 Windows x64', '待确认']],
+]);
+
+export function pcStatusDetails(status) {
+  const [connection, access] = pcStates.get(status?.state) ?? ['待确认', '待确认'];
+  return {connection, access};
+}
+
+export function pcClockStatus(state) {
+  if (state === 'waiting_battle') return '等待进入战斗';
+  if (state === 'waiting_game') return '等待 PC 客户端';
+  if (state === 'scanning') return '正在连接 PC 端';
+  if (state === 'authorizing' || state === 'needs_authorization' || state?.startsWith('authorization_')) return '等待只读授权';
+  if (state === 'unsupported_layout' || state === 'platform_unsupported') return 'PC 采集不兼容';
+  if (state === 'read_failed' || state === 'frame_inconsistent') return 'PC 读取中断';
+  return '游戏未链接';
 }

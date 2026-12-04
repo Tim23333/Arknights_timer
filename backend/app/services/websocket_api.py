@@ -646,13 +646,14 @@ class WebSocketApi:
                 meta["policyGeneration"] = policy.generation
                 self._publish(topic, data, force=True)
 
-    def invalidate_domains(self, topics: tuple[str, ...], reason: str) -> None:
+    def invalidate_domains(self, topics: tuple[str, ...], reason: str, *, latest_known_frame=None) -> None:
         """Stopping or switching a source cannot leave a current-looking last frame."""
         with self._lock:
             for topic in topics:
                 empty = {"items": []} if topic in {"enemies", "characters", "enemy_pathing", "enemy_detail", "character_detail"} else {}
                 self._publish(topic, {**empty, "meta": {"collectionState": "unavailable", "reason": reason,
-                              "sourceFrame": None, "latestKnownFrame": None}}, force=True)
+                              "code": code_for_reason(reason), "sourceFrame": None,
+                              "latestKnownFrame": latest_known_frame}}, force=True)
 
     @staticmethod
     def _project_topic(topic: str, data: Any, policy: Any, layer: str, *, masked: bool = False) -> Any:
@@ -1026,7 +1027,8 @@ class WebSocketApi:
             return expected_session == self._session_id and self._publish_timer_locked(cache, expected_session)
 
     def publish_pc_battle(self, sample, *, reason='', publish_stage=False, message='',
-                          policy_generation=None, domains=None, partial=False, clock_only=False) -> bool:
+                          policy_generation=None, domains=None, partial=False, clock_only=False,
+                          preserve_clock=False) -> bool:
         """Commit a native PC clock and its runtime fields through the shared policy."""
         with self._lock:
             generation = self._policy_provider().generation
@@ -1036,20 +1038,22 @@ class WebSocketApi:
             frame = sample.frame if sample is not None else None
             previous = self._source_snapshots.get('battle', {})
             previous_meta = previous.get('meta', {})
-            same_clock = (previous_meta.get('captureSource') == 'pc'
-                          and previous_meta.get('policyGeneration') == generation and previous.get('connected'))
-            latest = previous_meta.get('sourceFrame') if same_clock else None
+            same_context = (previous_meta.get('captureSource') == 'pc'
+                            and previous_meta.get('policyGeneration') == generation)
+            same_clock = same_context and previous.get('connected')
+            latest = previous_meta.get('latestKnownFrame') if same_context else None
             if clock_only and type(latest) is int and frame < latest:
                 return False
-            latest = max(latest, frame) if type(latest) is int and frame is not None else frame
+            if frame is not None:
+                latest = max(latest, frame) if type(latest) is int else frame
             meta = {'sessionId': self._session_id, 'policyGeneration': generation,
                     'sourceFrame': frame, 'latestKnownFrame': latest, 'sampledAt': now,
                     'collectionState': 'current' if sample is not None else 'unavailable',
-                    'reason': reason, 'captureSource': 'pc'}
+                    'reason': reason, 'code': code_for_reason(reason), 'captureSource': 'pc'}
             cache = {'policy_generation': generation, 'last_refresh': now, 'frame_count': frame,
                      'source': 'pc', 'connected': sample is not None, 'configured': sample is not None,
                      'game_time': sample.game_time if sample is not None else None, 'message': message,
-                     'collection_state': meta['collectionState'], 'reason': reason}
+                     'collection_state': meta['collectionState'], 'reason': reason, 'latest_known_frame': latest}
             runtime = {'fixed_frame': frame, 'latest_known_frame': frame, 'frame_end': frame,
                        'frame_consistent': True if sample is not None else None,
                        'state': sample.state if sample is not None else None,
@@ -1068,8 +1072,9 @@ class WebSocketApi:
             # Its independently accepted domains can still be published.
             skip_clock = (partial and not clock_only and sample is not None and same_clock
                           and (latest > frame or now - (previous.get('sampledAt') or 0) < .25))
-            published = skip_clock or self._publish_timer_locked(cache, self._session_id, battle,
-                refresh_stage_clock=not clock_only and (domains is None or sample is None))
+            keep_clock = preserve_clock and same_clock and sample is None
+            published = keep_clock or skip_clock or self._publish_timer_locked(cache, self._session_id, battle,
+                refresh_stage_clock=(clock_only and not same_clock) or (not clock_only and domains is None and sample is not None))
             if published:
                 if clock_only:
                     return True
@@ -1080,9 +1085,13 @@ class WebSocketApi:
                     stage = {'stage': {'levelId': sample.level_id}} if sample is not None else {}
                     self._publish('stage', {**stage, 'meta': meta}, force=sample is None)
                     if sample is None:
+                        self._pc_readings.clear()
                         self.invalidate_domains(('enemies', 'characters', 'enemy_pathing', 'enemy_detail',
                                                  'character_detail', 'deploy', 'rng',
-                                                 'stage_global', 'stage_map', 'stage_units'), reason)
+                                                 'stage_global', 'stage_map', 'stage_units'), reason,
+                                                latest_known_frame=latest)
+                        if keep_clock:
+                            self._refresh_global_clock(previous, self._policy_provider())
             return published
 
     def _publish_pc_domains(self, sample, domains, meta, *, partial=False):
@@ -1099,8 +1108,13 @@ class WebSocketApi:
                 self._pc_readings.clear()
                 self._pc_reading_generation = policy.generation
             retained = {'waves', 'enemy_spawn_plan', *(name for name, _ in stage_topics)}
-            self._pc_readings.update((name, {'sourceFrame': sample.frame, **copy.deepcopy(reading)})
-                                     for name, reading in domains.items() if name in retained)
+            for name, reading in domains.items():
+                if name not in retained:
+                    continue
+                record = {'sourceFrame': sample.frame, **copy.deepcopy(reading)}
+                if record.get('value') is None and record.get('reason'):
+                    record['sourceFrame'] = self._pc_readings.get(name, {}).get('sourceFrame')
+                self._pc_readings[name] = record
             cached = self._pc_readings
 
         def source_frame(reading):
@@ -1110,8 +1124,10 @@ class WebSocketApi:
             if reading.get('value') is not None:
                 frame = source_frame(reading)
                 return {**meta, 'frameConsistent': True, 'sourceFrame': frame, 'acceptedFrame': frame}
+            reason = reading.get('reason') or 'not_collected'
             return {**meta, 'collectionState': 'unavailable', 'sourceFrame': None,
-                    'frameConsistent': False, 'reason': reading.get('reason') or 'not_collected'}
+                    'frameConsistent': False, 'reason': reason,
+                    'code': code_for_reason(reason) or 'CAPTURE.SOURCE_UNAVAILABLE'}
 
         for topic, domain in (('enemies', 'enemy'), ('characters', 'character')):
             if partial and topic not in domains:
@@ -1201,7 +1217,7 @@ class WebSocketApi:
                                                    'static' if topic in ('map', 'mapId') else 'current',
                                                    'not_provided' if value is None else '', accepted_frame=accepted)
             elif reading.get('reason'):
-                records[field] = collection_record(None, latest, policy.generation,
+                records[field] = collection_record(reading.get('sourceFrame'), latest, policy.generation,
                                                    'unavailable', reading['reason'])
         wave_read = cached.get('waves', {})
         waves = wave_read.get('value') or {}
@@ -1221,7 +1237,7 @@ class WebSocketApi:
                 records[field] = collection_record(accepted, latest, policy.generation, 'current', reason,
                                                    accepted_frame=accepted)
             elif wave_read.get('reason'):
-                records[field] = collection_record(None, latest, policy.generation,
+                records[field] = collection_record(wave_read.get('sourceFrame'), latest, policy.generation,
                                                    'unavailable', wave_read['reason'])
         # Each PC read scope already passed its own frame fence. A mixed
         # aggregate carries per-field evidence and no shared runtime frame.
@@ -1307,7 +1323,8 @@ class WebSocketApi:
             "sampledAt": _safe(timer.get("last_refresh")),
             "message": _safe(timer.get("message")),
             "meta": {"sessionId": expected_session,
-                     "sourceFrame": timer.get("frame_count"), "latestKnownFrame": timer.get("frame_count"),
+                     "sourceFrame": timer.get("frame_count"),
+                     "latestKnownFrame": timer.get("latest_known_frame", timer.get("frame_count")),
                      "collectionState": timer.get("collection_state", "current"), "sampledAt": timer.get("last_refresh"),
                      "policyGeneration": timer.get("policy_generation", self._policy_provider().generation)},
         }
@@ -1318,19 +1335,22 @@ class WebSocketApi:
             return update.get(spec.paths[0]) is not None and (
                 spec.id in {'battle.connected', 'battle.configured', 'battle.message'} or clock_valid)
         update["fieldStates"] = {spec.id: collection_record(
-            timer.get("frame_count"), timer.get("frame_count"), policy.generation,
+            timer.get("frame_count"), update['meta']['latestKnownFrame'], policy.generation,
             "not_collected" if not policy.enabled(spec.id) else
             "current" if timer_value_valid(spec) else "unavailable",
-            "" if timer_value_valid(spec) else "timer_unavailable")
+            "" if timer_value_valid(spec) else timer.get('reason') or 'timer_unavailable')
             for spec in FIELD_REGISTRY.values() if spec.domain == "battle" and spec.group == "timer"}
         if runtime is not None:
             if not timer.get('connected'):
                 runtime['state'] = 'unavailable'
                 for field_id, record in runtime['fieldStates'].items():
                     if policy.enabled(field_id):
-                        record.update(collectionState='unavailable', reason=timer.get('reason', ''))
+                        reason = timer.get('reason', '')
+                        record.update(collectionState='unavailable', reason=reason, code=code_for_reason(reason),
+                                      latestKnownFrame=update['meta']['latestKnownFrame'])
             update = {**update, **runtime, 'fieldStates': {**update['fieldStates'], **runtime['fieldStates']}}
-            update['meta'].update(reason=timer.get('reason', ''), captureSource='pc')
+            reason = timer.get('reason', '')
+            update['meta'].update(reason=reason, code=code_for_reason(reason), captureSource='pc')
         self._merge_battle(update)
         if expected_session != self._session_id:
             return False

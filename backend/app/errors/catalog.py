@@ -17,7 +17,7 @@ SPECS: tuple[ErrorSpec, ...] = (
     ErrorSpec(
         code='ADB.ROOT_MISSING', domain='adb', severity='error', state='unavailable',
         label='请开启模拟器 Root', retryable=True, action='enable_adb_root',
-        hint='MuMu 设置里开启 Root 后，点「选择 ADB → 获取 Root」或重启模拟器；本工具不会自动重启 adbd。',
+        hint='MuMu 设置里开启 Root 后，点「模拟器 → 获取 Root」或重启模拟器；本工具不会自动重启 adbd。',
         public=True, docs=_DOC,
     ),
     ErrorSpec(
@@ -82,6 +82,31 @@ SPECS: tuple[ErrorSpec, ...] = (
         code='CAPTURE.NPCAP_MISSING', domain='capture', severity='warn', state='unavailable',
         label='未检测到 Npcap 驱动', action='install_npcap', public=True, docs=_DOC,
         hint='打开运行设置中的依赖管理，安装 Npcap 后重新检测。',
+    ),
+    ErrorSpec(
+        code='CAPTURE.PC_AUTH_REQUIRED', domain='capture', severity='warn', state='waiting',
+        label='请确认只读授权', action='authorize_pc', public=True, docs=_DOC,
+        hint='在 Windows 中确认提示。需要重新发起时切回模拟器，再切换到 PC 端。',
+    ),
+    ErrorSpec(
+        code='CAPTURE.PC_AUTH_CANCELLED', domain='capture', severity='warn', state='unavailable',
+        label='只读授权已取消', action='authorize_pc', public=True, docs=_DOC,
+        hint='切回模拟器，再切换到 PC 端重新发起授权。',
+    ),
+    ErrorSpec(
+        code='CAPTURE.PC_AUTH_TIMEOUT', domain='capture', severity='warn', state='unavailable',
+        label='只读授权已超时', action='authorize_pc', public=True, docs=_DOC,
+        hint='切回模拟器，再切换到 PC 端并及时确认 Windows 提示。',
+    ),
+    ErrorSpec(
+        code='CAPTURE.PC_AUTH_IPC_FAILED', domain='capture', severity='error', state='unavailable',
+        label='只读授权连接断开', action='authorize_pc', public=True, docs=_DOC,
+        hint='切回模拟器，再切换到 PC 端。持续失败时导出诊断包。',
+    ),
+    ErrorSpec(
+        code='CAPTURE.PC_PLATFORM_UNSUPPORTED', domain='capture', severity='error', state='unavailable',
+        label='请使用 Windows x64', retryable=False, action='switch_emulator', public=True, docs=_DOC,
+        hint='PC 端采集需要受支持的 Windows x64 环境。',
     ),
     ErrorSpec(
         code='CAPTURE.NPCAP_PERMISSION', domain='capture', severity='warn', state='unavailable',
@@ -279,6 +304,17 @@ LEGACY_REASONS: dict[str, str] = {
     'unsupported_layout': 'CONTRACT.UNSUPPORTED_BY_SOURCE',
     'unsupported_in_source': 'CONTRACT.UNSUPPORTED_BY_SOURCE',
     'not_provided': 'DATA.NOT_PROVIDED',
+    'pc_waiting_battle': 'CAPTURE.NOT_IN_MATCH',
+    'pc_authorizing': 'CAPTURE.PC_AUTH_REQUIRED',
+    'pc_needs_authorization': 'CAPTURE.PC_AUTH_REQUIRED',
+    'pc_authorization_cancelled': 'CAPTURE.PC_AUTH_CANCELLED',
+    'pc_authorization_timeout': 'CAPTURE.PC_AUTH_TIMEOUT',
+    'pc_authorization_ipc_failed': 'CAPTURE.PC_AUTH_IPC_FAILED',
+    'pc_platform_unsupported': 'CAPTURE.PC_PLATFORM_UNSUPPORTED',
+    'pc_read_failed': 'CAPTURE.READ_FAILED',
+    'pc_frame_inconsistent': 'CAPTURE.FRAME_INCONSISTENT',
+    'pc_unsupported_layout': 'DATA.OFFSETS_MISMATCH',
+    'pc_field_unverified': 'CAPTURE.SOURCE_UNAVAILABLE',
 }
 
 

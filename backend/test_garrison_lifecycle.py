@@ -31,17 +31,14 @@ def test_fast_start_skips_preparation_and_repeated_samples(notices):
     assert not update(notices, current(), 8)
 
 
-def test_host_discovery_and_detection_milestones_use_the_selected_target(notices):
-    pc = sample('waiting', 'waiting_game', source='pc_detection', target='pc')
-    assert 'PC' in update(notices, pc, protocol='waiting_game')
-    assert not update(notices, pc, 5, 'waiting_game')
-    message = update(notices, pc, 6, 'pc_connected')
-    assert '选择安全模式' in message and '卫戍实时协议' not in message
-    assert not update(notices, pc, 7, 'pc_connected')
-    notices.reset()
-    emulator = sample('locating', 'waiting_match', source='host_protocol', target='emulator')
-    assert '网卡' in update(notices, emulator, 1, 'waiting_match')
-    assert not update(notices, emulator, 6, 'waiting_match')
+@pytest.mark.parametrize(('target', 'display'), [('pc', 'PC 客户端'), ('emulator', '模拟器')])
+def test_host_discovery_milestones_use_the_selected_target(notices, target, display):
+    waiting = sample('waiting', 'waiting_game', source='host_protocol', target=target)
+    assert display in update(notices, waiting, protocol='waiting_game')
+    assert not update(notices, waiting, 5, 'waiting_game')
+    ready = sample('waiting', 'waiting_match', source='host_protocol', target=target)
+    assert '网卡' in update(notices, ready, 6, 'waiting_match')
+    assert not update(notices, ready, 7, 'waiting_match')
 
 
 def test_safe_capture_announces_only_a_verified_protocol_session(notices):
@@ -176,7 +173,7 @@ def test_manual_adb_selection_overrides_emulator_watch_and_only_fires_once(notic
     assert not update(notices, waiting, 30)
     required = sample('unavailable', 'read_failed', code='ADB.DEVICE_OFFLINE', manualSelectionRequired=True)
     assert notices.owns_error(required['meta'])
-    assert update(notices, required, 180) == '需要选择 ADB 设备\n点击「选择 ADB」连接模拟器。'
+    assert update(notices, required, 180) == '需要选择 ADB 设备\n点击「模拟器」选择 ADB 设备。'
     assert not update(notices, required, 210)
 
 

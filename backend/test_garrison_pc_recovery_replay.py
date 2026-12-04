@@ -37,7 +37,7 @@ def test_pc_r5_interruption_and_boss_results_share_one_archive(tmp_path, fault):
                           diagnostic=TimelineLogger(sink, 'pc-safe-replay').emit)
     seats = (0, 0, 0, 0)
     try:
-        capture.configure((True, True))
+        capture.configure('pc')
         adapter.send(frame(300, full(71, 5, 5, names=list('ABCD'), self_seat=1, damage=seats,
                                      accounts=('a1', 'b2', 'c3', 'd4'))))
         original = wait_for(lambda: capture.snapshot().get('captureSessionId'))

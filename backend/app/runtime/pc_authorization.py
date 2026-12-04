@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from ctypes import wintypes
 import json
+import logging
 import os
 from pathlib import PureWindowsPath
 import secrets
@@ -14,6 +15,10 @@ from tools.pc_memory import _image_path, query_process_image
 from .host_access import (READ_ACCESS, _PC_IMAGE, _PipeServer, _identity, _kernel, _launch_helper,
                           _read_signed, _same_identity, _send_signed, _signature,
                           close_handle, duplicate_handle)
+
+
+class PcAuthorizationDisconnected(OSError):
+    """The previously granted helper session can no longer supply a handle."""
 
 
 def _image_scope(value):
@@ -57,10 +62,15 @@ class PcReadAuthorization:
         self._sequence = 0
         self._scope = None
         self._state = 'idle'
+        self._failure_reason = None
 
     def status(self):
         with self._lock:
             return self._state
+
+    def failure_reason(self):
+        with self._lock:
+            return self._failure_reason
 
     def matches(self, image):
         with self._lock:
@@ -74,15 +84,31 @@ class PcReadAuthorization:
             if self._cancel.is_set() or self._state in ('pending', 'granted'):
                 return
             self._state = 'pending'
-            self._future = self._pool.submit(self._start, {**target, 'scope': 'pc-session', 'image': str(scope)}, scope)
+            self._failure_reason = None
+            try:
+                self._future = self._pool.submit(self._start, {**target, 'scope': 'pc-session', 'image': str(scope)}, scope)
+            except RuntimeError:
+                self._authorization_failed('authorization_ipc_failed')
+                logging.getLogger(__name__).exception('PC 授权任务启动失败', extra={
+                    'evt': 'runtime.pc.authorization', 'code': 'CAPTURE.PC_AUTH_IPC_FAILED'})
 
     def _start(self, target, scope):
         try:
             session = _connect(target, self._cancel)
-        except (OSError, ValueError, EOFError):
-            with self._lock:
-                if not self._cancel.is_set():
-                    self._state = 'error'
+        except TimeoutError:
+            self._authorization_failed('authorization_timeout')
+            return
+        except OSError as error:
+            reason = 'authorization_cancelled' if getattr(error, 'winerror', None) == 1223 else 'authorization_ipc_failed'
+            self._authorization_failed(reason)
+            return
+        except (ValueError, EOFError):
+            self._authorization_failed('authorization_ipc_failed')
+            return
+        except Exception:
+            self._authorization_failed('authorization_ipc_failed')
+            logging.getLogger(__name__).exception('PC 授权任务异常结束', extra={
+                'evt': 'runtime.pc.authorization', 'code': 'CAPTURE.PC_AUTH_IPC_FAILED'})
             return
         with self._lock:
             if self._cancel.is_set():
@@ -91,6 +117,12 @@ class PcReadAuthorization:
             self._session, self._scope = session, scope
             self._sequence = 0
             self._state = 'granted'
+
+    def _authorization_failed(self, reason):
+        with self._lock:
+            if not self._cancel.is_set():
+                self._state = 'error'
+                self._failure_reason = reason
 
     def open_process(self, target, image):
         """Called by the one PC capture worker. Return a caller-owned handle."""
@@ -124,10 +156,11 @@ class PcReadAuthorization:
         except (EOFError, OSError, ValueError) as error:
             with self._lock:
                 if self._session is session:
-                    connection.close()
                     self._session = None
-                    self._state = 'error'
-            raise OSError('PC 只读授权连接已断开') from error
+                    self._authorization_failed('authorization_timeout' if isinstance(error, TimeoutError)
+                                               else 'authorization_ipc_failed')
+                    connection.close()
+            raise PcAuthorizationDisconnected('PC 只读授权连接已断开') from error
         finally:
             if owned is not None:
                 close_handle(owned)
@@ -136,6 +169,8 @@ class PcReadAuthorization:
         with self._lock:
             if not self._cancel.is_set():
                 self._cancel.set()
+                self._state = 'idle'
+                self._failure_reason = None
                 if self._session is not None:
                     self._session[0].close()
                     self._session = None

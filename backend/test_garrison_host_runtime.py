@@ -71,7 +71,7 @@ def test_terminal_packet_before_first_publication_is_visible_and_archived(tmp_pa
     store = GarrisonReportStore(tmp_path)
     host = HostCapture(notify=lambda: None, report_store=store, source=adapter.source)
     try:
-        host.configure((True, False))
+        host.configure('emulator')
         wait_for(lambda: host.status_meta()['protocol_status'] == 'waiting_match')
         adapter.send(frame(300, full(101, 14, 6)) + frame(302, scene(14, 8)), flags=17)
         last = wait_for(lambda: host.snapshot().get('lastBattle'))
@@ -95,7 +95,7 @@ def test_socket_disappearance_with_another_pc_connection_still_open(tmp_path):
     reports = []
     host.record_operations = reports.append
     try:
-        host.configure((True, True))
+        host.configure('pc')
         adapter.send(frame(300, full(102, 14, 6)))
         wait_for(lambda: host.snapshot().get('status') == 'active')
         session = host.snapshot()['captureSessionId']
@@ -116,7 +116,7 @@ def test_pc_socket_replacement_keeps_both_boss_results_in_one_archive(tmp_path):
     store = GarrisonReportStore(tmp_path)
     host = HostCapture(notify=lambda: None, report_store=store, source=adapter.source)
     try:
-        host.configure((True, True))
+        host.configure('pc')
         adapter.send(frame(300, full(102, 14, 6)) + frame(302, scene(14, 7, (81, 19))))
         wait_for(lambda: host.snapshot().get('phase') == 7)
         match = host.snapshot()['captureSessionId']
@@ -144,7 +144,7 @@ def test_manual_pc_retry_reopens_missing_driver_and_recovers_parked_worker(monke
                        source=lambda pc: HostSource(pc, discover=adapter.discover, pcap_factory=driver))
     try:
         assert not host.request_pc_reconnect()
-        host.configure((True, True))
+        host.configure('pc')
         wait_for(lambda: host.status_meta()['protocol_status'] == 'worker_failed')
         assert host.request_pc_reconnect()
         wait_for(lambda: host.status_meta()['protocol_status'] == 'npcap_missing')
@@ -153,25 +153,11 @@ def test_manual_pc_retry_reopens_missing_driver_and_recovers_parked_worker(monke
         assert driver.call_count == 3
         assert set(adapter.requests) == {True}
         driver.side_effect = lambda: adapter
-        host.configure((True, False))
+        host.configure('emulator')
         assert not host.request_pc_reconnect()
     finally:
         wait_for(host.close)
     assert not host.request_pc_reconnect()
-
-
-def test_manual_pc_retry_in_detection_only_mode_keeps_capture_dormant():
-    detect = Mock(side_effect=[RuntimeError('probe stalled'), 'waiting_match'])
-    source = Mock(side_effect=AssertionError('unexpected capture'))
-    host = HostCapture(notify=lambda: None, report_store=None, source=source, detect=detect)
-    try:
-        host.configure((False, True))
-        wait_for(lambda: host.status_meta()['protocol_status'] == 'worker_failed')
-        assert host.request_pc_reconnect()
-        wait_for(lambda: host.status_meta()['protocol_status'] == 'pc_connected')
-        source.assert_not_called()
-    finally:
-        wait_for(host.close)
 
 
 def test_manual_pc_retry_rechecks_target_and_adapters_in_place_mid_battle(tmp_path, monkeypatch):
@@ -185,7 +171,7 @@ def test_manual_pc_retry_rechecks_target_and_adapters_in_place_mid_battle(tmp_pa
     store = GarrisonReportStore(tmp_path)
     host = HostCapture(notify=lambda: None, report_store=store, source=adapter.source)
     try:
-        host.configure((True, True))
+        host.configure('pc')
         adapter.send(frame(300, full(102, 14, 6)) + frame(302, scene(14, 7, (81, 19))))
         wait_for(lambda: host.snapshot().get('phase') == 7)
         match = host.snapshot()['captureSessionId']
@@ -204,7 +190,7 @@ def test_manual_pc_retry_rechecks_target_and_adapters_in_place_mid_battle(tmp_pa
     assert archive['rounds']['15']['boss_settlement'] == {'1': 33, '2': 67}
 
 
-def test_http_commands_persist_target_and_switch_capture_owners_without_polling_adb(monkeypatch):
+def test_http_global_source_switch_keeps_pc_and_emulator_safe_sessions_separate(monkeypatch):
     # Reuse the existing real localhost HTTP -> queued Qt command harness.
     from backend import test_webui_runtime as bridge
     from backend.app.services import webui_runtime
@@ -219,9 +205,7 @@ def test_http_commands_persist_target_and_switch_capture_owners_without_polling_
     window = harness.window
     host = window._host_garrison
     adapter = ReplayAdapter()
-    detect = Mock(return_value='waiting_match')
     monkeypatch.setattr(host, '_source', adapter.source)
-    monkeypatch.setattr(window._pc_check, '_detect', detect)
     select_device = Mock()
     monkeypatch.setattr(window._device_garrison, 'configure', select_device)
 
@@ -230,52 +214,47 @@ def test_http_commands_persist_target_and_switch_capture_owners_without_polling_
 
     try:
         setting('general', 'enabled', False)
-        setting('garrison', 'pc_only', True)
-        wait_for(lambda: window._pc_check.snapshot()['state'] == 'connected')
-        harness.runtime.refresh()
+        setting('protocol', 'tool', 'safe')
+        for action, params in (
+            ('capture-engine', {'engine': 'garrison', 'key': 'pc_only', 'value': True}),
+            ('pc-reconnect', {}),
+            ('garrison-reconnect', {}),
+        ):
+            with pytest.raises(HTTPError) as rejected:
+                harness.adb_command(action, **params)
+            assert rejected.value.code == 400
+            rejected.value.close()
+        assert harness.adb_command('capture-source', source='pc')['source'] == 'pc'
         passive = harness.request('api/state')['captureEngines']
         assert not passive['garrison_enabled']
-        assert passive['pc_check']['state'] == 'connected'
-        assert passive['pc_check']['checked_at_ms'] > 0
-        passive_retry = harness.adb_command('pc-reconnect')
-        assert passive_retry['accepted']
-        assert wait_for(lambda: window._pc_check.snapshot()['state'] == 'connected')
-        assert window._pc_check.snapshot()['revision'] == passive_retry['revision']
-        assert not window._garrison_enabled and not adapter.requests
+        assert passive['source'] == 'pc' and passive['protocol_tool'] == 'safe'
+        assert passive['pc_capture']['state'] != 'idle'
+        assert {'garrison_pc_only', 'pc_check'}.isdisjoint(passive)
+        assert not adapter.requests
+        with pytest.raises(HTTPError) as rejected:
+            harness.adb_command('garrison-reconnect')
+        assert rejected.value.code == 400
+        rejected.value.close()
         setting('garrison', 'enabled', True)
-        wait_for(lambda: host.status_meta()['protocol_status'] == 'pc_connected', pump=harness.app.processEvents)
-        assert detect.called and not adapter.requests
-        # Even with a previously selected emulator, passive PC detection is independent.
         memory = window._enemy_reader.mc
         monkeypatch.setattr(memory, 'adb_path', 'D:/offline/saved-adb.exe')
         monkeypatch.setattr(memory, 'adb_serial', '127.0.0.1:11111')
         harness.runtime.refresh()
         state = harness.request('api/state')
-        assert state['captureEngines']['garrison_pc_only'] is True
         assert state['garrison']['meta']['target'] == 'pc'
         assert probe.call_count == 0
-        setting('protocol', 'tool', 'safe')
         adapter.send(frame(300, full(103, 8, 3)))
         wait_for(lambda: host.snapshot().get('status') == 'active', pump=harness.app.processEvents)
         first = host.snapshot()['captureSessionId']
         harness.runtime.refresh()
         state = harness.request('api/state')
         assert state['captureEngines']['protocol_tool'] == 'safe'
-        assert state['captureEngines']['pc_check']['state'] == 'connected'
         assert state['garrison']['betaReport']['capture']['source'] == 'host_protocol'
-        active_retry = harness.adb_command('pc-reconnect')
-        assert active_retry['revision'] > passive_retry['revision']
+        assert harness.adb_command('garrison-reconnect')['accepted']
         assert host.snapshot()['captureSessionId'] == first
         assert set(adapter.requests) == {True}
         assert all(call.args == (None,) for call in select_device.call_args_list)
-        setting('garrison', 'pc_only', False)
-        with pytest.raises(HTTPError) as rejected:
-            harness.adb_command('pc-reconnect')
-        assert rejected.value.code == 400
-        rejected.value.close()
-        harness.runtime.refresh()
-        assert harness.request('api/state')['captureEngines']['pc_check'] == {
-            'state': 'disabled', 'checked_at_ms': 0, 'revision': 0}
+        assert harness.adb_command('capture-source', source='emulator')['source'] == 'emulator'
         wait_for(lambda: False in adapter.requests, pump=harness.app.processEvents)
         adapter.send(frame(302, scene(9, 3)))
         assert host.snapshot().get('captureSessionId') is None
@@ -285,15 +264,14 @@ def test_http_commands_persist_target_and_switch_capture_owners_without_polling_
         assert host.snapshot()['meta']['target'] == 'emulator'
         setting('garrison', 'enabled', False)
         assert host.snapshot()['status'] == 'disabled'
-        assert window._custom_options.get('capture_engines')['garrison_pc_only'] is False
         assert window._custom_options.get('capture_engines')['protocol_tool'] == 'safe'
     finally:
-        window._pc_check.set_enabled(False)
         wait_for(host.close, pump=harness.app.processEvents)
         harness.tearDown()
 
 
-def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch):
+@pytest.mark.parametrize('emulator_tool', ['auto', 'builtin'])
+def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch, emulator_tool):
     from backend import test_webui_runtime as bridge
     from backend.app.services import webui_runtime
 
@@ -306,8 +284,8 @@ def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch
     host = window._host_garrison
     adapter = ReplayAdapter()
     monkeypatch.setattr(host, '_source', adapter.source)
-    monkeypatch.setattr(window._pc_check, '_detect', lambda: 'waiting_match')
-    monkeypatch.setattr(window._device_garrison, 'enable_protocol', Mock())
+    device_protocol = Mock()
+    monkeypatch.setattr(window._device_garrison, 'enable_protocol', device_protocol)
     device_config = Mock()
     monkeypatch.setattr(window._device_garrison, 'configure', device_config)
     restart = Mock()
@@ -318,6 +296,7 @@ def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch
     discover = Mock()
     monkeypatch.setattr(memory, 'resume_adb_discovery', discover)
     try:
+        assert harness.adb_command('capture-engine', engine='protocol', key='tool', value=emulator_tool)['accepted']
         prior = api.session_id
         assert api.publish_timer({'connected': True, 'game_time': 2, 'frame_count': 60})
         assert harness.request('api/state')['clock']['fixedFrame'] == 60
@@ -333,7 +312,7 @@ def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch
         state = harness.request('api/state')
         engines = state['captureEngines']
         assert engines['source'] == 'pc' and not engines['general_enabled']
-        assert engines['garrison_pc_only'] and engines['protocol_tool'] == 'safe'
+        assert engines['protocol_tool'] == 'safe'
         assert 'fixedFrame' not in state['clock']
         assert window._provider.peek_frame_count() is None
         for action, params in (
@@ -341,6 +320,7 @@ def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch
             ('rng-scan', {}), ('stage-export', {}), ('adb-root', {}),
             ('manual-addressing', {'operation': 'start'}),
             ('capture-engine', {'engine': 'general', 'key': 'enabled', 'value': True}),
+            ('capture-engine', {'engine': 'protocol', 'key': 'tool', 'value': 'auto'}),
         ):
             with pytest.raises(HTTPError) as rejected:
                 harness.adb_command(action, **params)
@@ -358,21 +338,19 @@ def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch
 
         assert harness.adb_command('capture-source', source='emulator')['source'] == 'emulator'
         restored = harness.request('api/state')['captureEngines']
-        assert restored['general_enabled'] and not restored['garrison_pc_only']
-        assert restored['protocol_tool'] == before['protocol_tool']
+        assert restored['general_enabled'] and restored['source'] == 'emulator'
+        assert restored['protocol_tool'] == before['protocol_tool'] == emulator_tool
         restart.assert_called_once()
         device_config.assert_called_with((memory.adb_path, memory.adb_serial))
+        device_protocol.assert_called_with(True, tool=emulator_tool)
     finally:
-        window._pc_check.set_enabled(False)
         wait_for(host.close, pump=harness.app.processEvents)
         harness.tearDown()
 
 
-@pytest.mark.parametrize(('tool', 'pc', 'resume'), [
-    ('safe', False, 'general'), ('safe', False, 'device'), ('auto', True, 'general'), ('auto', True, 'device'),
-])
+@pytest.mark.parametrize('resume', ['general', 'device'])
 def test_host_only_cold_start_preserves_adb_selection_until_a_device_engine_needs_it(
-        tmp_path, monkeypatch, tool, pc, resume):
+        tmp_path, monkeypatch, resume):
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
     from backend import desktop_app
@@ -383,7 +361,7 @@ def test_host_only_cold_start_preserves_adb_selection_until_a_device_engine_need
     app = QApplication.instance() or QApplication([])
     options = desktop_app.CustomOptions(tmp_path / 'options.json')
     options.replace_section('capture_engines', {'general_default': False, 'garrison_default': True,
-                            'protocol_default': False, 'protocol_tool': tool, 'garrison_pc_only': pc})
+                                               'protocol_tool': 'safe'})
     settings = QSettings(str(tmp_path / 'qt.ini'), QSettings.Format.IniFormat)
     saved = str(tmp_path / 'previous-install' / 'adb.exe')
     current = str(tmp_path / 'current-adb.exe')
@@ -408,12 +386,11 @@ def test_host_only_cold_start_preserves_adb_selection_until_a_device_engine_need
         connect.assert_not_called()
         memory = runtime._enemy_reader.mc
         assert (memory.adb_path, memory.adb_serial) == (saved, 'saved-serial')
-        host_config.assert_called_with((tool == 'safe', pc))
+        host_config.assert_called_with('emulator')
         if resume == 'general':
             runtime._set_engine_enabled('general', True)
             runtime._set_engine_enabled('general', True)
         else:
-            runtime._custom_options.set('capture_engines', 'garrison_pc_only', False)
             runtime._set_protocol_tool('auto')
             runtime._sync_garrison_device()
             device_config.assert_called_with((current, 'saved-serial'))

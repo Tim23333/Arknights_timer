@@ -21,7 +21,13 @@ test('positions follow decimal settings and fitted or dragged widths survive col
     // Keep decorative animation callbacks out of the data-mutation assertion.
     const context=await browser.newContext({viewport:{width:1280,height:860},reducedMotion:'reduce'}),errors=[];
     const main=await context.newPage();main.setDefaultTimeout(7000);main.on('pageerror',error=>errors.push(error.message));
-    await main.goto(url);await main.locator('#overview-enemies > summary').click();
+    await main.goto(url);
+    const globalSummary=main.locator('#overview-global > summary');
+    const realPlayTime=main.locator('#overview-global #global-real-time');
+    await globalSummary.click();
+    await realPlayTime.filter({hasText:'00:25.00'}).waitFor();
+    await globalSummary.click();
+    await main.locator('#overview-enemies > summary').click();
     await main.waitForFunction(()=>document.querySelector('#enemy-table tbody tr td')?.textContent==='1').catch(async error=>{
       console.log(JSON.stringify({errors,table:await main.locator('#enemy-table').innerHTML(),text:(await main.locator('body').innerText()).slice(-1800)}));throw error;
     });
@@ -86,14 +92,15 @@ test('positions follow decimal settings and fitted or dragged widths survive col
         const target=record.target.nodeType===Node.ELEMENT_NODE?record.target:record.target.parentElement;
         return [record.type,target?.id||target?.className||target?.nodeName,record.attributeName];
       })));
-      for(const selector of ['.topbar','.overview-heading','.pc-overview-heading','#module-characters','#settings-general']){
+      for(const selector of ['.topbar','.overview-heading','#overview-global > summary','#module-characters','#settings-general']){
         observer.observe(document.querySelector(selector),{attributes:true,childList:true,characterData:true,subtree:true});
       }
     });
     const publish=async(frame,state='current')=>{
       child.stdin.write(`frame ${frame} ${state}\n`);
       assert.equal((await read()).frame,frame);
-      await main.waitForFunction(value=>document.getElementById('pc-battle-frame').textContent===String(value),frame);
+      await main.waitForFunction(value=>document.getElementById('global-frame').textContent===`逻辑帧 ${value}`,frame);
+      assert.equal(await realPlayTime.textContent(),`00:${(frame / 4).toFixed(2)}`);
     };
     for (const frame of [101,102,103]) {
       await publish(frame, frame % 2 ? 'with-plan' : 'current');
@@ -128,6 +135,8 @@ test('positions follow decimal settings and fitted or dragged widths survive col
     await main.waitForFunction(()=>document.querySelector('#enemy-table td[data-column-key=hp]').textContent==='108');
     assert.equal(await main.locator('#enemy-meta [aria-label="来源帧"]').textContent(),'108');
     assert.equal(await enemyTable.getByText(pendingName).count(),0);
+    child.stdin.write('clock-unavailable\n');
+    await main.waitForFunction(()=>document.getElementById('global-real-time').textContent==='—');
     await main.screenshot({path:path.join(directory,'main-after-mini-reset.png')});
     await mini.close();await main.close();assert.deepEqual(errors,[]);
     console.log(JSON.stringify({counts,checks:'coordinate precision, width and order; live PC updates retain rows and scroll; scheduler rows stay out of main/mini until a real entity spawns'}));

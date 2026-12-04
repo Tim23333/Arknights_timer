@@ -48,7 +48,7 @@ def run(directory):
     character = {"meta": meta, "items": [{"id": "operator", "name": "合成干员", "kind": "operator",
         "position": {"x": 1, "y": 2, "row": 2, "col": 1},
         "fieldStates": {"character.pos": {"collectionState": "current", "sourceFrame": 100}}}]}
-    clock = {"fixedFrame": 100, "gameTime": 100 / 30, "connected": True,
+    clock = {"fixedFrame": 100, "gameTime": 100 / 30, "realPlayTime": 25, "connected": True,
              "meta": {**meta, "captureSource": "pc"}}
     engines = {"source": "pc", "general_enabled": True, "garrison_enabled": False,
                "pc_capture": {"state": "current", "message": "已读取 PC 战斗数据"}}
@@ -99,11 +99,15 @@ def run(directory):
                         rows.insert(1, spawned)
                     enemies = {"items": rows, "meta": sample_meta}
                 streams["clock"].publish("clock", {**clock, "fixedFrame": frame,
-                    "gameTime": frame / 30, "meta": {**clock["meta"], **sample_meta}})
+                    "gameTime": frame / 30, "realPlayTime": frame / 4,
+                    "meta": {**clock["meta"], **sample_meta}})
                 streams["modules"].publish("enemies", enemies)
                 streams["modules"].publish("captureEngines", {**engines,
                     "pc_capture": {**engines["pc_capture"], "metrics": {"samples": frame}}})
                 print(json.dumps({"frame": frame}), flush=True)
+            elif command == "clock-unavailable":
+                streams["clock"].publish("clock", {"connected": False, "meta": {
+                    **clock["meta"], "sourceFrame": None, "collectionState": "unavailable"}})
             elif command == "close":
                 break
     finally:

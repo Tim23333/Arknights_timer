@@ -7,7 +7,7 @@ from time import monotonic
 
 from .garrison_archive_writer import ArchiveWriter
 from .garrison_host_session import HostSession
-from .garrison_host_source import HostSource, SourceLoss, detect_pc_status
+from .garrison_host_source import HostSource, SourceLoss
 from .garrison_message_rate import HostMessageRate
 
 
@@ -21,9 +21,9 @@ _INTENTIONAL_STOPS = {'capture_reconfigured', 'capture_disabled', 'application_c
 class HostCapture:
     """One reader at a time, including during mode changes and shutdown."""
 
-    def __init__(self, *, notify, report_store, source=HostSource, detect=detect_pc_status, diagnostic=None):
+    def __init__(self, *, notify, report_store, source=HostSource, diagnostic=None):
         self.report_store = report_store
-        self._notify, self._source, self._detect = notify, source, detect
+        self._notify, self._source = notify, source
         self._diagnostic = diagnostic
         self.record_operations = None
         self._message_rate = HostMessageRate(self._record_operations)
@@ -77,9 +77,7 @@ class HostCapture:
             self._notify()
 
     def _source_meta(self):
-        safe, pc = self._config
-        return {'source': 'host_protocol' if safe else 'pc_detection',
-                'target': 'pc' if pc else 'emulator'}
+        return {'source': 'host_protocol', 'target': self._config}
 
     def _waiting(self, status):
         source = self._source_meta()
@@ -133,7 +131,7 @@ class HostCapture:
         if self._session is None:
             return
         active = self._view if self._status == 'capturing' else None
-        preserve = bool(self._config and self._config[1] and loss.preserve_transport)
+        preserve = self._config == 'pc' and loss.preserve_transport
         try:
             active = self._session.snapshot()
             self._session.reset(loss.reason, preserve_transport=preserve)
@@ -152,8 +150,8 @@ class HostCapture:
         finally:
             self._log_reset(loss, active, preserve)
 
-    def configure(self, config, *, stop_reason='capture_disabled'):
-        """config is (capture_packets, pc_only), or None when dormant."""
+    def configure(self, config: str | None, *, stop_reason='capture_disabled'):
+        """Use the PC or emulator target, or stop when the source is None."""
         with self._lock:
             if self._closed or config == self._config:
                 return
@@ -161,7 +159,7 @@ class HostCapture:
                 self._stop.set()
                 self._refresh.set()
             self._reset_session(SourceLoss(stop_reason if config is None else 'capture_reconfigured'))
-            if (self._config == (True, True) and self._session is not None and self._last_battle
+            if (self._config == 'pc' and self._session is not None and self._last_battle
                     and not self._last_battle['finished']):
                 # reset() cleared every decoder. A new owned FULL_STATE must prove the
                 # match and roster before this report can be published as active again.
@@ -173,7 +171,7 @@ class HostCapture:
             if config is None:
                 self._publish({'status': 'disabled', 'meta': {'collectionState': 'disabled'}}, 'disabled')
                 return
-            if config == (True, True) and self._parked_pc is not None:
+            if config == 'pc' and self._parked_pc is not None:
                 self._session, self._last_battle = self._parked_pc
                 self._parked_pc = None
                 last = self._last_battle
@@ -192,7 +190,7 @@ class HostCapture:
     def request_pc_reconnect(self) -> bool:
         """Wake only the current PC reader; keep its sockets and session if still valid."""
         with self._lock:
-            if self._closed or self._config is None or not self._config[1]:
+            if self._closed or self._config != 'pc':
                 return False
             self._refresh.set()
             return True
@@ -204,21 +202,12 @@ class HostCapture:
                 if self._config is None or self._closed:
                     self._thread = None
                     return
-                safe, pc = self._config
+                pc = self._config == 'pc'
                 stop, refresh = self._stop, self._refresh
                 refresh.clear()
             started = monotonic()
             try:
-                if safe:
-                    self._capture(pc, stop, refresh)
-                else:
-                    while not stop.is_set():
-                        refresh.clear()
-                        if stop.is_set():
-                            break
-                        state = self._detect()
-                        self._on_status(stop, 'pc_connected' if state == 'waiting_match' else state)
-                        refresh.wait(1.)
+                self._capture(pc, stop, refresh)
             except Exception as exc:
                 if not stop.is_set():
                     _LOG.exception('卫戍主机采集线程异常', extra={
@@ -227,7 +216,7 @@ class HostCapture:
                         if not stop.is_set():
                             self._reset_session(SourceLoss('worker_failed', exception_type=type(exc).__name__))
                             self._waiting('worker_failed')
-                    if safe and pc:
+                    if pc:
                         if monotonic() - started >= 30.:
                             retry_delay = 1.
                         refresh.wait(retry_delay)

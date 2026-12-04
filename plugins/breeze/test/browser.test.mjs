@@ -72,7 +72,6 @@ test('browser mounts the mature companion independently, forwards clock samples,
         window[cancelName] = id => { effects[setName].delete(id); cancel(id); };
       }
       localStorage.setItem('timeline.whale.imported','1');
-      localStorage.setItem('timeline.pet.floatingClock',JSON.stringify({enabled:true,width:220,x:100,y:80}));
       window.pluginEvents = [];
       const module = await import('/plugins/breeze/src/index.mjs');
       window.plugin = module.createBreezePlugin({host:{desktop:true,
@@ -88,6 +87,8 @@ test('browser mounts the mature companion independently, forwards clock samples,
           if (url.endsWith('/roles.json')) return {ok:true,roles:[{id:'default',name:'小微风',builtin:true}]};
           if (url.endsWith('/audio.json')) return {ok:true,groups:[{id:'duck',name:'小黄鸭',press:'',release:''}],fragments:[]};
           if (url.endsWith('/bubble.json')) return {ok:true,config:null};
+          if (url.endsWith('/about.json')) return {ok:true,widgetVersion:'0.4.2',timelineVersion:'3.6.4',
+            runtime:'fixture',platform:'Windows',storage:'data/art/library.sqlite3'};
           if (url.endsWith('/size.json')) return {scale:1,sound:false,version:'0.4.2',versionLabel:'Timeline'};
           return {ok:true};
         },
@@ -102,6 +103,16 @@ test('browser mounts the mature companion independently, forwards clock samples,
     await page.evaluate(() => document.querySelector('.dshwv-timeline-settings').click());
     assert.equal(await page.evaluate(() => pluginEvents.filter(item => item[0] === 'workbench').length),1);
     await page.evaluate(() => document.querySelector('[aria-label="桌宠设置"]').click());
+    const clockToggle = page.getByRole('switch',{name:'显示独立时钟'});
+    assert.equal(await clockToggle.isChecked(),true);
+    await clockToggle.uncheck();
+    await page.locator('.pet-floating-clock').waitFor({state:'hidden'});
+    await page.getByRole('button',{name:'关于与自检'}).click();
+    const about = page.getByRole('region',{name:'关于与自检'});
+    await about.getByRole('button',{name:/自检.*通过/}).waitFor();
+    assert.equal(await about.getByRole('link').count(),0);
+    assert.equal(await about.getByRole('button',{name:'复制以上全部信息'}).count(),0);
+    await page.getByRole('button',{name:'返回桌宠设置'}).click();
     await page.getByRole('button',{name:'自定义',exact:true}).click();
     await page.locator('.dshwv-snapmask[data-state="open"]').waitFor({state:'visible'});
     // This also exercises timers and global listeners created by the full editor runtime.
@@ -115,8 +126,13 @@ test('browser mounts the mature companion independently, forwards clock samples,
       layoutHidden:document.querySelector('#pet-layout-transfer').hidden,
       clockSaved:JSON.parse(localStorage.getItem('timeline.pet.floatingClock')).enabled,
     }));
-    assert.deepEqual(released,{roots:0,owned:[],listeners:[],timers:[0,0,0],layoutParent:'host',layoutHidden:true,clockSaved:true});
-    await page.evaluate(async () => { await plugin.mount(); plugin.pet.updateClock({source:'',time:'02:00.000',frame:'3600'}); });
+    assert.deepEqual(released,{roots:0,owned:[],listeners:[],timers:[0,0,0],layoutParent:'host',layoutHidden:true,clockSaved:false});
+    await page.evaluate(() => plugin.mount());
+    await page.locator('.pet-floating-clock').waitFor({state:'hidden'});
+    await page.evaluate(() => document.querySelector('[aria-label="桌宠设置"]').click());
+    assert.equal(await clockToggle.isChecked(),false);
+    await clockToggle.check();
+    await page.evaluate(() => plugin.pet.updateClock({source:'',time:'02:00.000',frame:'3600'}));
     await page.locator('.pet-floating-clock strong').filter({hasText:'02:00.000'}).waitFor();
     await page.evaluate(() => plugin.unmount());
     assert.deepEqual(errors,[]);

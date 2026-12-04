@@ -40,6 +40,11 @@ meta.collectionState（waiting / unavailable / not_collected / historical）
 | `CAPTURE.SOURCE_UNAVAILABLE` | unavailable | 是 | 字段级来源不可用 | 无需操作 | 字段状态表 |
 | `CAPTURE.NPCAP_MISSING` | unavailable | 是 | 安全模式未检测到 Npcap | 在「运行设置 → 依赖管理」安装 Npcap | 检测驱动状态 |
 | `CAPTURE.NPCAP_PERMISSION` | unavailable | 是 | Npcap 网卡访问受限 | 检查驱动访问权限 | 运行设置 |
+| `CAPTURE.PC_AUTH_REQUIRED` | waiting | 是 | PC 读取需要用户确认 Windows 只读授权 | 确认系统提示，或切回模拟器后再切换至 PC 端 | `capture.pc.state` |
+| `CAPTURE.PC_AUTH_CANCELLED` | unavailable | 是 | 用户取消 Windows 只读授权 | 切回模拟器后再切换至 PC 端 | `capture.pc.state` |
+| `CAPTURE.PC_AUTH_TIMEOUT` | unavailable | 是 | 只读授权助手或通道等待超时 | 重新切换至 PC 端并确认 Windows 提示 | `capture.pc.state` |
+| `CAPTURE.PC_AUTH_IPC_FAILED` | unavailable | 是 | PC 只读授权助手启动失败或连接已断开 | 重新切换至 PC 端，持续失败时导出诊断包 | `runtime.pc.authorization`、`capture.pc.state` |
+| `CAPTURE.PC_PLATFORM_UNSUPPORTED` | unavailable | 是 | 当前运行环境不支持 PC 采集 | 使用 Windows x64 或切换至模拟器 | `capture.pc.state` |
 | `CAPTURE.NOT_COLLECTED` | not_collected | 是 | 字段未启用采集 | 在字段策略中启用 | 字段策略面板 |
 | `CAPTURE.DETAIL_READ_FAILED` | unavailable | 是 | 详情读取失败（主表不受影响） | 无需操作 | — |
 | `CAPTURE.SOURCE_STOPPED` | unavailable | 是 | 引擎或采集已停止 | 重新启用 | 运行设置 |
@@ -94,6 +99,11 @@ meta.collectionState（waiting / unavailable / not_collected / historical）
   被抑制的条数在下一条的 `ctx.suppressed` 中报告。
 - `info`：生命周期迁移（进局、换局、引擎启停），只在状态变化时写。
 - `debug` / `trace`：默认关闭，`TIMELINE_LOG_LEVEL=debug|trace` 打开。
+
+`capture.source_changed` 在客户端模式切换生效后记录前后来源及来源代际，并触发一次切换气泡。
+`capture.pc.state` 记录 PC 状态迁移，包含采集代际、战局会话、字段策略代际、最近有效帧及失败范围。
+`capture.pc.scope` 记录独立字段读取失效与恢复。
+帧守卫连续拒绝时，用单调时间给主采集保留 1 秒恢复窗口。到期后将失败范围标记为不可用，仍通过校验的独立时钟可以继续发布。
 
 每个会话的 JSONL 达到 8 MiB 时轮转，另保留 3 个备份。整个日志目录的诊断文件共用 **300 MB（300,000,000 字节）**。后端启动时先清理最后写入已超过 7 天的历史文件，再执行容量检查。运行中追加日志、生成文本或 ZIP，以及 Electron 离线写入备用日志时也会检查容量。
 

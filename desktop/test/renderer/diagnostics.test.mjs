@@ -93,16 +93,17 @@ test('protocol worker pause is labeled in archived and live metadata and older c
   assert.equal(Object.fromEntries(captureDetails({capture:{protocol_status:'waiting_game'}}))['协议错误码'],undefined);
 });
 
-test('host statuses distinguish discovery, connected detection, capture and driver failures', async () => {
+test('host statuses distinguish discovery, waiting for a match, capture and driver failures', async () => {
   const {protocolStateText, deviceFallbackSource} = await import('../../src/renderer/features/garrison/protocol.mjs');
-  const pc = {garrison_enabled:true, protocol_enabled:true, protocol_tool:'safe', garrison_pc_only:true};
+  const pc = {source:'pc', garrison_enabled:true, protocol_enabled:true, protocol_tool:'safe'};
   assert.match(protocolStateText({...pc,protocol_status:'waiting_game'}),/PC/);
   assert.match(protocolStateText({...pc,protocol_status:'npcap_missing'}),/Npcap/);
-  assert.match(protocolStateText({...pc,protocol_status:'pc_connected',protocol_tool:'builtin'}),/PC.*已连接/);
+  assert.match(protocolStateText({...pc,protocol_status:'waiting_match'}),/PC.*等待对局/);
+  assert.match(protocolStateText({...pc,source:'emulator',protocol_status:'waiting_match'}),/模拟器.*等待对局/);
   assert.match(protocolStateText({...pc,protocol_status:'capturing'}),/采集/);
   assert.equal(deviceFallbackSource({...pc,protocol_status:'capture_unavailable'}),null);
   assert.equal(deviceFallbackSource({...pc,protocol_tool:'auto',protocol_status:'capture_unavailable'}),null);
-  assert.equal(deviceFallbackSource({...pc,garrison_pc_only:false,protocol_tool:'auto',protocol_status:'capture_unavailable'}),'auto');
+  assert.equal(deviceFallbackSource({...pc,source:'emulator',protocol_tool:'auto',protocol_status:'capture_unavailable'}),'auto');
   assert.equal(Object.fromEntries(captureDetails({capture:{source:'host_protocol'}}))['采集来源'],'本机网卡协议采集');
 });
 

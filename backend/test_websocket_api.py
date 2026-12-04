@@ -102,6 +102,33 @@ def test_native_pc_publishes_independent_domain_frames_without_restamping():
     assert state['stage_units']['fieldStates']['stage_global.enemyLayout']['sourceFrame'] == 100
 
 
+def test_pc_world_failure_preserves_original_field_frame_and_does_not_clear_roster():
+    from dataclasses import replace
+
+    api = WebSocketApi(enabled=False, app_version='test')
+    level = 'Obt/Main/level_main_05-10'
+    sample = PcBattleSample((100, 200, level), level, 104, 3.47, None, 2, 1)
+    assert api.publish_pc_battle(sample, domains={
+        'lifePoints': {'value': 3, 'sourceFrame': 100},
+        'enemies': {'value': []},
+    }, partial=True)
+    after = replace(sample, frame=110)
+    assert api.publish_pc_battle(after, domains={'lifePoints': {'value': None, 'reason': 'read_failed'}}, partial=True)
+    state = api.local_snapshot()
+    evidence = state['stage_global']['fieldStates']['stage_global.lifePoints']
+    assert evidence['sourceFrame'] == 100
+    assert evidence['latestKnownFrame'] == 110
+    assert evidence['collectionState'] == 'unavailable'
+    assert evidence['code'] == 'CAPTURE.READ_FAILED'
+    assert 'lifePoints' not in state['stage_global']['runtime']
+    assert state['enemies']['meta']['collectionState'] == 'current'
+
+    assert api.publish_pc_battle(after, domains={'lifePoints': {'value': 2, 'sourceFrame': 109}}, partial=True)
+    state = api.local_snapshot()
+    assert state['stage_global']['runtime']['lifePoints'] == 2
+    assert state['stage_global']['fieldStates']['stage_global.lifePoints']['sourceFrame'] == 109
+
+
 def test_pc_clock_overtakes_slow_but_valid_domain_work_and_keeps_its_source():
     from dataclasses import replace
 

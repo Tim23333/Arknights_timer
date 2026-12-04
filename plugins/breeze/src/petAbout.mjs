@@ -1,6 +1,4 @@
 /* About panel adapted from dsh-whale-widget 0.4.2 (MIT). */
-const sourceRepo = 'https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget';
-const timelineRepo = 'https://github.com/Tim23333/Arknights_timer';
 
 function element(tag, classes, label) {
   const node = document.createElement(tag);
@@ -167,18 +165,6 @@ export function bindPetAbout(menuBox, menuRootView, menuVerEl, legacyHost = () =
     return {detail:size.detail, value:{widgetVersion:size.value.version, timelineVersion}};
   }
 
-  const actions = element('div','dshwv-about-acts');
-  for (const [name,href] of [['上游仓库',sourceRepo],['微风的工具包发布',timelineRepo + '/releases']]) {
-    const link = element('a','dshwv-about-btn',name);
-    link.href = href;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    actions.append(link);
-  }
-  const all = element('button','dshwv-about-btn dshwv-about-btn-main','复制以上全部信息');
-  all.addEventListener('click',() => copy(['小微风',...Array.from(sections.keys(),sectionText),sourceRepo].join('\n\n'),'诊断信息'));
-  actions.append(all);
-  panel.append(actions);
   menuBox.append(panel,menuVerEl,message);
   menuVerEl.style.display = '';
   menuVerEl.tabIndex = 0;

@@ -19,7 +19,6 @@ from ..services.frontend_presentation import FrontendPresentation
 from ..services.garrison_capture import GarrisonCapture
 from ..services.garrison_host_capture import HostCapture
 from ..services.operations_history import OperationsHistory
-from ..services.pc_client_check import PcClientCheck
 from ..services.garrison_capture import executable_path
 from ..services.garrison_lifecycle import GarrisonLifecycle
 from ..services.garrison_report_store import GarrisonReportStore
@@ -79,6 +78,7 @@ class BackendRuntime(
     websocketServiceStatus = Signal(dict)
     garrisonSnapshotChanged = Signal()
     garrisonProtocolChanged = Signal()
+    pcCaptureChanged = Signal(dict)
     rngRuntimeStatus = Signal(str)
     closed = Signal()
     desktopActionRequested = Signal(str)
@@ -150,6 +150,7 @@ class BackendRuntime(
         self._pc_source_lock = threading.RLock()
         self._pc_capture = PcCapture()
         self._pc_last_sample = None
+        self._pc_main_at = self._pc_clock_at = self._pc_rejected_since = None
         self._pc_timeline_frame = None
         self._pc_stage_key = None
         self._pc_mapped_operations = {}
@@ -162,9 +163,7 @@ class BackendRuntime(
             notify_protocol_status=self.garrisonProtocolChanged.emit,
             report_store=store,
         )
-        self._pc_check = PcClientCheck()
         self._host_garrison = HostCapture(notify=self.garrisonSnapshotChanged.emit, report_store=store,
-                                          detect=self._pc_check.protocol_state,
                                           diagnostic=diagnostic_logger.emit if diagnostic_logger is not None else None)
         self._garrison = self._device_garrison
         self._operations_history = OperationsHistory(diagnostic=diagnostic_logger.emit if diagnostic_logger else None)
@@ -186,6 +185,11 @@ class BackendRuntime(
         self._protocol_errors = ErrorNotifier(
             self._toast, cooldown=0, key="garrison-engine", title="卫戍协议"
         )
+        self._pc_error_notices = ErrorNotifier(self._toast, key='pc-capture', title='PC 端采集')
+        self._pc_notice_timer = QTimer(self)
+        self._pc_notice_timer.setSingleShot(True)
+        self._pc_notice_timer.timeout.connect(self._refresh_pc_notice)
+        self.pcCaptureChanged.connect(self._on_pc_capture_changed, Qt.ConnectionType.QueuedConnection)
         self._protocol_crash_visible = False
         self._garrison_lifecycle = GarrisonLifecycle()
         self._garrison_notice_target = None
@@ -197,7 +201,7 @@ class BackendRuntime(
 
         self._field_policy = PolicyStore(self._custom_options)
         self._provider.set_capture_policy(self._field_policy.snapshot())
-        host_only = engines.get("garrison_pc_only") is True or self._protocol_tool() == "safe"
+        host_only = self._effective_capture_engines()["protocol_tool"] == "safe"
         memory = MemCore(defer_adb_discovery=host_only and not self._general_enabled)
         self._enemy_reader = EnemyReader(mc=memory, log=_tlog, diagnostics=TEST_BUILD)
         self._character_reader = CharacterReader(self._enemy_reader)
@@ -391,7 +395,6 @@ class BackendRuntime(
             return True
         if not self._closing:
             self._closing = True
-            self._pc_check.set_enabled(False)
             self._stop_emulator_wait()
             self._emulator_pool.shutdown(wait=False, cancel_futures=True)
             self._cache_current_deploy(final_reason="application_closed")
@@ -405,7 +408,7 @@ class BackendRuntime(
             self._auto_addressing_enabled = False
             self._guest_addressing_gen += 1
             self._guest_addressing_active = False
-            for name in ("_rng_timer", "_garrison_notice_timer", "_replay_frame_timer"):
+            for name in ("_rng_timer", "_garrison_notice_timer", "_pc_notice_timer", "_replay_frame_timer"):
                 timer = getattr(self, name, None)
                 if timer is not None:
                     timer.stop()
@@ -498,6 +501,8 @@ class BackendRuntime(
         return {
             "test_build": TEST_BUILD,
             "app_version": VERSION,
+            "capture_source": self._capture_source,
+            "pc_capture": self._pc_capture.status(include_metrics=False),
             "admin": _is_admin(),
             "runtime_root": str(RUNTIME_ROOT),
             "repo_root": str(RUNTIME_ROOT),

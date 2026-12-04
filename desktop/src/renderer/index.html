@@ -38,15 +38,18 @@
     </nav>
   <div class="shell">
     <div class="app"><header class="topbar">
-      <div class="top-brand"><button type="button" class="brand-home" data-page="overview"><img src="/resources/images/app/toolkit-icon.png" width="34" height="34" alt=""><span class="brand-wordmark-foil"><img class="brand-wordmark" src="/resources/images/app/toolkit-wordmark.webp" width="136" height="32" alt="微风的工具包"></span><span class="brand-version" id="version" hidden></span></button><span id="capture-mode" role="status">模拟器模式</span></div>
+      <div class="top-brand"><button type="button" class="brand-home" data-page="overview"><img src="/resources/images/app/toolkit-icon.png" width="34" height="34" alt=""><span class="brand-wordmark-foil"><img class="brand-wordmark" src="/resources/images/app/toolkit-wordmark.webp" width="136" height="32" alt="微风的工具包"></span></button></div>
       <div class="top-command">
         <button type="button" class="top-button" id="pet-workbench-fallback" popovertarget="pet-menu" hidden>工作台</button>
-        <button type="button" class="top-button top-primary" id="adb-select" data-action="adb" title="ADB 连接尚未确认" aria-label="选择 ADB，连接尚未确认" aria-haspopup="dialog">
-          <svg class="adb-lamp" width="12" height="12" viewBox="-6 -6 12 12" aria-hidden="true" focusable="false">
-            <circle class="adb-wave" r="6"/>
-            <circle class="adb-core" r="5.6"/>
-          </svg><span id="target-select-label">选择 ADB</span></button>
-        <button type="button" class="top-button" id="capture-source" data-action="capture-source" disabled>切换至PC端</button>
+        <div class="top-group" role="group" aria-label="采集模式">
+          <button type="button" class="top-button" id="adb-select" data-action="adb" title="ADB 连接尚未确认" aria-label="模拟器，ADB 连接尚未确认" aria-haspopup="dialog" aria-controls="overlay">
+            <svg class="adb-lamp" width="12" height="12" viewBox="-6 -6 12 12" aria-hidden="true" focusable="false">
+              <circle class="adb-wave" r="6"/>
+              <circle class="adb-core" r="5.6"/>
+            </svg><span id="target-select-label">模拟器</span>
+          </button>
+          <button type="button" class="top-button" id="capture-source" data-action="capture-source" disabled>切换至PC端</button>
+        </div>
         <div class="top-group" role="group" aria-label="公告与帮助文档">
           <button type="button" class="top-button" data-action="announcements" aria-haspopup="dialog">公告</button>
           <button class="top-button" data-action="guide">使用教程</button>
@@ -69,21 +72,21 @@
     </header>
     <main class="content">
       <section class="page active" id="page-overview"><div class="page-heading overview-heading"><h1>数据总览</h1><div class="page-stat"><span>当前关卡</span><strong id="stage-name">—</strong></div></div>
-        <section id="pc-overview" class="pc-overview" aria-label="PC 实时战斗数据" hidden>
-          <div class="pc-overview-heading"><button type="button" class="button primary" data-action="pc-scan">重新扫描PC端</button><span id="pc-capture-notice" role="status"></span></div>
-          <dl class="pc-facts">
-            <div><dt>战斗状态</dt><dd id="pc-battle-state">—</dd></div>
-            <div><dt>逻辑帧</dt><dd id="pc-battle-frame">—</dd></div>
-            <div><dt>战斗时间</dt><dd id="pc-battle-time">—</dd></div>
-            <div><dt>实际游玩计时</dt><dd id="pc-real-time">—</dd></div>
-            <div><dt>倍速档位</dt><dd id="pc-battle-speed">—</dd></div>
-          </dl>
-        </section>
         <div class="overview-jump-list" id="modules">
           <details class="index-note" id="overview-global" data-attribute-lamps><summary><strong>关卡全局状态</strong></summary>
             <div class="overview-module-content module-data" id="module-global">
-              <div class="module-toolbar"><button class="button primary" data-action="enemy-scan">扫描全局与敌我</button><button class="button" data-action="enemy-stop">停止共享监控</button><span class="global-clock"><strong id="global-time">—</strong><span id="global-frame">逻辑帧 —</span></span></div>
-              <div class="module-subbar"><span id="global-meta"></span></div>
+              <div class="global-toolbar">
+                <div class="global-clock" role="group" aria-label="战斗时钟">
+                  <span>战斗时间 <strong id="global-time">—</strong></span>
+                  <span id="global-frame">逻辑帧 —</span>
+                  <span id="global-real-play" hidden>实际游玩计时 <span id="global-real-time">—</span></span>
+                </div>
+                <span id="global-meta"></span>
+                <div class="global-actions" role="group" aria-label="共享监控">
+                  <button type="button" class="button primary" data-action="enemy-scan">扫描全局与敌我</button>
+                  <button type="button" class="button" data-action="enemy-stop">停止共享监控</button>
+                </div>
+              </div>
               <div class="global-facts" id="global-facts"></div>
               <div class="global-facts" id="global-counters" role="group" aria-label="资源与敌人计数"></div>
               <details class="raw-block"><summary>完整波次条件与活动等待</summary><pre class="raw-data" id="global-wave-detail"></pre></details>
@@ -250,6 +253,30 @@
         <button type="button" class="button" data-settings-view="logs" aria-controls="operations-logs" aria-pressed="false">实时日志</button>
       </div>
         <div class="settings-column settings-view" id="settings-general">
+        <section class="settings-module" id="settings-version" aria-labelledby="settings-version-title">
+          <h2 class="settings-module-title" id="settings-version-title">版本信息</h2>
+          <div class="project-info">
+            <dl class="status-facts">
+              <div><dt>项目</dt><dd>微风的工具包</dd></div>
+              <div><dt>当前版本</dt><dd id="toolkit-version">等待读取</dd></div>
+            </dl>
+            <div class="project-links">
+              <a class="button" href="https://github.com/Tim23333/Arknights_timer" target="_blank" rel="noopener noreferrer">项目仓库</a>
+              <a class="button" href="https://github.com/Tim23333/Arknights_timer/releases" target="_blank" rel="noopener noreferrer">版本发布</a>
+            </div>
+          </div>
+        </section>
+        <section class="settings-module" id="settings-dependencies" aria-labelledby="settings-dependencies-title">
+          <h2 class="settings-module-title" id="settings-dependencies-title">依赖管理</h2>
+          <div class="dependency-row">
+            <div><h3 class="settings-subtitle">Npcap</h3><p class="settings-explanation">卫戍安全模式使用的 Windows 网卡驱动。</p></div>
+            <div class="dependency-actions">
+              <button type="button" class="button" id="npcap-detect">检测状态</button>
+              <button type="button" class="button primary" id="npcap-install">安装 Npcap</button>
+            </div>
+          </div>
+          <p class="dependency-status" id="npcap-status" role="status">尚未检测</p>
+        </section>
         <section class="settings-module garrison-engine-settings" id="settings-engines" aria-labelledby="garrison-engine-title">
           <h2 id="garrison-engine-title" class="settings-module-title">采集引擎</h2>
           <div class="garrison-engine-row">
@@ -264,14 +291,12 @@
               <label class="setting-line"><span>启动时默认开启</span><input type="checkbox" role="switch" data-engine="garrison" data-engine-key="default" aria-label="卫戍引擎启动时默认开启" disabled></label>
             </div>
             <div class="garrison-engine-sub">
-              <label class="setting-line"><span><strong>仅检测 PC</strong><small>开启后只检测 PC 客户端，关闭时检测模拟器。</small></span><input type="checkbox" role="switch" data-engine="garrison" data-engine-key="pc_only" aria-label="仅检测 PC" disabled></label>
               <div role="group" aria-labelledby="protocol-tool-label">
                 <strong id="protocol-tool-label">抓包方式</strong>
                 <label class="setting-line"><span>tcpdump<small>包内优先，缺失时用设备自带</small></span><input type="radio" name="protocol-tool" value="auto" data-protocol-tool aria-label="抓包方式：tcpdump"></label>
                 <label class="setting-line"><span>内置抓包器<small>tcpdump 不可用时改用它</small></span><input type="radio" name="protocol-tool" value="builtin" data-protocol-tool aria-label="抓包方式：内置抓包器"></label>
                 <label class="setting-line"><span>安全模式<small>使用 Npcap 监听本机网卡上的游戏连接。安全模式不支持部分数据抓取，但是采集模式更加安全。</small></span><input type="radio" name="protocol-tool" value="safe" data-protocol-tool aria-label="抓包方式：安全模式"></label>
               </div>
-              <p id="pc-detection-help" hidden>当前仅检测 PC 连接。选择安全模式可采集本局。</p>
             </div>
           </div>
         </section>
@@ -311,17 +336,6 @@
                 </section>
             </div>
           </section>
-        </section>
-        <section class="settings-module" id="settings-dependencies" aria-labelledby="settings-dependencies-title">
-          <h2 class="settings-module-title" id="settings-dependencies-title">依赖管理</h2>
-          <div class="dependency-row">
-            <div><h3 class="settings-subtitle">Npcap</h3><p class="settings-explanation">卫戍安全模式使用的 Windows 网卡驱动。</p></div>
-            <div class="dependency-actions">
-              <button type="button" class="button" id="npcap-detect">检测状态</button>
-              <button type="button" class="button primary" id="npcap-install">安装 Npcap</button>
-            </div>
-          </div>
-          <p class="dependency-status" id="npcap-status" role="status">尚未检测</p>
         </section>
         </div>
       <section class="operations-content settings-view" hidden id="operations-metrics" aria-label="采集指标">
@@ -375,6 +389,19 @@
       <div class="drawer-body" id="drawer-body"></div>
     </section>
   </dialog>
+  <template id="pc-mode-template">
+    <div id="pc-mode-details" class="pc-mode-details">
+      <p id="pc-status-stream" class="pc-status-stream" role="status" hidden></p>
+      <section class="pc-mode-section" aria-labelledby="pc-client-title">
+        <h3 id="pc-client-title">客户端连接</h3>
+        <dl class="status-facts">
+          <div><dt>目标客户端</dt><dd>明日方舟 PC 端</dd></div>
+          <div><dt>连接状态</dt><dd id="pc-client-status" aria-live="polite">—</dd></div>
+          <div><dt>只读授权</dt><dd id="pc-access-status" aria-live="polite">—</dd></div>
+        </dl>
+      </section>
+    </div>
+  </template>
   <aside class="toast-stack" id="toast-stack" aria-live="polite" aria-label="操作提示"><div class="toast-list" id="toast-list"></div></aside>
 </body>
 </html>

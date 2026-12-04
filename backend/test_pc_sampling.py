@@ -1,8 +1,40 @@
 from concurrent.futures import Future
+from pathlib import PureWindowsPath
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 
 from backend.app.runtime.pc_capture import PcCapture
+
+
+@pytest.mark.parametrize(('error', 'reason'), [
+    (RuntimeError('unexpected helper error'), 'authorization_ipc_failed'),
+    (TimeoutError('helper deadline'), 'authorization_timeout'),
+    (EOFError('helper exited'), 'authorization_ipc_failed'),
+])
+def test_authorization_failure_finishes_and_allows_a_fresh_request(monkeypatch, error, reason):
+    from backend.app.runtime import pc_authorization as module
+
+    connection = Mock()
+    start = Mock(side_effect=[error, (connection, b'test-key')])
+    monkeypatch.setattr(module, '_connect', start)
+    monkeypatch.setattr(module, '_same_identity', lambda _: True)
+    access = module.PcReadAuthorization()
+    image = PureWindowsPath('C:/game/Arknights.exe')
+    target = {'pid': 1, 'created': 1., 'name': image.name}
+    try:
+        access.authorize(target, image)
+        access._future.result(timeout=2)
+        assert access.status() == 'error'
+        assert access.failure_reason() == reason
+        access.authorize(target, image)
+        access._future.result(timeout=2)
+        assert access.status() == 'granted'
+        assert access.failure_reason() is None
+    finally:
+        assert access.close()
 
 
 def test_enemy_frame_trace_separates_detection_validation_and_publication():
@@ -110,6 +142,28 @@ def test_world_completion_waits_for_foreground_and_drops_on_frame_rollback():
         capture._scopes(clock, policy, 1.1, False)
         assert capture._poll_world(capture._revision, clock, policy, 1.1) == {}
         assert capture._world_work is None
+    finally:
+        capture.close()
+
+
+def test_world_read_failure_withdraws_only_previously_observed_world_topics():
+    capture = PcCapture()
+    policy = SimpleNamespace(generation=1, enabled=lambda _field: False)
+    clock = SimpleNamespace(identity=('battle',), frame=99)
+    try:
+        capture._scopes(clock, policy, 1., False)
+        success = Future()
+        success.set_result((clock, {'lifePoints': {'value': 3, 'sourceFrame': 99}}))
+        capture._world_work = capture._world_generation, success
+        assert capture._poll_world(capture._revision, clock, policy, 1.)['lifePoints']['value'] == 3
+        reader = Mock()
+        reader.read.side_effect = OSError('private path D:/game/Arknights.exe')
+        failure = Future()
+        failure.set_result(capture._read_world(reader, capture._revision, clock, policy))
+        capture._world_work = capture._world_generation, failure
+        assert capture._poll_world(capture._revision, clock, policy, 1.1) == {
+            'lifePoints': {'value': None, 'reason': 'read_failed'},
+        }
     finally:
         capture.close()
 

@@ -62,6 +62,18 @@ class CustomOptionsTests(unittest.TestCase):
         opts.set("capture_engines", "general_default", False)
         self.assertFalse(CustomOptions(self.path).load().get("capture_engines", "general_default"))
 
+    def test_legacy_garrison_target_is_discarded_without_changing_emulator_preference(self):
+        save(self.path, {"capture_engines": {"garrison_pc_only": True, "protocol_tool": "builtin"}})
+        opts = CustomOptions(self.path).load()
+        self.assertNotIn("garrison_pc_only", opts.get("capture_engines"))
+        self.assertEqual(opts.get("capture_engines", "protocol_tool"), "builtin")
+
+        opts.set("capture_engines", "garrison_default", True)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))["capture_engines"]
+        self.assertNotIn("garrison_pc_only", saved)
+        self.assertEqual(saved["protocol_tool"], "builtin")
+        self.assertTrue(saved["garrison_default"])
+
     def test_bad_toast_duration_preserves_valid_sibling_options(self):
         for value in ("broken", {"error": -1, "info": 1000}):
             with self.subTest(value=value):

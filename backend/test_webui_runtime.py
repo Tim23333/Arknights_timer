@@ -155,6 +155,99 @@ class WebUiRuntimeTests(unittest.TestCase):
                 self.assertEqual(health['status'], status)
                 self.assertEqual(health['subsystems']['garrison']['code'], code)
 
+    def test_client_mode_switch_logs_and_notifies_once_per_transition(self):
+        window = self.window
+        window._general_enabled = False
+        for source in ('pc', 'pc', 'emulator', 'emulator'):
+            self.assertEqual(self.adb_command('capture-source', source=source)['source'], source)
+        state = self.request('api/state')
+        events = [item for item in state['notifications']['items'] if item.get('key') == 'capture-source']
+        self.assertEqual([item['text'] for item in events], ['已切换至PC端', '已切换至模拟器'])
+        self.assertTrue(all(item['semantic'] == 'success' for item in events))
+        records = [row['record'] for row in window._diagnostic_logger.snapshot()['items']]
+        switches = [row['ctx'] for row in records if row['evt'] == 'capture.source_changed']
+        self.assertEqual([(row['previousSource'], row['source']) for row in switches], [('emulator', 'pc'), ('pc', 'emulator')])
+        self.assertLess(switches[0]['sourceEpoch'], switches[1]['sourceEpoch'])
+
+    def test_pc_capture_expires_only_failed_scopes_and_recovers_on_same_paused_frame(self):
+        from backend.app.runtime.pc_capture import PcCaptureResult
+        from tools.pc_battle import PcBattleSample
+
+        window = self.window
+        window._general_enabled = False
+        self.adb_command('capture-source', source='pc')
+        api, capture = window._websocket_api, window._pc_capture
+        revision = capture._revision
+        level = 'level_test'
+        sample = PcBattleSample((100, 200, level), level, 84, 2.8, 2.79, 2, 1)
+        process = (123, 4.5, 1)
+        good = PcCaptureResult('current', 'PC 战局采集中', sample, process, {'enemies': {'value': []}})
+        rejected = PcCaptureResult('frame_inconsistent', 'PC 采样未通过帧一致性校验')
+        now = 10.
+        reading = good
+        clock = SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter)
+
+        def state(topic):
+            return api.accepted_sources((topic,)).get(topic, {})
+
+        with patch(f'{window._poll_pc.__module__}.time', clock), \
+                patch.object(capture, 'poll', side_effect=lambda *_: (revision, reading)), \
+                patch.object(capture, 'poll_clock', side_effect=lambda _: (revision, process, sample, {})), \
+                patch.object(capture, 'is_clock_current', return_value=True):
+            window._poll_pc()
+            self.assertTrue(state('battle')['connected'])
+            self.assertEqual(state('enemies')['meta']['sourceFrame'], 84)
+
+            now = 10.5
+            reading = rejected
+            window._poll_pc()
+            self.assertTrue(state('battle')['connected'])
+            self.assertEqual(state('enemies')['meta']['collectionState'], 'current')
+
+            now = 11.2
+            window._poll_pc_clock()
+            window._poll_pc()
+            self.assertTrue(state('battle')['connected'])
+            self.assertEqual(state('enemies')['meta']['collectionState'], 'unavailable')
+            self.assertEqual(state('enemies')['meta']['latestKnownFrame'], 84)
+            self.assertEqual(state('enemies')['meta']['code'], 'CAPTURE.FRAME_INCONSISTENT')
+            self.assertEqual(self.runtime.health()['status'], 'degraded')
+
+            now = 12.4
+            for _ in range(10):
+                window._poll_pc()
+            self.assertFalse(state('battle')['connected'])
+            self.assertEqual(state('battle')['meta']['latestKnownFrame'], 84)
+            self.assertEqual(state('battle')['meta']['code'], 'CAPTURE.FRAME_INCONSISTENT')
+            self.app.processEvents()
+            notices = self.runtime.diagnostics.notifications()['items']
+            self.assertEqual(sum(item.get('key') == 'pc-capture' for item in notices), 1)
+
+            now = 12.5
+            reading = good
+            window._poll_pc()
+            self.assertTrue(state('battle')['connected'])
+            self.assertEqual(state('enemies')['meta']['sourceFrame'], 84)
+            self.assertEqual(self.runtime.health()['status'], 'ok')
+
+            reading = PcCaptureResult('read_failed', 'PC 读取失败，正在重试')
+            window._poll_pc()
+            self.app.processEvents()
+            self.assertTrue(window._pc_notice_timer.isActive())
+            window._refresh_pc_notice()
+            window._refresh_pc_notice()
+            reading = good
+            window._poll_pc()
+            self.app.processEvents()
+            notices = [item for item in self.runtime.diagnostics.notifications()['items'] if item.get('key') == 'pc-capture']
+            self.assertEqual([item['text'] for item in notices[-2:]], ['读取失败', '已恢复正常'])
+            self.assertEqual(sum(item['text'] == '读取失败' for item in notices), 1)
+
+            self.adb_command('capture-source', source='emulator')
+            self.adb_command('capture-source', source='pc')
+            window._poll_pc()
+            self.assertNotIn('fixedFrame', state('battle') or {})
+
     def test_garrison_same_capture_state_is_logged_only_once(self):
         window = self.window
         with patch.object(window._garrison, "take_pending_snapshot",
@@ -940,6 +1033,14 @@ class WebUiRuntimeTests(unittest.TestCase):
         payload = next(json.loads(packet)['data'] for _, topic, packet in packets if topic == 'enemy_buffs_live')
         self.assertEqual(payload['items'][0]['fieldStates']['enemy_detail.buffs']['sourceFrame'], 104)
         self.assertEqual(payload['items'][0]['buffs'], [{'key': 'buff'}])
+        self.assertTrue(self.runtime.publish_pc_enemy_fields(context, policy, 'enemy_buffs_live', sample,
+                                                             {'value': None, 'reason': 'frame_inconsistent'}))
+        packets = self.runtime._streams['enemy-fast'].read_after({}, timeout=0)
+        payload = next(json.loads(packet)['data'] for _, topic, packet in packets if topic == 'enemy_buffs_live')
+        self.assertEqual(payload['items'], [])
+        self.assertEqual(payload['meta']['sourceFrame'], 104)
+        self.assertEqual(payload['meta']['collectionState'], 'unavailable')
+        self.assertEqual(payload['meta']['code'], 'CAPTURE.FRAME_INCONSISTENT')
         self.runtime.bind_pc_enemy_fast(None)
         self.assertFalse(self.runtime.publish_pc_enemy_fast(context, policy, sample, reading))
         self.assertFalse(self.runtime.publish_pc_enemy_fields(context, policy, 'enemy_buffs_live', sample, buffs))

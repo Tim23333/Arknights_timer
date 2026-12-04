@@ -8,8 +8,12 @@ from ..models.enemy import ENEMY_COLUMN_DEFS
 from ..services.websocket_api import WebSocketApi
 from ..version import VERSION
 from .common import _tlog
+from .pc_capture import PcCaptureResult
 import math
 import time
+
+
+_PC_FRAME_GRACE = 1.0
 
 
 class EngineRuntime:
@@ -29,18 +33,16 @@ class EngineRuntime:
         self._websocket_api.start_if_enabled()
 
     def _sync_garrison_device(self) -> None:
-        options = self._effective_capture_engines()
-        pc = options.get("garrison_pc_only") is True
-        self._pc_check.set_enabled(pc and not self._closing)
-        tool = self._protocol_tool()
-        host = pc or tool == "safe"
+        source = self._capture_source
+        tool = self._effective_capture_engines()["protocol_tool"]
+        host = tool == "safe"
         enabled = self._garrison_enabled and not self._closing
         target = None
         if enabled and not host:
             memory = self._enemy_reader.mc
             memory.resume_adb_discovery()
             target = (memory.adb_path, memory.adb_serial)
-        route = (enabled, tool, pc, target)
+        route = (enabled, source, tool, target)
         if route != self._garrison_notice_target:
             self._garrison_notice_timer.stop()
             self._garrison_lifecycle.reset()
@@ -54,7 +56,7 @@ class EngineRuntime:
             self._garrison.take_pending_snapshot()
             self._garrison = selected
         if host:
-            selected.configure((tool == "safe", pc) if enabled else None)
+            selected.configure(source if enabled else None)
         else:
             selected.enable_protocol(enabled, tool=tool)
             selected.configure(target)
@@ -136,16 +138,10 @@ class EngineRuntime:
                 reason=meta.get("reason"),
             )
 
-    def _protocol_tool(self) -> str:
-        """auto 优先使用包内 tcpdump，builtin 使用内置抓包器，safe 使用本机 Npcap。"""
-        value = self._effective_capture_engines().get("protocol_tool", "auto")
-        return value if value in ("auto", "builtin", "safe") else "auto"
-
     def _effective_capture_engines(self) -> dict:
         options = self._custom_options.get("capture_engines") or {}
-        if self._capture_source == "pc":
-            return {**options, "garrison_pc_only": True, "protocol_tool": "safe"}
-        return options
+        tool = "safe" if self._capture_source == "pc" else options.get("protocol_tool")
+        return {**options, "protocol_tool": tool if tool in ("auto", "builtin", "safe") else "auto"}
 
     def _require_emulator_source(self) -> None:
         if self._capture_source == "pc":
@@ -155,9 +151,11 @@ class EngineRuntime:
         if source not in ("emulator", "pc"):
             raise ValueError("不支持的采集来源")
         with self._pc_source_lock:
-            if source == self._capture_source:
+            previous_source = self._capture_source
+            if source == previous_source:
                 return
             self._pc_last_sample = None
+            self._pc_main_at = self._pc_clock_at = self._pc_rejected_since = None
             self._pc_timeline_frame = None
             self._pc_stage_key = None
             self._pc_mapped_operations.clear()
@@ -181,6 +179,46 @@ class EngineRuntime:
                 self._set_engine_enabled("general", self._general_before_pc)
         self._sync_garrison_device()
         self._publish_garrison()
+        self._pc_notice_timer.stop()
+        self._pc_error_notices.reset()
+        label = 'PC端' if source == 'pc' else '模拟器'
+        message = '已切换至' + label
+        if self._diagnostic_logger is not None:
+            self._diagnostic_logger.emit('info', 'capture.source_changed', message, previousSource=previous_source,
+                                         source=source, sourceEpoch=self._source_epoch)
+        self._toast.show(message, level='info', semantic='success', key='capture-source')
+
+    def _on_pc_capture_changed(self, status: dict) -> None:
+        if self._closing or not self._pc_capture.is_current(status['revision']):
+            return
+        code, scopes = status['code'], status['failedScopes']
+        diagnostic = self._diagnostic_logger
+        if diagnostic is not None:
+            spec = BY_CODE.get(code)
+            level = 'warn' if scopes or (spec and spec.severity != 'info' and status['state'] != 'authorizing') else 'info'
+            diagnostic.emit(level, 'capture.pc.state', status['message'], code=code or (
+                next(iter(scopes.values()))['code'] if scopes else None), state=status['state'],
+                previousState=status['previousState'],
+                revision=status['revision'], sessionId=status['sessionId'], policyGeneration=status['policyGeneration'],
+                lastAcceptedFrame=status['lastAcceptedFrame'], failedScopes=scopes)
+        current = self._pc_capture.status(include_metrics=False)
+        if (current.get('revision'), current.get('state'), current.get('sessionId')) != (
+                status['revision'], status['state'], status['sessionId']):
+            return
+        self._pc_notice_timer.stop()
+        if status['state'] == 'current':
+            self._pc_error_notices.resolve()
+        elif status['state'] == 'read_failed':
+            self._pc_notice_timer.start(1000)
+        else:
+            self._refresh_pc_notice()
+
+    def _refresh_pc_notice(self) -> None:
+        if self._closing or self._capture_source != 'pc':
+            return
+        status = self._pc_capture.status(include_metrics=False)
+        if status.get('code') and status['state'] != 'authorizing':
+            self._pc_error_notices.notify(status['code'])
 
     def _rescan_pc(self):
         with self._pc_source_lock:
@@ -188,6 +226,7 @@ class EngineRuntime:
                 raise ValueError("请先切换至 PC 端")
             self._pc_capture.configure(True)
             self._pc_last_sample = None
+            self._pc_main_at = self._pc_clock_at = self._pc_rejected_since = None
             self._pc_timeline_frame = None
             self._pc_stage_key = None
             self._pc_mapped_operations.clear()
@@ -204,6 +243,13 @@ class EngineRuntime:
         if result is None:
             return
         revision, reading = result
+        try:
+            self._publish_pc_reading(revision, policy, reading)
+        except Exception:
+            self._publish_pc_reading(revision, policy, PcCaptureResult('read_failed', 'PC 读取失败，正在重试'))
+            raise
+
+    def _publish_pc_reading(self, revision, policy, reading):
         with self._pc_source_lock:
             api = self._websocket_api
             if (self._closing or self._capture_source != "pc" or api is None
@@ -211,8 +257,21 @@ class EngineRuntime:
                     or not self._pc_capture.is_current(revision)):
                 return
             sample, previous = reading.sample, self._pc_last_sample
-            if sample is None and previous is not None and reading.state == 'frame_inconsistent':
-                return
+            now = time.monotonic()
+            token = revision, policy.generation
+            preserve_clock = False
+            if reading.state == 'frame_inconsistent':
+                if self._pc_rejected_since is None or self._pc_rejected_since[0] != token:
+                    self._pc_rejected_since = token, now
+                last_main = self._pc_main_at
+                since = last_main[1] if last_main is not None and last_main[0] == token else self._pc_rejected_since[1]
+                if now - since < _PC_FRAME_GRACE:
+                    return
+                last_clock = self._pc_clock_at
+                preserve_clock = (previous is not None and last_clock is not None and last_clock[0] == token
+                                  and now - last_clock[1] < _PC_FRAME_GRACE)
+            else:
+                self._pc_rejected_since = None
             new_session = False
             if previous is not None and (
                 reading.state in {"waiting_game", "waiting_battle"}
@@ -224,13 +283,13 @@ class EngineRuntime:
                     self._webui.bind_pc_enemy_fast(None)
                 api.begin_session()
                 self._pc_last_sample = None
+                self._pc_main_at = self._pc_clock_at = None
                 self._pc_timeline_frame = None
                 self._pc_stage_key = None
                 self._pc_mapped_operations.clear()
                 self._provider.begin_battle_session()
                 new_session = True
             if sample is not None:
-                self._pc_last_sample = reading
                 self._record_pc_timeline(sample)
                 domains = reading.domains or {}
                 if new_session:
@@ -246,15 +305,19 @@ class EngineRuntime:
                     journal = self._attach_deploy_frames(journal, self._pc_mapped_operations.get('journal', ()))
                     domains['journal']['value'] = journal
                     self._pc_mapped_operations['journal'] = journal
-            reason = "" if sample is not None else "pc_" + reading.state
-            stage_key = (sample.level_id if sample else None, reason, policy.generation)
+            reason = reading.reason
+            stage_key = (sample.level_id if sample else None, reason, policy.generation, preserve_clock)
             publish_stage = stage_key != self._pc_stage_key
             if sample is not None or publish_stage:
                 started = time.perf_counter()
-                if api.publish_pc_battle(sample, reason=reason, publish_stage=publish_stage,
-                                         message=reading.message, policy_generation=policy.generation,
-                                         domains=reading.domains, partial=True):
+                published = api.publish_pc_battle(sample, reason=reason, publish_stage=publish_stage,
+                                                  message=reading.message, policy_generation=policy.generation,
+                                                  domains=reading.domains, partial=True, preserve_clock=preserve_clock)
+                if published:
                     self._pc_stage_key = stage_key
+                    if sample is not None:
+                        self._pc_last_sample = reading
+                        self._pc_main_at = token, now
                     if self._webui is not None:
                         context = (revision, reading.process, sample.identity, policy.generation, api.session_marker()) if sample else None
                         self._webui.bind_pc_enemy_fast(context)
@@ -265,6 +328,13 @@ class EngineRuntime:
                                 domain = reading.domains[topic]
                                 frame = domain.get('sourceFrame') if domain.get('value') is not None else None
                                 self._pc_capture.observe(revision, topic + '_publish', elapsed, 0, 0, frame)
+                else:
+                    return
+            accepted = self._pc_last_sample
+            last_frame = accepted.sample.frame if accepted is not None else None
+            status = self._pc_capture.report(revision, reading, api.session_id, policy.generation, last_frame)
+            if status is not None:
+                self.pcCaptureChanged.emit(status)
 
     def _record_pc_timeline(self, sample):
         if (sample.log_time is not None and
@@ -317,6 +387,11 @@ class EngineRuntime:
                     or self._field_policy.snapshot().generation != policy.generation
                     or not self._pc_capture.is_clock_current(revision, process)):
                 return
+            token = revision, policy.generation
+            last = self._pc_clock_at
+            if last is not None and last[0] == token and sample.frame < last[2]:
+                return
+            self._pc_clock_at = token, time.monotonic(), sample.frame
             started = time.perf_counter()
             if api.publish_pc_battle(sample, message='PC 战局采集中', policy_generation=policy.generation,
                                      domains=domains, clock_only=True):

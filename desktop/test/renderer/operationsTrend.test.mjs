@@ -54,8 +54,8 @@ test('plot preserves measured peaks, observed zero, and gaps after pause or rebi
   assert.equal(chartSegments([general,{...general,measuredAt:65}],'general',65).length,2);
 });
 
-test('current engine state selects units, expires rates and suppresses detection-only plots', () => {
-  const engines = {general_enabled:true,garrison_enabled:true,garrison_pc_only:true,protocol_tool:'safe',protocol_status:'capturing'};
+test('global source and capture tool select the garrison lane while stale rates expire', () => {
+  const engines = {source:'pc',general_enabled:true,garrison_enabled:true,protocol_tool:'safe',protocol_status:'capturing'};
   const protocol = [{mode:'listening',segmentId:'host',messageHz:0,seconds:3,measuredAt:65,metricLabel:'已解码业务消息'}];
   const history = {series:{general:points,device:[],protocol}};
   const lanes = sourceRows(engines,{},history,65,true);
@@ -65,7 +65,9 @@ test('current engine state selects units, expires rates and suppresses detection
   assert.equal(rateOf(lanes[1].current,'protocol'),0);
   assert.equal(sourceRows(engines,{},history,73,true)[0].current,null);
   assert.equal(sourceRows(engines,{},history,65,false)[1].current,null);
-  assert.equal(sourceRows({...engines,protocol_tool:'auto'},{},history,65,true)[1].detection,true);
+  const emulator = {...engines,source:'emulator'};
+  assert.equal(sourceRows(emulator,{},history,65,true)[1].name,'卫戍模拟器');
+  assert.equal(sourceRows({...emulator,protocol_tool:'auto'},{},history,65,true)[1].key,'device');
   assert.deepEqual(sourceRows({general_enabled:false,garrison_enabled:false},{},history,65,true),[]);
 });
 
@@ -78,4 +80,16 @@ test('device startup errors supersede a still-fresh window from before the failu
   assert.equal(row.status,'缺少卫戍引擎');
   assert.equal(row.code,'ENGINE.BINARY_MISSING');
   assert.deepEqual(row.points,device);
+});
+
+test('PC metrics are independent of simulator history and require a live PC clock', () => {
+  const engines = {source:'pc', general_enabled:false, pc_capture:{state:'current',
+    metrics:{clock_publish:{uniqueFrameHz:32}}}};
+  const clock = {connected:true, meta:{collectionState:'current', captureSource:'pc'}};
+  const history = {series:{general:points}};
+  const [lane] = sourceRows(engines,{},history,65,true,clock);
+  assert.equal(lane.key,'pc');
+  assert.deepEqual(lane.points,[]);
+  assert.equal(rateOf(lane.current,'pc'),32);
+  assert.equal(sourceRows(engines,{},history,65,false,clock)[0].current,null);
 });

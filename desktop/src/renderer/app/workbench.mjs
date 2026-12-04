@@ -1,4 +1,4 @@
-import {deviceFallbackSource, protocolStateText, protocolTools} from '../features/garrison/protocol.mjs';
+import {deviceFallbackSource, protocolTools} from '../features/garrison/protocol.mjs';
 import {observePageErrors, preference, reportDiagnostic, requestJson} from '../shared/api/diagnostics.mjs';
 import {sourceStopped, observedAttribute} from '../shared/components/attributeValue.mjs';
 import {formatValue, formatClock, fieldTopic, assessField, metaLabel, policyFields, deployView, pieData, departedView, isDepartedEnemy, enemyMonitorSnapshot, createEnemyRosterProjection, monitorStatus, entityColumnValue} from "../shared/data/model.mjs";
@@ -17,7 +17,7 @@ import {createTableRenderer} from '../shared/components/tableRenderer.mjs';
 import {createStaticTableColumnOrder} from '../shared/components/tableColumnOrder.mjs';
 import {bindContentDialog, confirmAction, confirmOpen} from '../shared/components/confirmDialog.mjs';
 import {createLatestUpdates} from '../shared/data/liveUpdates.mjs';
-import {createPcReconnect, targetStatus} from '../shared/data/targetStatus.mjs';
+import {pcClockStatus, pcStatusDetails, targetStatus} from '../shared/data/targetStatus.mjs';
 import {createFieldDisplay} from '../shared/data/fieldDisplay.mjs';
 import {createSourceMeta} from '../shared/data/sourceMeta.mjs';
 import {clockChannelName, createClockPublisher} from '../shared/api/clockRelay.mjs';
@@ -75,11 +75,11 @@ const settingsModal = bindContentDialog(settingsDialog);
 const detailDialog = byId('overlay');
 const detailModal = bindContentDialog(detailDialog, releaseDetail);
 let drawerCleanup = null;
+let desktopVersion;
 if (window.breezeDesktop) {
   void window.breezeDesktop.dataTools('status').then(({version}) => {
-    const label = byId('version');
-    label.textContent = `v${version}`;
-    label.hidden = false;
+    desktopVersion = version;
+    renderVersion();
   }).catch(error => reportDiagnostic('ui.action_failed', error));
   const backgrounds = createWorkspaceBackground({
     openDialog(content, onDismiss) {
@@ -118,6 +118,11 @@ function set(id, text) {
   if (element && element.textContent !== String(text)) element.textContent = String(text);
 }
 
+function renderVersion() {
+  const version = desktopVersion || ui.data.version;
+  set('toolkit-version', version ? 'v' + version.replace(/^v/i, '') : '等待读取');
+}
+
 function api(path, body) {
   return requestJson(path, body === undefined ? {} : {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
@@ -141,13 +146,15 @@ let captureSourceChanging = false;
 let renderedCaptureSource;
 
 function captureOptions(data) {
-  return Object.keys(pendingCapture).length ? {...data?.captureEngines, ...pendingCapture} : data?.captureEngines;
+  const engines = data?.captureEngines;
+  return engines?.source === 'emulator' && pendingCapture.protocol_tool
+    ? {...engines, protocol_tool:pendingCapture.protocol_tool} : engines;
 }
 
 function rootOfferSerial(data) {
   const engines = captureOptions(data);
-  if (engines?.protocol_tool === 'safe' || engines?.garrison_pc_only === true
-      || ['host_protocol','pc_detection'].includes(data?.garrison?.meta?.source)) return null;
+  if (engines?.protocol_tool === 'safe' || engines?.source === 'pc'
+      || data?.garrison?.meta?.source === 'host_protocol') return null;
   return data?.garrison?.meta?.code === rootMissingCode ? data?.service?.adb?.serial : null;
 }
 
@@ -166,7 +173,7 @@ async function runAdbJob(action, params) {
 
 /**
  * 检测到 adb 未以 Root 运行满 3 秒后，用居中确认弹窗询问一次是否代为获取。
- * 只询问一次（按设备地址记忆）；拒绝后可在「选择 ADB → 获取 Root」手动执行。
+ * 只询问一次（按设备地址记忆）；拒绝后可在「模拟器 → 获取 Root」手动执行。
  */
 function offerAdbRoot(data) {
   const serial = rootOfferSerial(data);
@@ -198,7 +205,7 @@ function offerAdbRoot(data) {
       });
       if (rootOfferSerial(ui.data) !== serial) return;
       if (!allowed) {
-        toast("已跳过。需要 Root 时，打开「选择 ADB」", "info");
+        toast("已跳过。可在「模拟器」中手动获取 Root。", "info");
         return;
       }
       const job = await runAdbJob("adb-root", {path: adb.path, serial: adb.serial});
@@ -273,18 +280,16 @@ function renderSettings(data) {
   const engines = captureOptions(data);
   const tool = engines?.protocol_tool;
   const pcSource = engines?.source === 'pc';
-  const detectionHelp = byId('pc-detection-help');
-  detectionHelp.toggleAttribute('hidden', !engines?.garrison_enabled || !engines.garrison_pc_only || tool === 'safe');
   for (const input of document.querySelectorAll('[data-protocol-tool]')) {
     const checked = input.value === tool;
     if (input.checked !== checked) input.checked = checked;
+    input.parentElement.toggleAttribute('hidden', pcSource && input.value !== 'safe');
     input.toggleAttribute('disabled', pcSource || !Object.hasOwn(protocolTools, tool) || Object.hasOwn(pendingCapture, 'protocol_tool'));
   }
   for (const input of document.querySelectorAll('[data-engine]')) {
     if (input.dataset.saving) continue;
     const value = data.captureEngines?.[input.dataset.engine + '_' + input.dataset.engineKey];
-    const emulatorOnly = input.dataset.engineKey === 'pc_only' ||
-      (input.dataset.engine === 'general' && input.dataset.engineKey === 'enabled');
+    const emulatorOnly = input.dataset.engine === 'general' && input.dataset.engineKey === 'enabled';
     input.toggleAttribute('disabled', typeof value !== 'boolean' || (pcSource && emulatorOnly));
     if (input.checked !== (value === true)) input.checked = value === true;
   }
@@ -680,12 +685,15 @@ function renderRng() {
 let currentClockSample = null;
 function renderPetClock() {
   const clock = ui.data.clock || {};
-  const available = clock === currentClockSample && clock.connected;
+  const pc = ui.data.captureEngines?.source === 'pc';
+  const clockMatchesSource = (clock.meta?.captureSource === 'pc') === pc;
+  const available = clock === currentClockSample && clock.connected && clockMatchesSource
+    && clock.meta?.collectionState === 'current';
   const frame = available ? formatValue(clock.fixedFrame) : '—';
   pet.updateClock({
     time: available ? formatClock(clock.gameTime) : '—',
     frame: frame === '—' ? frame : 'F' + frame,
-    source: available ? '' : '游戏未链接',
+    source: available ? '' : pcClockStatus(pc && captureEnginesCurrent ? ui.data.captureEngines?.pc_capture?.state : null),
   });
 }
 
@@ -697,94 +705,59 @@ function renderClock() {
     const field=ui.policy.fields.find(field => field.id === 'stage_global.'+key);
     set(id,label+(field?.display === false ? '未展示' : field?.collect === false ? '未采集' : formatter(clock[key])));
   }
-  entityDetails?.updateClock(clock);
-  renderPcClock(clock);
-}
-
-function renderPcClock(clock) {
-  const available = clock.meta?.captureSource === 'pc' && clock.meta.collectionState === 'current';
-  const pauseField = ui.policy.fields.find(item => item.id === 'battle.isPaused');
-  const paused = pauseField?.display !== false && pauseField?.collect !== false && clock.isPaused;
-  const states = {idle:'空闲', initializing:'初始化', playing:paused ? '已暂停' : '作战中', finished:'已结算'};
-  const speeds = ['慢速', '标准', '快速', '超快速'];
-  for (const [field, id, format] of [
-    ['state', 'pc-battle-state', value => states[value]], ['fixedFrame', 'pc-battle-frame', formatValue],
-    ['gameTime', 'pc-battle-time', formatClock], ['realPlayTime', 'pc-real-time', formatClock],
-    ['speedLevel', 'pc-battle-speed', value => speeds[value]],
-  ]) {
-    const policy = ui.policy.fields.find(item => item.id === 'battle.' + field);
-    set(id, policy?.display === false ? '未展示' : policy?.collect === false ? '未采集' :
-      available && clock[field] != null ? format(clock[field]) ?? '—' : '—');
+  if (ui.data.captureEngines?.source === 'pc') {
+    const field = ui.policy.fields.find(item => item.id === 'battle.realPlayTime');
+    const current = clock === currentClockSample && clock.meta?.captureSource === 'pc'
+      && clock.meta.collectionState === 'current';
+    const value = current ? clock.realPlayTime : null;
+    set('global-real-time', field?.display === false ? '未展示'
+      : field?.collect === false ? '未采集' : formatClock(value));
   }
+  entityDetails?.updateClock(clock);
 }
 
-let currentPcCheck = null;
-let pcStreamOnline = false;
-const pcReconnect = createPcReconnect(() => command('pc-reconnect'), renderTargetStatus);
-let pcExpiryTimer;
-let pcExpiresAt;
+let captureEnginesCurrent = false;
+let modulesOnline = false;
 function renderTargetStatus() {
   const button = byId('adb-select');
-  const engines = captureOptions(ui.data);
-  let {label, tone, caption, expiresAt} = targetStatus(engines, ui.data.service, {
-    adbCurrent:ui.adbCurrent, pcCurrent:currentPcCheck !== null && currentPcCheck === ui.data.captureEngines?.pc_check,
+  const engines = ui.data.captureEngines;
+  const pc = engines?.source === 'pc';
+  const {label, tone, caption} = targetStatus(engines, ui.data.service, {
+    adbCurrent:ui.adbCurrent, pcCurrent:captureEnginesCurrent,
   });
-  if (engines?.source === 'pc' && engines.pc_capture?.message) {
-    label = 'PC客户端';
-    caption = engines.pc_capture.message;
-    tone = ['current', 'waiting_battle'].includes(engines.pc_capture.state) ? 'online' : 'pending';
-  }
-  if (!engines?.garrison_pc_only || !pcStreamOnline) pcReconnect.reset();
-  if (expiresAt !== undefined) pcReconnect.observe(currentPcCheck?.revision);
-  if (pcReconnect.busy) {
-    tone = 'pending';
-    caption = '正在重新核验 PC 端连接…';
-  }
-  if (expiresAt !== pcExpiresAt) {
-    clearTimeout(pcExpiryTimer);
-    pcExpiresAt = expiresAt;
-    if (expiresAt !== undefined) pcExpiryTimer = setTimeout(() => {
-      pcExpiresAt = undefined;
-      renderTargetStatus();
-    }, Math.max(1, expiresAt - Date.now() + 1));
-  }
   set('target-select-label', label);
-  if (button.dataset.tone !== tone || button.title !== caption) {
-    button.dataset.tone = tone;
-    button.title = caption;
-    button.setAttribute('aria-label', label + '，' + caption.replace(/^ADB /, ''));
+  const description = label + '，' + caption;
+  if (button.dataset.tone !== tone) button.dataset.tone = tone;
+  if (button.title !== caption) button.title = caption;
+  if (button.getAttribute('aria-label') !== description) {
+    button.setAttribute('aria-label', description);
   }
-  if (byId('pc-target-status')) {
-    if (engines?.garrison_pc_only) {
-      const lines = [pcStreamOnline ? caption : '正在等待工具包状态连接恢复…'];
-      if (pcStreamOnline && currentPcCheck && currentPcCheck === ui.data.captureEngines?.pc_check) {
-        if (engines.garrison_enabled && engines.protocol_tool === 'safe') {
-          lines.push('卫戍采集 · ' + protocolStateText(engines));
-        } else {
-          lines.push(engines.garrison_enabled ? '当前仅检测卫戍连接，安全模式可采集对局。' : '卫戍引擎已关闭。');
-        }
-      }
-      if (pcReconnect.error) lines.push(pcReconnect.error);
-      set('pc-target-status', lines.join('\n'));
-      byId('pc-reconnect').toggleAttribute('disabled', !pcStreamOnline || pcReconnect.busy);
-    } else detailModal.close();
+  if (detailDialog.open && byId('pc-mode-details')) {
+    if (pc) renderPcDetails(captureEnginesCurrent ? engines : null);
+    else detailModal.close();
   }
-  if (engines?.garrison_pc_only && byId('adb-path')) detailModal.close();
+  if (pc && byId('adb-path')) detailModal.close();
+}
+
+function renderPcDetails(engines) {
+  const status = pcStatusDetails(engines?.pc_capture);
+  const missing = byId('pc-status-stream');
+  const detail = engines?.pc_capture?.code ? engines.pc_capture.message : '';
+  missing.hidden = Boolean(engines) && !detail;
+  set('pc-status-stream', engines ? detail : modulesOnline ? '等待客户端状态同步…' : '正在等待工具包状态连接恢复…');
+  set('pc-client-status', status.connection);
+  set('pc-access-status', status.access);
 }
 
 function renderCaptureSource(engines) {
   const pc = engines?.source === 'pc';
   setEnemyFastStream?.(pc);
   byId('capture-source').toggleAttribute('disabled', !engines?.source || captureSourceChanging);
-  if (pc) {
-    set('pc-capture-notice', engines.pc_capture?.message || '正在扫描 PC 客户端…');
-    document.querySelector('[data-action="pc-scan"]').toggleAttribute('disabled', engines.pc_capture?.state === 'authorizing');
-  }
-  if (renderedCaptureSource === pc) return;
+  if (renderedCaptureSource === pc) return false;
   renderedCaptureSource = pc;
-  byId('pc-overview').toggleAttribute('hidden', !pc);
+  if (!pc) showToast.dismissKeys(key => key === 'pc-capture');
+  byId('global-real-play').hidden = !pc;
   set('capture-source', pc ? '切换至模拟器' : '切换至PC端');
-  set('capture-mode', pc ? 'PC端模式' : '模拟器模式');
   for (const control of document.querySelectorAll('.overview-tools button, .top-command [data-action="cache"]')) {
     control.toggleAttribute('disabled', pc);
   }
@@ -794,6 +767,7 @@ function renderCaptureSource(engines) {
       control.toggleAttribute('hidden', pc);
     }
   }
+  return true;
 }
 
 function render(changed = null) {
@@ -801,6 +775,7 @@ function render(changed = null) {
   if (has('policyGeneration')) renderCaptureControls();
   if (has('characterOverview')) renderCharacterOverview();
   const data = ui.data;
+  if (has('version')) renderVersion();
   if (has('service') || has('garrison') || has('captureEngines')) offerAdbRoot(data);
   if (has('captureEngines') && !settingsDialog.open) offerPacketToolFallback(data);
   if (has('options')) {
@@ -812,10 +787,11 @@ function render(changed = null) {
   }
   if (has("service")) logs.metadata(data.service?.logs);
   if (has("service") || has("garrison") || has("captureEngines")) {
-    operations.update(pcStreamOnline, data.captureEngines, data.service, data.garrison);
+    operations.update(modulesOnline, data.captureEngines, data.service, data.garrison);
   }
-  if (has('clock') || has('policyGeneration')) renderClock();
-  if (has('captureEngines')) renderCaptureSource(data.captureEngines);
+  const sourceChanged = has('captureEngines') && renderCaptureSource(data.captureEngines);
+  if (has('clock') || has('policyGeneration') || sourceChanged) renderClock();
+  else if (has('captureEngines') && pet.clockVisible()) renderPetClock();
   if (has("service") || has("captureEngines")) renderTargetStatus();
   if (has('stage') || has('captureEngines')) {
     const stageMatchesSource = (data.stage?.meta?.captureSource === 'pc') === (data.captureEngines?.source === 'pc');
@@ -1059,7 +1035,6 @@ async function action(name) {
       }
       return;
     }
-    if (name === 'pc-scan') return command('pc-scan');
     if (name === 'settings') return openSettings();
     if (name === 'logs' || name === 'diagnostics') return openSettings('logs');
     if (name === "ws-check") return runWsCheck();
@@ -1071,19 +1046,8 @@ async function action(name) {
     }
     if (["guide", "api"].includes(name)) { const data = await api("/api/docs/" + name); return openContent(name === "guide" ? "使用教程" : "WS 接口说明", markdown(data.markdown)); }
     if (name === "adb") {
-      if (captureOptions(ui.data)?.garrison_pc_only !== true) return openAdbDrawer();
-      const status = node('p', 'adb-status');
-      status.id = 'pc-target-status';
-      status.setAttribute('role', 'status');
-      const reconnect = node('button', 'button primary', '重新核验并自动连接');
-      reconnect.type = 'button';
-      reconnect.id = 'pc-reconnect';
-      reconnect.onclick = pcReconnect.run;
-      const actions = node('div', 'adb-actions');
-      actions.append(reconnect);
-      const content = node('div');
-      content.append(status, actions);
-      openContent('PC 端检测', content);
+      if (ui.data.captureEngines?.source !== 'pc') return openAdbDrawer();
+      openContent('PC端模式', byId('pc-mode-template').content.cloneNode(true));
       return renderTargetStatus();
     }
     if (name.endsWith("-columns")) {
@@ -1177,6 +1141,7 @@ async function runWsCheck() {
 
 function showNotifications() {
   for (const item of readNotifications(ui.data.notifications)) {
+    if (item.key === 'pc-capture' && ui.data.captureEngines?.source !== 'pc') continue;
     if (item.code === rootMissingCode && rootOfferSerial(ui.data)) {
       if (item.key) showToast.dismissKeys(key => key === item.key);
       continue;
@@ -1291,17 +1256,17 @@ async function startLive() {
         garrison.show(ui.data.columns?.enemy, ui.data.garrison, false, ui.page === 'garrison');
       }
       if (channel === 'modules') {
-        pcStreamOnline = active;
+        modulesOnline = active;
         if (!active) {
           ui.adbCurrent = false;
-          currentPcCheck = null;
+          captureEnginesCurrent = false;
           for (const topic of monitoredAttributeTopics) staleAttributeTopics.add(topic);
           render(new Set(monitoredAttributeTopics));
         }
         renderTargetStatus();
         enemyMiniPublisher?.publish();
       }
-      operations.update(pcStreamOnline, ui.data.captureEngines, ui.data.service, ui.data.garrison);
+      operations.update(modulesOnline, ui.data.captureEngines, ui.data.service, ui.data.garrison);
       renderClock();
       renderEntityDetails();
       if (channel === 'clock' && !active) clockPublisher?.update(relayClock, false);
@@ -1318,7 +1283,7 @@ async function startLive() {
         const allowReplay = channel === 'modules' && connected.has('modules')
           && (staleAttributeTopics.has(message?.topic) || (!ui.garrisonCurrent && message?.topic === 'garrison')
             || (!ui.adbCurrent && message?.topic === 'service')
-            || (currentPcCheck === null && message?.topic === 'captureEngines'));
+            || (!captureEnginesCurrent && message?.topic === 'captureEngines'));
         const fastReplay = channel === 'enemy-fast' && connected.has(channel) && miniFast == null;
         const accepted = updates.receive(channel, message, {allowReplay: allowReplay || clockReplay || fastReplay});
         if (accepted && message.topic === 'enemies') {
@@ -1345,7 +1310,7 @@ async function startLive() {
         if (accepted && channel === 'modules' && connected.has(channel)) staleAttributeTopics.delete(message.topic);
         if (accepted && channel === 'modules' && message.topic === 'service') ui.adbCurrent = connected.has(channel);
         if (accepted && channel === 'modules' && message.topic === 'captureEngines') {
-          currentPcCheck = connected.has(channel) && message.data?.garrison_pc_only === true ? message.data.pc_check ?? null : null;
+          captureEnginesCurrent = connected.has(channel);
         }
       }
       catch (error) {
@@ -1390,8 +1355,15 @@ async function startLive() {
     command('frontend',{target:'page-status',clientId:presentationClient})
       .catch(()=>{}).finally(()=>{heartbeatPending=false;});
   }, 2000);
-  document.addEventListener('visibilitychange', renderTargetStatus);
-  window.addEventListener('pagehide', () => { clearTimeout(pcExpiryTimer); document.removeEventListener('visibilitychange', renderTargetStatus); clearInterval(watchTimer); operations.destroy(); sources.forEach(source => source.close()); clockPublisher?.close(); enemyMiniPublisher?.close(); stageGlobal.destroy(); garrison.destroy(); }, {once: true});
+  window.addEventListener('pagehide', () => {
+    clearInterval(watchTimer);
+    operations.destroy();
+    sources.forEach(source => source.close());
+    clockPublisher?.close();
+    enemyMiniPublisher?.close();
+    stageGlobal.destroy();
+    garrison.destroy();
+  }, {once: true});
   window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 }
 
@@ -1433,45 +1405,29 @@ byId("toast-enabled").onchange = async event => { try { await command("setting",
 for (const input of document.querySelectorAll("[data-duration]")) input.onchange = async () => { const value = Math.max(10, Math.min(120000, input.value === "" ? Number(input.defaultValue) : Math.round(Number(input.value)))); input.value = value; try { await command("setting", {section: "toast", key: "duration_ms", value: {[input.dataset.duration]: value}}); } catch (error) { toast(error.message, "error"); } };
 for (const input of document.querySelectorAll("[data-setting]")) input.onchange = async () => { input.disabled = true; try { await command("setting", {section: input.dataset.setting, key: input.dataset.key, value: input.checked}); } catch (error) { input.checked = !input.checked; toast(error.message, "error"); } finally { input.disabled = false; } };
 for (const input of document.querySelectorAll('[data-engine]')) input.onchange = async () => {
-  const pcTarget = input.dataset.engine === 'garrison' && input.dataset.engineKey === 'pc_only';
   const value = input.checked;
-  const before = ui.data.captureEngines;
   input.dataset.saving = 'true';
   input.disabled = true;
-  if (pcTarget) {
-    currentPcCheck = null;
-    pendingCapture.garrison_pc_only = value;
-    renderTargetStatus();
-    offerAdbRoot(ui.data);
-    renderSettings(ui.data);
-  }
   try {
     await command('capture-engine', {engine: input.dataset.engine, key: input.dataset.engineKey, value});
-    if (pcTarget && ui.data.captureEngines?.garrison_pc_only === before?.garrison_pc_only) {
-      ui.data.captureEngines = {...ui.data.captureEngines, garrison_pc_only:value};
-    }
   } catch (error) {
     input.checked = !value;
     toast(error.message, 'error');
   } finally {
-    if (pcTarget) delete pendingCapture.garrison_pc_only;
     delete input.dataset.saving;
-    input.disabled = false;
-    if (pcTarget) {
-      renderSettings(ui.data);
-      renderTargetStatus();
-    }
+    input.disabled = ui.data.captureEngines?.source === 'pc' &&
+      input.dataset.engine === 'general' && input.dataset.engineKey === 'enabled';
   }
 };
 async function saveProtocolTool(value) {
-  if (!Object.hasOwn(protocolTools,value) || pendingCapture.protocol_tool) return;
+  if (ui.data.captureEngines?.source === 'pc' || !Object.hasOwn(protocolTools,value) || pendingCapture.protocol_tool) return;
   const previous = ui.data.captureEngines?.protocol_tool;
   pendingCapture.protocol_tool = value;
   offerAdbRoot(ui.data);
   renderSettings(ui.data);
   try {
     await command('capture-engine', {engine: 'protocol', key: 'tool', value});
-    if (ui.data.captureEngines?.protocol_tool === previous) {
+    if (ui.data.captureEngines?.source === 'emulator' && ui.data.captureEngines.protocol_tool === previous) {
       ui.data.captureEngines = {...ui.data.captureEngines, protocol_tool:value};
     }
     toast('已切换到' + protocolTools[value], 'success');

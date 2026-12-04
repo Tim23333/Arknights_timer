@@ -55,92 +55,152 @@ async function replay(service) {
 }
 
 async function checkProtocolSettings(page, stream) {
-  const engines = {garrison_enabled:true, protocol_enabled:true, protocol_tool:'auto', garrison_pc_only:false};
-  const send = patch => stream.send({...engines,...patch}, 'captureEngines');
-  const commands = [];
-  const observe = request => {
-    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/command') {
-      const {action,params} = request.postDataJSON();
-      if (action === 'capture-engine') commands.push(params);
-    }
+  let engines = {source:'emulator', garrison_enabled:true, protocol_enabled:true, protocol_tool:'auto'};
+  let emulatorTool = 'auto';
+  const send = patch => {
+    engines = {...engines,...patch};
+    stream.send(engines, 'captureEngines');
   };
-  page.on('request', observe);
+  const commands = [];
+  const endpoint = '**/api/command';
+  const respond = route => {
+    const {action,params} = route.request().postDataJSON();
+    if (!['capture-engine','capture-source'].includes(action)) return route.continue();
+    commands.push({action,params});
+    if (action === 'capture-engine') {
+      if (params.key === 'tool') {
+        emulatorTool = params.value;
+        send({protocol_tool:emulatorTool,protocol_status:'waiting_game'});
+      } else {
+        send({garrison_enabled:params.value,protocol_enabled:params.value,
+          protocol_status:params.value ? 'waiting_match' : 'disabled'});
+      }
+    }
+    if (action === 'capture-source') {
+      const pc = params.source === 'pc';
+      send({source:params.source,protocol_tool:pc ? 'safe' : emulatorTool,
+        protocol_status:pc ? 'npcap_missing' : 'waiting_game',
+        pc_capture:pc ? {state:'waiting_battle',message:'等待进入 PC 战局'} : {state:'idle'}});
+    }
+    return route.fulfill({json:{accepted:true}});
+  };
+  await page.route(endpoint,respond);
   try {
     send({protocol_status:'waiting_game'});
-    await page.locator('#pet-menu').evaluate(menu => menu.showPopover());
-    await page.getByRole('button',{name:'其他设置'}).click();
+    const openSettings = async () => {
+      await page.locator('#pet-menu').evaluate(menu => menu.showPopover());
+      await page.getByRole('button',{name:'其他设置'}).click();
+    };
+    const closeSettings = page.getByRole('button',{name:'关闭运行设置'});
+    const captureSource = page.locator('#capture-source');
+    const target = page.locator('#adb-select');
+    const mode = page.getByRole('group',{name:'采集模式'});
+    await mode.getByRole('button',{name:/^模拟器，/}).waitFor();
+    assert.equal((await target.innerText()).trim(),'模拟器');
+    await page.locator('.brand-home').click();
+    await page.locator('#overview-global > summary').click();
+    const globalToolbar = page.locator('.global-toolbar');
+    const verifyGlobalToolbar = async visibleGroups => {
+      const centers = await globalToolbar.evaluate(toolbar => [...toolbar.children]
+        .map(element => element.getBoundingClientRect())
+        .filter(rect => rect.width && rect.height)
+        .map(rect => rect.y + rect.height / 2));
+      assert.equal(centers.length,visibleGroups);
+      assert.ok(Math.max(...centers) - Math.min(...centers) <= 1);
+      assert.ok((await globalToolbar.boundingBox()).height <= 45);
+      assert.equal(await globalToolbar.locator('#global-meta .meta-frame').count(),3);
+    };
+    await verifyGlobalToolbar(3);
+    assert.equal(await mode.getByRole('button').count(),2);
+    assert.equal(await mode.locator('.adb-lamp').count(),1);
+    assert.equal(await page.locator('.top-brand').innerText(),'');
+    const modeSizes = () => mode.evaluate(group => [group,...group.children].map(element => {
+      const {width,height} = element.getBoundingClientRect();
+      return {width,height};
+    }));
+    const simulatorSizes = await modeSizes();
+    await openSettings();
     const group = page.getByRole('group',{name:'卫戍引擎',exact:true});
-    assert.equal(await group.getByRole('switch',{name:'仅检测 PC'}).count(),1);
+    const versionInfo = page.getByRole('region',{name:'版本信息'});
+    const dependencies = page.getByRole('region',{name:'依赖管理'});
+    await versionInfo.getByRole('link',{name:'项目仓库'}).waitFor();
+    await versionInfo.getByRole('link',{name:'版本发布'}).waitFor();
+    const version = await page.evaluate(async () => {
+      if (window.breezeDesktop) return (await window.breezeDesktop.dataTools('status')).version;
+      return (await (await fetch('/api/state')).json()).version;
+    });
+    assert.ok(version);
+    await versionInfo.getByText('v' + version.replace(/^v/i,''),{exact:true}).waitFor();
+    assert.equal(await versionInfo.evaluate(section => section.nextElementSibling.id),'settings-dependencies');
+    assert.ok((await versionInfo.boundingBox()).y < (await dependencies.boundingBox()).y);
+    assert.equal(await group.getByRole('switch',{name:'仅检测 PC',includeHidden:true}).count(),0);
     assert.equal(await group.getByRole('radio').count(),3);
     assert.equal(await page.locator('[data-engine="protocol"]').count(),0);
     const safe = page.getByRole('radio',{name:'抓包方式：安全模式'});
-    await page.getByRole('switch',{name:'仅检测 PC'}).check();
-    await page.locator('#pc-detection-help').waitFor();
-    const target = page.locator('#adb-select');
-    await target.filter({hasText:'选择PC端'}).waitFor({state:'attached'});
-    send({garrison_pc_only:true,protocol_status:'pc_connected'});
-    await page.locator('#adb-select[data-tone=pending]').waitFor({state:'attached'});
-    assert.equal(await page.locator('#protocol-status').count(),0);
-    await safe.check();
-    await page.locator('#pc-detection-help').waitFor({state:'hidden'});
-    send({protocol_tool:'safe',garrison_pc_only:true,protocol_status:'npcap_missing',
-      pc_check:{state:'connected', checked_at_ms:Date.now()}});
+    send({protocol_status:'capture_unavailable'});
+    await page.getByRole('button',{name:'切换并重试'}).click();
+    const builtin = page.getByRole('radio',{name:'抓包方式：内置抓包器'});
+    await page.waitForFunction(() => document.querySelector('[data-protocol-tool][value=builtin]').checked);
+    await closeSettings.click();
+    await captureSource.click();
     await page.locator('#adb-select[data-tone=online]').waitFor({state:'attached'});
-    const dependencies = page.getByRole('region',{name:'依赖管理'});
+    assert.equal((await target.innerText()).trim(),'PC端');
+    assert.deepEqual(await modeSizes(),simulatorSizes);
+    assert.equal(await page.locator('#pc-overview').count(),0);
+    assert.equal(await page.locator('#global-real-play').evaluate(row => row.hidden),false);
+    await verifyGlobalToolbar(2);
+    await openSettings();
+    assert.equal(await group.getByRole('radio').count(),1);
+    assert.equal(await safe.isChecked(),true);
+    assert.equal(await safe.isDisabled(),true);
     await dependencies.getByRole('button',{name:'检测状态'}).waitFor();
     await dependencies.getByRole('button',{name:/安装 Npcap/}).waitFor();
-    send({protocol_status:'capture_unavailable'});
-    const confirm = page.getByRole('button',{name:'切换并重试'});
-    await confirm.waitFor();
-    send({protocol_tool:'safe',garrison_pc_only:true,protocol_status:'waiting_match'});
-    await page.waitForFunction(() => document.querySelector('[data-protocol-tool][value=safe]').checked);
-    await confirm.click();
-    await confirm.waitFor({state:'detached'});
-    await page.getByRole('button',{name:'关闭运行设置'}).click();
+    await closeSettings.click();
+    await page.getByRole('dialog',{name:'运行设置'}).waitFor({state:'hidden'});
+    await target.focus();
+    await page.keyboard.press('Enter');
+    const details = page.getByRole('dialog',{name:'PC端模式'});
+    const client = details.getByRole('region',{name:'客户端连接'});
+    await client.getByText('已连接',{exact:true}).waitFor();
+    await client.getByText('已取得只读权限',{exact:true}).waitFor();
+    assert.equal(await details.getByRole('region').count(),1);
+    assert.equal(await details.getByRole('heading',{name:/通用采集|卫戍采集/}).count(),0);
+    assert.equal(await page.locator('[data-action="pc-scan"]').count(),0);
+    send({pc_capture:{state:'authorizing',message:'请在 Windows 中确认本次只读授权'}});
+    await client.getByText('等待 Windows 确认',{exact:true}).waitFor();
+    await client.getByText('已发现客户端',{exact:true}).waitFor();
+    send({pc_capture:{state:'current',message:'PC 战局采集中'}});
+    await client.getByText('已取得只读权限',{exact:true}).waitFor();
+    const closeDetails = page.getByRole('button',{name:'关闭详情'});
+    await page.keyboard.press('Escape');
+    await details.waitFor({state:'hidden'});
+    assert.equal(await target.evaluate(button => document.activeElement === button),true);
+    await openSettings();
+    await group.getByRole('switch',{name:'卫戍引擎当前启用'}).uncheck();
+    await closeSettings.click();
     await target.click();
-    const result = page.locator('#pc-target-status');
-    await result.filter({hasText:'等待 PC 客户端核查结果'}).waitFor();
-    send({protocol_tool:'safe',garrison_pc_only:true,
-      pc_check:{state:'connected',checked_at_ms:Date.now()-9000}});
-    await result.filter({hasText:'已失效'}).waitFor();
-    send({garrison_pc_only:true,pc_check:{state:'waiting_game',checked_at_ms:Date.now()}});
-    await result.filter({hasText:'等待 Arknights.exe 启动'}).waitFor();
-    const reconnect = page.getByRole('button',{name:'重新核验并自动连接'});
-    const path = '**/api/command';
-    let attempts = 0;
-    const recheck = route => {
-      if (route.request().postDataJSON().action !== 'pc-reconnect') return route.continue();
-      attempts++;
-      if (attempts === 1) return route.fulfill({status:503,json:{error:'连接核验暂时不可用'}});
-      return route.fulfill({json:{accepted:true,revision:2}});
-    };
-    await page.route(path,recheck);
-    try {
-      await reconnect.click();
-      await result.filter({hasText:'连接核验暂时不可用'}).waitFor();
-      await reconnect.click();
-      await result.filter({hasText:'正在重新核验'}).waitFor();
-      assert.equal(await reconnect.isDisabled(),true);
-      await page.getByRole('button',{name:'关闭详情'}).click();
-      await target.click();
-      assert.equal(await reconnect.isDisabled(),true);
-      send({garrison_pc_only:true,pc_check:{state:'connected',checked_at_ms:Date.now(),revision:1}});
-      send({garrison_pc_only:true,pc_check:{state:'checking',checked_at_ms:0,revision:2}});
-      assert.equal(await reconnect.isDisabled(),true);
-      send({garrison_pc_only:true,pc_check:{state:'connected',checked_at_ms:Date.now(),revision:2}});
-      await result.filter({hasText:'已核实'}).waitFor();
-      assert.equal(await reconnect.isDisabled(),false);
-      assert.equal(attempts,2);
-    } finally {
-      await page.unroute(path,recheck);
-    }
-    send({garrison_pc_only:false});
-    await page.locator('#overlay').waitFor({state:'hidden'});
-    assert.equal((await target.innerText()).trim(),'选择 ADB');
-    assert.deepEqual(commands,[{engine:'garrison',key:'pc_only',value:true},
-      {engine:'protocol',key:'tool',value:'safe'}]);
+    await client.getByText('已连接',{exact:true}).waitFor();
+    await closeDetails.click();
+    await captureSource.click();
+    await mode.getByRole('button',{name:/^模拟器，/}).waitFor();
+    assert.deepEqual(await modeSizes(),simulatorSizes);
+    assert.equal(await page.locator('#global-real-play').evaluate(row => row.hidden),true);
+    await verifyGlobalToolbar(3);
+    await target.click();
+    await page.getByRole('dialog',{name:'选择 ADB'}).getByRole('textbox',{name:'ADB 可执行文件'}).waitFor();
+    await closeDetails.click();
+    await openSettings();
+    assert.equal(await group.getByRole('radio').count(),3);
+    assert.equal(await builtin.isChecked(),true);
+    await closeSettings.click();
+    assert.deepEqual(commands,[
+      {action:'capture-engine',params:{engine:'protocol',key:'tool',value:'builtin'}},
+      {action:'capture-source',params:{source:'pc'}},
+      {action:'capture-engine',params:{engine:'garrison',key:'enabled',value:false}},
+      {action:'capture-source',params:{source:'emulator'}},
+    ]);
   } finally {
-    page.off('request',observe);
+    await page.unroute(endpoint,respond);
   }
 }
 
@@ -356,6 +416,7 @@ async function run(name, states) {
     assert.equal(await sourceLabel.isVisible(), false);
     assert.equal(await coverage.isVisible(), false);
     await checkProtocolSettings(page,stream);
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
     assert.deepEqual(errors,[]);
     return {eighth,missing,bossName:'歼灭机甲',full,partial,reset,reportRounds:15,errors};
   } finally {

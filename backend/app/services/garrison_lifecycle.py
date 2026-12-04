@@ -65,13 +65,13 @@ class GarrisonLifecycle:
     def observe(self, snapshot: dict, protocol: str, owner: str | None, *, now: float) -> Notice | None:
         meta = snapshot.get('meta') or {}
         status, reason, code = snapshot.get('status'), meta.get('reason'), meta.get('code')
-        host = meta.get('source') in ('host_protocol', 'pc_detection')
+        host = meta.get('source') == 'host_protocol'
         if status == 'disabled':
             self.reset()
             return None
         if not host and self.manual_selection(meta):
             self._interrupted = self._linked
-            return self._waiting_notice('select', Notice('需要选择 ADB 设备', '点击「选择 ADB」连接模拟器。', 'warn', 'warn'))
+            return self._waiting_notice('select', Notice('需要选择 ADB 设备', '点击「模拟器」选择 ADB 设备。', 'warn', 'warn'))
         if code and code not in _TRANSIENT and reason != 'scene_finished':
             # The existing actionable-error channel owns the immediate warning.
             self._cancel()
@@ -92,7 +92,7 @@ class GarrisonLifecycle:
             return None
         session = snapshot.get('captureSessionId')
         if status == 'active' and meta.get('collectionState') == 'current' and isinstance(session, str) and session:
-            if host and (meta['source'] == 'pc_detection' or protocol != 'capturing' or owner != session):
+            if host and (protocol != 'capturing' or owner != session):
                 return self._loss(now)
             return self._active(session, snapshot.get('round'), protocol, owner, now, host=host)
         if self.session:
@@ -107,9 +107,7 @@ class GarrisonLifecycle:
             target = 'PC 客户端' if meta.get('target') == 'pc' else '模拟器'
             if protocol == 'waiting_game':
                 return self._waiting_notice(protocol, Notice(f'等待{target}启动', '启动后会自动连接。'))
-            if protocol == 'pc_connected':
-                return self._waiting_notice(protocol, Notice('PC 客户端已连接', '要采集对局，请选择安全模式。', semantic='success'))
-            if protocol == 'waiting_match' and meta['source'] == 'host_protocol':
+            if protocol == 'waiting_match':
                 return self._waiting_notice(protocol, Notice('卫戍引擎已就绪', '等待本机网卡上的对局连接。'))
             return None
         if protocol == 'opening_armed' and (status == 'locating' or reason in ('scene_unbound', 'scene_pending')):

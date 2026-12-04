@@ -7,7 +7,7 @@ const labels = {
   capture_unavailable: '抓包工具不可用：需要 ADB Root + tcpdump/内置抓包器 + ss',
   worker_failed: '协议采集已暂停',
   invalid_capture: '协议采集流不可用', device_error: 'ADB 协议采集暂不可用',
-  waiting_connection: '等待游戏建立网络连接', pc_connected: 'PC 客户端已连接',
+  waiting_connection: '等待游戏建立网络连接',
   ambiguous_target: '检测到多个游戏连接，等待确定本局连接',
   waiting_adapter: '等待匹配游戏连接的网卡',
   npcap_missing: '未检测到 Npcap，可在运行设置的依赖管理中安装',
@@ -25,9 +25,10 @@ export function protocolFailure(status, code) {
 
 export function protocolStateText(engines) {
   if (!engines) return '';
-  const {protocol_status:status, protocol_tool:tool, garrison_pc_only:pc} = engines;
+  const {protocol_status:status, protocol_tool:tool} = engines;
   if (engines.garrison_enabled === false) return '卫戍引擎已关闭';
-  const host = tool === 'safe' || pc === true;
+  const pc = engines.source === 'pc';
+  const host = tool === 'safe' || pc;
   const target = pc ? 'PC 客户端' : '模拟器';
   if (host && status === 'waiting_game') return '等待' + target + '启动';
   if (host && status === 'waiting_connection') return '等待' + target + '建立游戏连接';
@@ -39,7 +40,7 @@ export function protocolStateText(engines) {
 }
 
 export function deviceFallbackSource(engines) {
-  return engines?.protocol_enabled === true && engines.garrison_enabled !== false && engines.garrison_pc_only !== true
+  return engines?.protocol_enabled === true && engines.garrison_enabled !== false && engines.source !== 'pc'
     && engines.protocol_status === 'capture_unavailable' && ['auto','builtin'].includes(engines.protocol_tool)
     ? engines.protocol_tool : null;
 }

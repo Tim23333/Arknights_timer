@@ -6,11 +6,13 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 import logging
 import os
+import sys
 from threading import Lock
 from time import perf_counter
 
 import psutil
 
+from ..errors import BY_CODE, code_for_reason
 from tools.pc_battle import (PC_IMAGE, InconsistentPcFrame, NoPcBattle, PcBattleReader,
                              PcBattleSample, UnsupportedPcLayout)
 from tools.pc_memory import WindowsProcessMemory, query_process_image
@@ -18,7 +20,7 @@ from tools.pc_domains import ENEMY_LIVE_SCOPES
 from tools.pc_pathing import PATH_FIELDS
 
 from .host_access import close_handle
-from .pc_authorization import PcReadAuthorization
+from .pc_authorization import PcAuthorizationDisconnected, PcReadAuthorization
 
 PC_CLOCK_PERIOD = 1 / 120
 PC_ENEMY_FAST_PERIOD = 1 / 240
@@ -33,6 +35,10 @@ class PcCaptureResult:
     sample: PcBattleSample | None = None
     process: tuple[int, float, int] | None = None
     domains: dict | None = None
+
+    @property
+    def reason(self):
+        return '' if self.sample is not None else 'pc_' + self.state
 
 
 class PcCapture:
@@ -65,6 +71,7 @@ class PcCapture:
         self._world_reader = None
         self._world_memory = None
         self._world_generation = 0
+        self._world_topics = set()
         self._next_world = 0.
         self._closed = False
         self._metrics = {}
@@ -87,14 +94,39 @@ class PcCapture:
             self._status = ({'state': 'scanning', 'message': '正在扫描 PC 客户端…'} if active
                             else {'state': 'idle', 'message': ''})
 
-    def status(self):
+    def status(self, *, include_metrics=True):
         with self._lock:
+            if not include_metrics:
+                return dict(self._status)
             now = perf_counter()
             if now >= self._profile_at:
                 self._profile = self._summarize(now)
                 self._enemy_trace_profile = self._summarize_enemy_trace(now)
                 self._profile_at = now + 1.
             return {**self._status, 'metrics': self._profile, 'enemyFrameTrace': self._enemy_trace_profile}
+
+    def report(self, revision, reading, session, generation, last_frame):
+        """Record accepted publication evidence and return noteworthy transitions."""
+        with self._lock:
+            if not self._active or revision != self._revision:
+                return None
+            previous = self._status
+            same_session = previous.get('sessionId') == session and previous.get('policyGeneration') == generation
+            scopes = dict(previous.get('failedScopes', {})) if same_session and reading.sample is not None else {}
+            for name, domain in (reading.domains or {}).items():
+                reason = domain.get('reason', '')
+                if domain.get('value') is None and reason and reason not in {'not_collected', 'not_provided'}:
+                    scopes[name] = {'reason': reason, 'code': code_for_reason(reason) or 'CAPTURE.SOURCE_UNAVAILABLE'}
+                else:
+                    scopes.pop(name, None)
+            status = {'state': reading.state, 'message': reading.message, 'reason': reading.reason,
+                      'code': code_for_reason(reading.reason), 'revision': revision, 'sessionId': session,
+                      'policyGeneration': generation, 'lastAcceptedFrame': last_frame, 'failedScopes': scopes}
+            self._status = status
+            if (not same_session or previous.get('state') != status['state']
+                    or previous.get('failedScopes', {}) != scopes):
+                return {**status, 'previousState': previous.get('state')}
+            return None
 
     def trace_enemy_frame(self, context, stage, frame, at):
         if type(frame) is not int:
@@ -159,6 +191,7 @@ class PcCapture:
             self._schedule_key, self._roster_frame = key, None
             self._next_scope = dict.fromkeys(_DOMAIN_PERIOD, now)
             self._world_generation += 1
+            self._world_topics.clear()
             self._world_reader = None
             self._next_world = now
         self._schedule_frame = sample.frame
@@ -181,13 +214,14 @@ class PcCapture:
                 return None
             return reader.read_domains(sample, policy, 0, scopes=('world', 'map'),
                 observe=lambda name, *stats: self.observe(revision, name, *stats))
+        except InconsistentPcFrame:
+            return origin, 'frame_inconsistent'
         except (OSError, ValueError, KeyError):
-            # Foreground capture owns the connection and session transition.
-            return None
+            return origin, 'read_failed'
         except Exception:
             logging.getLogger(__name__).exception('PC 地图或关卡读取失败', extra={
                 'evt': 'runtime.pc.world', 'code': 'CAPTURE.READ_FAILED'})
-            return None
+            return origin, 'read_failed'
 
     def _poll_world(self, revision, sample, policy, now):
         # At most one job may be in flight. Readings keep their original
@@ -206,7 +240,11 @@ class PcCapture:
                         if end.frame > sample.frame:
                             self._world_work = generation, job
                             return domains
-                        domains = readings
+                        if isinstance(readings, str):
+                            domains = dict.fromkeys(self._world_topics, {'value': None, 'reason': readings})
+                        else:
+                            domains = readings
+                            self._world_topics.update(readings)
         if now >= self._next_world:
             with self._lock:
                 if self._active and revision == self._revision and not self._closed:
@@ -308,21 +346,35 @@ class PcCapture:
                 if domains.get(topic, {}).get('reason') == 'frame_inconsistent':
                     self._detail_schedule.pop(topic, None)
             result = PcCaptureResult('current', 'PC 战局采集中', sample, self._process, domains)
-        except NoPcBattle as error:
+        except NoPcBattle:
             self._detail_schedule.clear()
             self._schedule_key = None
             self._retry_at = perf_counter() + .25
-            result = PcCaptureResult('waiting_battle', str(error))
-        except InconsistentPcFrame as error:
-            result = PcCaptureResult('frame_inconsistent', str(error))
-        except (UnsupportedPcLayout, KeyError) as error:
+            result = PcCaptureResult('waiting_battle', '等待进入 PC 战斗')
+        except psutil.NoSuchProcess:
+            self.release()
+            self._retry_at = perf_counter() + .5
+            result = PcCaptureResult('waiting_game', '等待 PC 客户端重新连接')
+        except InconsistentPcFrame:
+            result = PcCaptureResult('frame_inconsistent', 'PC 采样未通过帧一致性校验')
+        except UnsupportedPcLayout:
             self.release()
             self._retry_at = perf_counter() + 5.
-            result = PcCaptureResult('unsupported_layout', str(error))
-        except (OSError, ValueError, psutil.Error) as error:
+            result = PcCaptureResult('unsupported_layout', 'PC 客户端与采集数据包不匹配')
+        except PcAuthorizationDisconnected:
             self.release()
             self._retry_at = perf_counter() + .75
-            result = PcCaptureResult('read_failed', f'PC 读取失败：{error}')
+            result = self._authorization_failure()
+        except (OSError, ValueError, KeyError, psutil.Error):
+            self.release()
+            self._retry_at = perf_counter() + .75
+            result = PcCaptureResult('read_failed', 'PC 读取失败，正在重试')
+        except Exception:
+            logging.getLogger(__name__).exception('PC 采集任务执行失败', extra={
+                'evt': 'runtime.pc.refresh', 'code': 'CAPTURE.READ_FAILED'})
+            self.release()
+            self._retry_at = perf_counter() + .75
+            result = PcCaptureResult('read_failed', 'PC 读取失败，正在重试')
         return self._result(revision, result)
 
     def poll_clock(self, policy):
@@ -429,6 +481,7 @@ class PcCapture:
         def fence():
             return reader.read_roster_fence(identity, policy, paired=True)
 
+        clock = None
         try:
             if (last and targets == last[2] and perf_counter() - last[3] < .25
                     and reader.pc_frame_hint(identity) == last[1]):
@@ -441,22 +494,24 @@ class PcCapture:
             clock, readings = reader.read_domains(clock, policy, 0, {'ids': targets}, scopes=(scope,), fence=fence,
                 observe=lambda name, *stats: self.observe(revision, name, *stats))
             reading = readings.get(scope)
-            if reading and reading.get('value') is not None:
+            if reading is not None:
                 return clock, reading
-        except (OSError, ValueError, KeyError):
-            # The connection owner handles battle transitions and authorization.
-            return
+        except (OSError, ValueError, KeyError) as error:
+            # A failed scope may withdraw its overlay in this verified context.
+            if clock is not None and clock.identity != identity:
+                return None
+            reason = 'frame_inconsistent' if isinstance(error, InconsistentPcFrame) else 'read_failed'
+            return clock, {'value': None, 'reason': reason}
 
     def _result(self, revision, result):
         with self._lock:
             if not self._active or revision != self._revision:
                 return None
-            self._status = {'state': result.state, 'message': result.message}
         return revision, result
 
     def _connect(self, revision):
-        if os.name != 'nt':
-            raise UnsupportedPcLayout('PC 客户端采集仅适用于 Windows x64')
+        if os.name != 'nt' or sys.maxsize < 2**32:
+            return None, PcCaptureResult('platform_unsupported', 'PC 客户端采集需要 Windows x64')
         matches = [proc.pid for proc in psutil.process_iter(['name'])
                    if (proc.info['name'] or '').casefold() == PC_IMAGE.casefold()]
         if len(matches) != 1:
@@ -493,7 +548,7 @@ class PcCapture:
                 return PcCaptureResult('idle', '')
             status = self._access.status()
             if status == 'granted':
-                return PcCaptureResult('waiting_game', '正在重连已授权的 PC 客户端…')
+                return PcCaptureResult('needs_authorization', '未取得 PC 只读句柄，正在重试。持续失败时请重启工具包')
             if status == 'pending':
                 self._prompted = True
                 return PcCaptureResult('authorizing', '请在 Windows 中确认本次只读授权')
@@ -501,4 +556,9 @@ class PcCapture:
                 self._access.authorize(target, image)
                 self._prompted = True
                 return PcCaptureResult('authorizing', '请在 Windows 中确认本次只读授权')
-            return PcCaptureResult('needs_authorization', '无法取得 PC 只读权限，请重新扫描以重试授权')
+            return self._authorization_failure()
+
+    def _authorization_failure(self):
+        state = self._access.failure_reason() or 'needs_authorization'
+        spec = BY_CODE[code_for_reason('pc_' + state)]
+        return PcCaptureResult(state, spec.label + '。' + spec.hint)
