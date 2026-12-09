@@ -354,7 +354,7 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
       : '';
     const freeze = find('freeze');
     const freezeState = typeof frozen === 'boolean' ? String(frozen) : 'unknown';
-    const [symbol, label] = {true: ['√', '已冻结'], false: ['×', '未冻结'], unknown: ['—', '冻结状态未知']}[freezeState];
+    const [symbol, label] = {true: ['✓', '已冻结'], false: ['×', '未冻结'], unknown: ['—', '冻结状态未知']}[freezeState];
     freeze.dataset.state = freezeState;
     freeze.textContent = symbol;
     freeze.setAttribute('aria-label', label);
