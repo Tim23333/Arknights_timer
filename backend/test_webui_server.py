@@ -57,6 +57,25 @@ class WebUiServerTests(unittest.TestCase):
         self.assertNotIn('private-media-name', text)
         self.assertIn('404', text)
 
+    def test_versioned_resource_http_errors_identify_missing_invalid_and_incompatible_data(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        missing = '0' * 64
+        for path in ('api/deployment/stages', 'api/stage-simulator/tables',
+                     'api/resources/map-visuals', 'api/resources/roguelike-catalog'):
+            status, body, _ = self.request(f'{path}?snapshot={missing}')
+            self.assertEqual((status, json.loads(body)['code']), (404, 'DATA.RESOURCE_MISSING'), path)
+        status, body, _ = self.request('api/resources/map-visuals?snapshot=bad_id')
+        self.assertEqual((status, json.loads(body)['code']), (400, 'UI.REQUEST_REJECTED'))
+        zipped = BytesIO()
+        with ZipFile(zipped, 'w') as archive:
+            archive.writestr('snapshot.json', '{"version":99}')
+        for content, expected in ((b'not a zip', (400, 'DATA.RESOURCE_INVALID')),
+                                  (zipped.getvalue(), (409, 'DATA.RESOURCE_INCOMPATIBLE'))):
+            status, body, _ = self.request('api/resources/install', raw=content,
+                                           headers={'Content-Type': 'application/octet-stream'})
+            self.assertEqual((status, json.loads(body)['code']), expected)
+
     def test_unsupported_api_method_returns_the_json_error_contract(self):
         request = Request(self.url + 'api/policy', method='DELETE')
         with self.assertRaises(HTTPError) as caught:

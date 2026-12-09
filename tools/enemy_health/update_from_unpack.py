@@ -135,7 +135,8 @@ FIELD_MAP = {
     }),
     'LevelEnemyDataFields': ('', 'LevelData.EnemyData', {
         'NAME': 'name', 'DESCRIPTION': 'description', 'KEY': 'key',
-        'ATTRIBUTES': 'attributes',
+        'ATTRIBUTES': 'attributes', 'ALIAS': 'alias', 'LIFE_POINT_REDUCE': 'lifePointReduce',
+        'RANGE_RADIUS': 'rangeRadius', 'LEVEL_TYPE': 'levelType',
     }),
     'BuffContainerFields': ('', 'Buff.BuffContainer', {'M_BUFFS': 'm_buffs'}),
     'BuffFields': ('Torappu.Battle', 'Buff', {

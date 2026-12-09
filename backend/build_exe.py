@@ -312,7 +312,8 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
         if entry_path.name in {'capture_lab', 'performance', 'webui_assets', '__pycache__'}:
             continue
         if entry_path.name.startswith('test_') or entry_path.name in {
-            'extract_legacy_builtin.py', 'verify_builtin_resources.py'}:
+            'build_deployment_pack.py', 'build_tomimi_pack.py', 'extract_legacy_builtin.py',
+            'verify_builtin_resources.py'}:
             continue
         if entry_path.name == 'garrison_engine':
             garrison_engine = _build_garrison_engine(backend_dir, tools_dir)

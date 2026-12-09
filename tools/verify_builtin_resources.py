@@ -12,14 +12,16 @@ def verify(root: Path, *, update: bool = False) -> int:
     provenance = json.loads((root / "sources.json").read_text(encoding="utf-8"))
     if catalog.get("version") != 1 or provenance.get("version") != 1:
         raise ValueError("Unsupported builtin catalog version")
-    sources = {row["path"] for row in provenance["files"]}
+    sources = {row["path"]: row for row in provenance["files"]}
     seen_ids, seen_paths = set(), set()
     entries = []
     for entry in catalog["entries"]:
         path = (root / entry["path"]).resolve()
         if not path.is_relative_to(root.resolve()) or entry["id"] in seen_ids or entry["path"] in seen_paths:
             raise ValueError("Invalid or duplicate builtin ID/path: " + entry["id"])
-        if entry["source"].split("#", 1)[0] not in sources:
+        origin = entry["source"].split("#", 1)[0]
+        derived = sources.get("resources/" + entry["path"], {})
+        if origin not in sources and derived.get("derivedFrom") != entry["source"]:
             raise ValueError("Missing source provenance: " + entry["id"])
         raw = path.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
@@ -29,8 +31,9 @@ def verify(root: Path, *, update: bool = False) -> int:
         seen_ids.add(entry["id"])
         seen_paths.add(entry["path"])
     actual = {path.relative_to(root).as_posix() for path in (root / "images").rglob("*") if path.is_file()}
-    if actual != seen_paths:
-        raise ValueError("Images missing from builtin catalog: " + str(sorted(actual - seen_paths)[:5]))
+    expected_images = {path for path in seen_paths if path.startswith("images/")}
+    if actual != expected_images:
+        raise ValueError("Builtin image inventory differs: " + str(sorted(actual ^ expected_images)[:5]))
     if update:
         value = dict(catalog, entries=entries)
         (root / "catalog.json").write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

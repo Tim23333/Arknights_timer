@@ -137,6 +137,70 @@ def test_http_shutdown_drains_a_command_waiting_for_qt_without_running_it(tmp_pa
         server.stop()
 
 
+def test_stop_interrupts_stalled_upload_and_preserves_directory_ownership_until_writer_exits(tmp_path, monkeypatch):
+    root = tmp_path / 'data'
+    monkeypatch.setenv('BREEZE_DATA_ROOT', str(root))
+    monkeypatch.setenv('BREEZE_ART_ROOT', str(tmp_path / 'art'))
+    writing, stopped, finish = threading.Event(), threading.Event(), threading.Event()
+
+    def command(_, __):
+        writing.set()
+        assert finish.wait(10)
+        (root / 'committed').write_text('durable', encoding='utf-8')
+        return {'ok': True}
+
+    server = WebUiServer(dict, dict, None, command, None)
+
+    def shutdown():
+        server.stop()
+        stopped.set()
+
+    def request(address, path, content, declared, content_type='application/json'):
+        client = socket.create_connection(('127.0.0.1', address.port), timeout=2)
+        header = (f'POST {path} HTTP/1.1\r\nHost: {address.netloc}\r\n'
+                  f'Content-Type: {content_type}\r\n'
+                  f'Content-Length: {declared}\r\n\r\n').encode()
+        client.sendall(header + content)
+        return client
+
+    def second_owner():
+        program = (
+            'from pathlib import Path\nimport sys\n'
+            'from backend.app.resource_control.lifecycle import DataRootOwner, DataRootBusy\n'
+            'try:\n    with DataRootOwner(Path(sys.argv[1])):\n        pass\n'
+            'except DataRootBusy:\n    raise SystemExit(23)\n'
+        )
+        return subprocess.run([sys.executable, '-c', program, str(root)], capture_output=True,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=3)
+
+    with DataRootOwner(root), ThreadPoolExecutor(max_workers=1) as pool:
+        address = urlsplit(server.start())
+        raw = b'{"action":"hold"}'
+        with request(address, '/api/resources/install', b'{', 1000, 'application/octet-stream') as stalled, \
+                request(address, '/api/command', raw, len(raw)):
+            try:
+                assert writing.wait(3)
+                active = server._server
+                eventually(lambda: len(active._active) == 2)
+                eventually(lambda: bool(server._resources._uploads))
+                shutting = pool.submit(shutdown)
+                eventually(lambda: active._draining and len(active._active) == 1)
+                try:
+                    assert stalled.recv(1) == b''
+                except (ConnectionResetError, ConnectionAbortedError):
+                    pass
+                assert not stopped.is_set()
+                assert second_owner().returncode == 23
+            finally:
+                finish.set()
+            shutting.result(5)
+            assert not server._resources._uploads
+            assert (root / 'committed').read_text(encoding='utf-8') == 'durable'
+    with DataRootOwner(root):
+        assert stopped.is_set()
+    assert second_owner().returncode == 0
+
+
 def test_static_response_larger_than_budget_streams_in_bounded_chunks(tmp_path, monkeypatch):
     root = tmp_path / 'assets'
     root.mkdir()

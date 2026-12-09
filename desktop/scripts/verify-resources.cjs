@@ -54,6 +54,11 @@ async function verifyResources(repoRoot, bundlePath) {
   });
   if (localConfig) throw new Error('后端发行包包含本机 ADB 配置，请清理后重建。');
   await verifyFrontend(repoRoot);
+  const contract = 'backend/app/contracts/runtime_storage.json';
+  const declared = await readFile(path.join(repoRoot,contract));
+  if (!declared.equals(await readFile(await catalogFile(internal,contract)))) {
+    throw new Error('前后台运行时存储合同与源码不一致。');
+  }
 
   const dataDir = path.join(internal, 'game_data');
   const source = JSON.parse(await readFile(path.join(repoRoot, 'game_data/manifest.json'), 'utf8'));
@@ -77,6 +82,31 @@ async function verifyResources(repoRoot, bundlePath) {
       original.length!==expected.size)throw Error('发布数据源码与清单校验不符：'+name);
     if (hash !== expected.sha256 || bundled.files[name]?.sha256 !== hash || bundled.files[name].size !== bytes.length)
       throw new Error(`发布数据与清单校验不符：${name}`);
+  }
+  const arts = path.join(repoRoot,'resources');
+  const raw = await readFile(path.join(arts,'snapshots/bundled.json')).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (raw) await verifySnapshot(JSON.parse(raw),arts,dataDir,bundled);
+}
+
+async function verifySnapshot(snapshot, arts, gameData, game) {
+  if (snapshot?.version !== 1 || !snapshot.packs
+      || snapshot.game?.clientVersion !== game.pc_game_version || snapshot.game?.resVersion !== game.resource_data_version)
+    throw Error('内置资源快照与发布游戏版本不一致');
+  const seen = new Set();
+  for (const pack of Object.values(snapshot.packs)) {
+    for (const [logical, expected] of Object.entries(pack.files)) {
+      const slash = logical.indexOf('/');
+      const root = {resources:arts, game_data:gameData}[logical.slice(0,slash)];
+      if (!root || seen.has(logical)) throw Error('内置资源快照条目无效：' + logical);
+      seen.add(logical);
+      const file = await catalogFile(root,logical.slice(slash+1));
+      const data = await readFile(file);
+      if (data.length !== expected.bytes || createHash('sha256').update(data).digest('hex') !== expected.sha256)
+        throw Error('内置资源快照的字节校验失败：' + logical);
+    }
   }
 }
 

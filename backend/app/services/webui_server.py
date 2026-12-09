@@ -18,10 +18,18 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import quote, unquote, urlsplit, parse_qs
 
+from tools.roguelike_catalog import roguelike_catalog
+
 from ..errors import DataError, StorageError, TimelineError, scope_of, spec_for, storage_is_full
 from ..event_scope import command_scope, producer_scope, valid_scope
 from ..desktop_paths import renderer_root
+from ..storage_paths import data_root
+from ..storage import WorkspaceConflict, WorkspaceStorage
 from .resource_paths import BuiltinResources, bundle_root, garrison_display_catalog, plugin_resources_root
+from .stage_simulator import PACK_PATH, simulator_pack, simulator_stage_entry
+from .deployment_pack import DEPLOYMENT_PACK_PATH, deployment_pack
+from .resource_versions import (MAX_PACKAGE, RESOURCE_FORMAT_ERRORS, InvalidSnapshotId, ResourceVersionIncompatible,
+                                ResourceVersionInUse, ResourceVersions, managed_path)
 from .client_diagnostics import record_client_event
 from .garrison_report_store import ArchiveVersionChanged, ShopHistoryUnavailable
 from .background_library import MAX_UPLOAD as BACKGROUND_MAX_UPLOAD, BackgroundLibrary
@@ -31,6 +39,32 @@ from ..resource_control.budget import BudgetExceeded, ByteBudget
 from .http_resources import HttpResources, RequestMemory, error_json
 
 _LOG = logging.getLogger(__name__)
+_WORKSPACE_LIMIT = 16 * 1024 * 1024  # Allows migration of existing whole browser workspaces.
+_WORKSPACE_KINDS = frozenset({'roguelike', 'deployment', 'timeline'})
+
+
+class ResourceSnapshotUnavailable(LookupError):
+    pass
+
+
+def _snapshot_pack(snapshot, relative, open_pack):
+    if snapshot is None:
+        return open_pack()
+    path = snapshot.file('resources/' + relative.as_posix())
+    return open_pack(path) if path else None
+
+
+def _official_simulator_stages(snapshot):
+    resolve = snapshot.game_file if snapshot else None
+    try:
+        themes = roguelike_catalog(resolve=resolve)['topics']
+        return {key: stage for theme in themes
+                for key, stage in roguelike_catalog(theme['id'], resolve=resolve).get('stages', {}).items()}
+    except BudgetExceeded:
+        raise
+    except (FileNotFoundError, *RESOURCE_FORMAT_ERRORS):
+        # Offline browsing is available with just the simulation pack.
+        return {}
 
 
 def request_trace(error):
@@ -165,6 +199,12 @@ class WebUiServer:
         self._preferences = preferences if preferences is not None else WebUiPreferences()
         self._assets = Path(asset_dir or renderer_root()).resolve()
         self._builtin = BuiltinResources()
+        # Use the game data distributed with these assets. An EXE-adjacent
+        # runtime override still belongs to the PC/emulator capture loaders.
+        self._resources = ResourceVersions(self._builtin.root, bundle_root() / 'game_data',
+                                           data_root() / 'resource_versions')
+        self._workspaces = WorkspaceStorage()
+        self._resource_upload = threading.BoundedSemaphore(1)
         self._transport = HttpResources()
         self._clock_transport = ByteBudget(1024 * 1024, name='实时钟传输')
         self._request_memory = RequestMemory()
@@ -324,11 +364,23 @@ class WebUiServer:
                             self.close_connection = True
 
             def _exception(self, exc, *, write=False):
+                route = self.path.partition("?")[0]
+                resource = route.startswith(('/api/resources/', '/api/deployment/', '/api/stage-simulator/',
+                                             '/resources/'))
                 if isinstance(exc, BudgetExceeded):
                     self._send(503, {'error': str(exc)}, code=exc.code, exc=exc)
                 elif storage_is_full(exc):
                     code = 'STORAGE.CAPACITY_EXCEEDED'
                     self._send(507, {'error': spec_for(code).label}, code=code, exc=exc)
+                elif isinstance(exc, InvalidSnapshotId):
+                    self._send(400, {'error': str(exc)}, code='UI.REQUEST_REJECTED')
+                elif isinstance(exc, ResourceVersionIncompatible):
+                    self._send(409, {'error': str(exc)}, code='DATA.RESOURCE_INCOMPATIBLE', exc=exc)
+                elif isinstance(exc, ResourceVersionInUse):
+                    self._send(409, {'error': str(exc)}, code='UI.REQUEST_REJECTED', exc=exc)
+                elif resource and isinstance(exc, RESOURCE_FORMAT_ERRORS):
+                    self._send(400 if write else 500, {'error': '资源清单或内容无效'},
+                               code='DATA.RESOURCE_INVALID', exc=exc)
                 elif isinstance(exc, TimelineError):
                     status = 503 if exc.retryable else 400
                     if exc.code == "UI.COMMAND_OUTCOME_UNKNOWN":
@@ -337,6 +389,10 @@ class WebUiServer:
                         status = 507
                     elif exc.spec.domain == "storage":
                         status = 500
+                    elif exc.code == 'DATA.RESOURCE_INVALID':
+                        status = 400 if write else 500
+                    elif exc.code == 'DATA.RESOURCE_INCOMPATIBLE':
+                        status = 409
                     self._send(status, {"error": exc.message}, code=exc.code, exc=exc)
                 elif isinstance(exc, TimeoutError):
                     self._send(503, {"error": "本地服务响应超时，请稍后重试"}, code="UI.REQUEST_FAILED", exc=exc)
@@ -346,9 +402,9 @@ class WebUiServer:
                     code = "STORAGE.WRITE_FAILED" if write and not corrupt else "STORAGE.READ_FAILED"
                     self._send(500, {"error": spec_for(code).label}, code=code, exc=exc)
                 elif isinstance(exc, OSError):
-                    route = self.path.partition("?")[0]
-                    if route.startswith(("/api/garrison/", "/api/logs/", "/api/pet/", "/api/background/",
-                                         "/api/docs/", "/api/ui/")) or route == "/api/policy" or not route.startswith("/api/"):
+                    if resource or route.startswith(("/api/garrison/", "/api/logs/", "/api/pet/", "/api/background/",
+                                         "/api/workspaces/",
+                                         "/api/docs/", "/api/ui/", "/api/resources/")) or route == "/api/policy" or not route.startswith("/api/"):
                         code = "STORAGE.WRITE_FAILED" if write else "STORAGE.READ_FAILED"
                     else:
                         code = "UI.ACTION_FAILED"
@@ -397,13 +453,59 @@ class WebUiServer:
                 self._body_holds.append(hold)
                 return raw
 
+            def _resource_snapshot(self, query):
+                ident = query.get('snapshot', [None])[0]
                 try:
-                    data = self.rfile.read(length)
-                except (TimeoutError, ConnectionError) as exc:
-                    raise ValueError("请求内容不完整") from exc
-                if len(data) != length:
-                    raise ValueError("请求内容不完整")
-                return data
+                    return owner._resources.get(ident)
+                except FileNotFoundError as error:
+                    raise ResourceSnapshotUnavailable('找不到所用的资源快照') from error
+
+            def _resource_missing(self, message):
+                self._send(404, {'error': message}, code='DATA.RESOURCE_MISSING')
+
+            def _resource_file(self, snapshot, relative):
+                suffix = Path(relative).suffix
+                if not relative.startswith('images/') or not managed_path('resources/' + relative):
+                    return self._resource_missing('图片资源不存在')
+                path = snapshot.file('resources/' + relative)
+                if path is None:
+                    return self._resource_missing('此快照缺少图片资源')
+                mime = mimetypes.guess_type('asset' + suffix)[0] or 'application/octet-stream'
+                self._send_file(path, mime, cache_control='private, max-age=31536000, immutable', passive=True)
+
+            def _install_resources(self, length, content_type):
+                if content_type != 'application/octet-stream':
+                    raise ValueError('资源包需要以 ZIP 文件上传')
+                if not 0 < length <= MAX_PACKAGE:
+                    return self._send(413, {'error': '资源包为空或超过大小限制'})
+                if not owner._resource_upload.acquire(blocking=False):
+                    return self._send(503, {'error': '正在安装资源，请稍后重试'}, code=BudgetExceeded.code)
+                problem = None
+                try:
+                    with owner._resources.upload(length) as temporary:
+                        with temporary.open('wb') as stream:
+                            while length:
+                                size = min(length, 1024 * 1024)
+                                data, hold = owner._request_memory.read(self.rfile, size, json_body=False)
+                                try:
+                                    stream.write(data)
+                                finally:
+                                    del data
+                                    hold.release()
+                                length -= size
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                        snapshot_id = owner._resources.install(temporary).id
+                except Exception as error:
+                    problem = error
+                finally:
+                    owner._resource_upload.release()
+                # A response acknowledges cleanup/admission release as well as installation.
+                if problem is not None:
+                    self._exception(problem, write=True)
+                else:
+                    self._send(200, {'id': snapshot_id})
+
 
             def _upload_background(self, query, length, content_type):
                 if content_type != "application/octet-stream":
@@ -431,9 +533,131 @@ class WebUiServer:
                 if not self._validate_caller():
                     return
                 path = unquote(urlsplit(self.path).path)
+                current = owner._resources.current
                 try:
+                    asset_name = path.removeprefix('/api/stage-simulator/asset/')
+                    if path.startswith('/api/stage-simulator/asset/snapshot/'):
+                        ident, _, asset_name = asset_name.removeprefix('snapshot/').partition('/')
+                        current = self._resource_snapshot({'snapshot': [ident]})
+                    elif path.startswith('/api/stage-simulator/') or path in (
+                            '/api/resources/roguelike-catalog', '/api/resources/shop-catalog', '/resources/sources.json'):
+                        current = self._resource_snapshot(parse_qs(urlsplit(self.path).query))
+                    if path == '/api/resources/versions':
+                        self._send(200, owner._resources.status())
+                        return
+                    if path == '/resources/sources.json' and current:
+                        source = current.file('resources/sources.json')
+                        if source:
+                            self._send_file(source)
+                        else:
+                            self._resource_missing('此快照未提供来源记录')
+                        return
+                    if path == '/api/resources/map-visuals':
+                        snapshot = self._resource_snapshot(parse_qs(urlsplit(self.path).query))
+                        visuals = snapshot.map_visuals if snapshot else None
+                        self._send(200, {'snapshotId': snapshot.id if snapshot else None, 'visuals': visuals})
+                        return
+                    if path.startswith('/api/resources/asset/'):
+                        ident, _, relative = path.removeprefix('/api/resources/asset/').partition('/')
+                        snapshot = self._resource_snapshot({'snapshot': [ident]})
+                        self._resource_file(snapshot, relative)
+                        return
+                    if path == '/resources/catalog.json':
+                        query = parse_qs(urlsplit(self.path).query)
+                        snapshot = self._resource_snapshot(query)
+                        if snapshot and snapshot.catalog:
+                            base = (entry for entry in owner._builtin.catalog['entries']
+                                    if not managed_path('resources/' + entry['path']))
+                            self._send(200, {'version': 1, 'entries': [*base, *snapshot.catalog['entries']]})
+                            return
+                        if 'snapshot' in query:
+                            self._resource_missing('此快照未提供图像目录')
+                            return
                     if path == '/api/resources/shop-catalog':
-                        self._send(200, garrison_display_catalog())
+                        self._send(200, garrison_display_catalog(current))
+                        return
+                    if path in ('/api/deployment/stages', '/api/deployment/operators', '/api/deployment/stage'):
+                        snapshot = self._resource_snapshot(parse_qs(urlsplit(self.path).query))
+                        pack = _snapshot_pack(snapshot, DEPLOYMENT_PACK_PATH, deployment_pack)
+                        if pack is None:
+                            self._resource_missing('未安装离线部署资源包')
+                        elif path == '/api/deployment/stage':
+                            key = parse_qs(urlsplit(self.path).query).get('id', [''])[0]
+                            stage = pack.stage(key) if key and len(key) <= 240 else None
+                            if stage is None:
+                                self._resource_missing('此关卡没有离线部署配置')
+                            else:
+                                self._send(200, {**stage, 'snapshotId': snapshot.id if snapshot else None})
+                        elif path.endswith('/stages'):
+                            self._send(200, {'version': 1, 'stages': list(pack.stages.values()),
+                                             'snapshotId': snapshot.id if snapshot else None},
+                                       cache_control='private, max-age=3600')
+                        else:
+                            self._send(200, pack.operators, cache_control='private, max-age=3600')
+                        return
+                    if path == '/api/stage-simulator/stages':
+                        pack = _snapshot_pack(current, PACK_PATH, simulator_pack)
+                        if pack is None:
+                            self._resource_missing('未安装关卡播放资源包')
+                        else:
+                            check = (current.manifest['packs'].get('simulation', {}).get('stages', [])
+                                     if current else [])
+                            deployment = _snapshot_pack(current, DEPLOYMENT_PACK_PATH, deployment_pack)
+                            official = _official_simulator_stages(current)
+                            by_variant = {(row['file'], row['row']): row for row in check}
+                            stages = []
+                            for row in pack.manifest['stages']:
+                                entry = by_variant.get((row['file'], row['row']), {})
+                                stages.append({**simulator_stage_entry(row, deployment, official, pack.equivalent_choices),
+                                               'compatibility': entry.get('compatibility', 'offline-reference'),
+                                               'resVersion': entry.get('resVersion')})
+                            self._send(200, {'revision': pack.manifest['revision'], 'stages': stages,
+                                             'snapshotId': current.id if current else None})
+                        return
+                    if path == '/api/stage-simulator/tables':
+                        pack = _snapshot_pack(current, PACK_PATH, simulator_pack)
+                        if pack is None:
+                            self._resource_missing('未安装关卡播放资源包')
+                        else:
+                            self._send(200, pack.runtime_tables_payload)
+                        return
+                    if path == '/api/stage-simulator/stage':
+                        pack = _snapshot_pack(current, PACK_PATH, simulator_pack)
+                        key = parse_qs(urlsplit(self.path).query).get('id', [''])[0]
+                        stage = pack.stage(key) if pack and key else None
+                        if stage is None:
+                            self._resource_missing('此关卡没有播放配置')
+                        else:
+                            entry = pack.entry(key)
+                            deployment = _snapshot_pack(current, DEPLOYMENT_PACK_PATH, deployment_pack)
+                            official = _official_simulator_stages(current)
+                            self._send(200, {**stage, 'selection': simulator_stage_entry(entry, deployment, official,
+                                                                                       pack.equivalent_choices),
+                                             'snapshotId': current.id if current else None})
+                        return
+                    if path.startswith('/api/stage-simulator/asset/'):
+                        pack = _snapshot_pack(current, PACK_PATH, simulator_pack)
+                        asset = pack.asset(asset_name) if pack else None
+                        if asset is None:
+                            self._resource_missing('播放素材不存在')
+                        else:
+                            self._send(200, *asset, passive=True)
+                        return
+                    if path == '/api/resources/roguelike-catalog':
+                        topic = parse_qs(urlsplit(self.path).query).get('topic', [None])[0]
+                        try:
+                            catalog = roguelike_catalog(topic, resolve=current.game_file if current else None)
+                        except FileNotFoundError:
+                            self._resource_missing('所选资源版本缺少集成战略原文目录')
+                            return
+                        except BudgetExceeded:
+                            raise
+                        except RESOURCE_FORMAT_ERRORS as error:
+                            raise DataError('DATA.RESOURCE_INVALID', '集成战略原文目录无效') from error
+                        if catalog is None:
+                            self._resource_missing('集成战略主题不存在')
+                        else:
+                            self._send(200, catalog)
                         return
                     if path in {"/api/background/state", "/api/background/image"}:
                         query = parse_qs(urlsplit(self.path).query)
@@ -570,6 +794,18 @@ class WebUiServer:
                             return
                         legacy = owner._builtin.legacy_path(path) if path.startswith(
                             ('/assets/', '/map/assets/', '/garrison/assets/', '/garrison/analytics/')) else None
+                        logical = ('resources/' + legacy.relative_to(owner._builtin.root.resolve()).as_posix()
+                                   if legacy is not None else path.lstrip('/'))
+                        if logical.startswith('resources/images/') and managed_path(logical):
+                            current = self._resource_snapshot(parse_qs(urlsplit(self.path).query))
+                            if current:
+                                file = current.file(logical)
+                                if file is None:
+                                    self._resource_missing('此快照缺少图片资源')
+                                else:
+                                    mime = mimetypes.guess_type(logical)[0] or 'application/octet-stream'
+                                    self._send_file(file, mime, passive=True)
+                                return
                         if legacy is not None:
                             root = owner._builtin.root.resolve()
                             relative = legacy.relative_to(root).as_posix()
@@ -588,13 +824,17 @@ class WebUiServer:
                         file = (root / (relative or "index.html")).resolve()
                         if file.is_dir():
                             file = (file / 'index.html').resolve()
-                        if not file.is_relative_to(root) or not file.is_file():
+                        private_packs = {(owner._builtin.root / item).resolve() for item in
+                                         (PACK_PATH, DEPLOYMENT_PACK_PATH)}
+                        if file in private_packs or not file.is_relative_to(root) or not file.is_file():
                             self._send(404, {"error": "资源不存在"})
                             return
                         mime = mimetypes.guess_type(str(file))[0] or "application/octet-stream"
                         if file.suffix in (".mjs", ".js"):
                             mime = "text/javascript"
                         self._send_file(file, mime + "; charset=utf-8")
+                except ResourceSnapshotUnavailable as error:
+                    self._resource_missing(str(error))
                 except Exception as error:
                     self._exception(error)
 
@@ -618,6 +858,9 @@ class WebUiServer:
                         return
                     if path == "/api/background/upload":
                         self._upload_background(parse_qs(target.query), length, content_type)
+                        return
+                    if path == '/api/resources/install':
+                        self._install_resources(length, content_type)
                         return
                     if content_type != "application/json":
                         raise ValueError("请求必须使用 application/json")
@@ -653,6 +896,27 @@ class WebUiServer:
                     if path == "/api/diagnostics/event":
                         record_client_event(body)
                         self._send(200, {"ok": True})
+                    elif path == '/api/resources/remove':
+                        if set(body) != {'id'} or not isinstance(body['id'], str):
+                            raise ValueError('需要指定唯一资源版本')
+                        self._send(200, owner._resources.remove(body['id']))
+                    elif path in ('/api/resources/activate', '/api/resources/retain'):
+                        if not isinstance(body.get('id'), str):
+                            raise ValueError('需要指定资源快照')
+                        try:
+                            if path.endswith('/retain'):
+                                owner._resources.retain(body['id'])
+                            else:
+                                owner._resources.stage(body['id'])
+                        except FileNotFoundError:
+                            self._resource_missing('资源快照尚未安装')
+                            return
+                        except BudgetExceeded:
+                            raise
+                        except RESOURCE_FORMAT_ERRORS as error:
+                            self._exception(error, write=True)
+                            return
+                        self._send(200, {'ok': True} if path.endswith('/retain') else owner._resources.status())
                     elif path == "/api/garrison/open-report-directory" and owner._report_store is not None:
                         root = owner._report_store.root
                         root.mkdir(parents=True, exist_ok=True)
@@ -690,6 +954,8 @@ class WebUiServer:
                     else:
                         self._send(404, {"error": "未知接口"})
                 except BudgetExceeded as error:
+                    self._exception(error, write=True)
+                except ResourceVersionInUse as error:
                     self._exception(error, write=True)
                 except (ValueError, UnicodeDecodeError, RecursionError) as error:
                     self._send(400, {"error": str(error)})
