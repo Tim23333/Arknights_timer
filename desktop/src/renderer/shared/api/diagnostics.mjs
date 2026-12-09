@@ -1,5 +1,6 @@
 // Only fixed events and local script locations cross the diagnostic boundary.
 import {validEventScope} from '../data/eventScope.mjs';
+import {CacheCapacityError} from '../data/weightedCache.mjs';
 
 const events = new Set(['ui.preference_unavailable', 'ui.asset_unavailable', 'ui.request_failed',
   'ui.action_failed', 'ui.export_failed']);
@@ -84,6 +85,30 @@ export function failureText(error, fallback) {
   return withDiagnosticCode(error?.message || fallback,error instanceof RequestFailure ? error.code : null);
 }
 
+async function boundedJson(response,limit) {
+  const declared = response.headers.get('Content-Length');
+  const size = declared == null || response.headers.get('Content-Encoding') ? limit : Number(declared);
+  if (!Number.isSafeInteger(size) || size < 0 || size > limit) {
+    await response.body?.cancel();
+    throw new CacheCapacityError('资源响应超过解析预算');
+  }
+  const reader = response.body.getReader();
+  const bytes = new Uint8Array(size);
+  let length = 0;
+  try {
+    for (;;) {
+      const {done,value} = await reader.read();
+      if (done) break;
+      if (length + value.length > size) {
+        await reader.cancel();
+        throw new CacheCapacityError('资源响应超过解析预算');
+      }
+      bytes.set(value,length);
+      length += value.length;
+    }
+    return JSON.parse(new TextDecoder().decode(bytes.subarray(0,length)));
+  } finally {reader.releaseLock();}
+}
 
 export async function requestJson(path, options = {}, message = '请求失败，请重试', send = fetch, report = reportDiagnostic) {
   let response;
@@ -97,7 +122,7 @@ export async function requestJson(path, options = {}, message = '请求失败，
     response = await send(path, {cache:'no-store', ...request,
       signal:request.signal ?? AbortSignal.timeout(15000)});
     // Error responses can be HTML or empty. The server owns their diagnostic.
-    const read = () => response.json();
+    const read = () => bodyLimit ? boundedJson(response,bodyLimit) : response.json();
     const value = response.ok ? await read() : await read().catch(() => null);
     if (options.signal?.aborted && options.signal.reason?.name === 'AbortError') throw options.signal.reason;
     // Successful status reads can carry a worker's terminal error as data.
@@ -108,7 +133,7 @@ export async function requestJson(path, options = {}, message = '请求失败，
     }
     return value;
   } catch (error) {
-    if (error instanceof RequestFailure || 
+    if (error instanceof RequestFailure || error instanceof CacheCapacityError ||
         (options.signal?.aborted && options.signal.reason?.name === 'AbortError')) throw error;
     void report('ui.request_failed', error, scope);
     throw new RequestFailure(message, response?.status ?? 0, 'UI.REQUEST_FAILED', scope);

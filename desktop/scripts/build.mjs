@@ -9,6 +9,10 @@ import {sources, recordBuild} from './build-integrity.cjs';
 const require = createRequire(import.meta.url);
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repository = path.dirname(desktop);
+const storage = spawnSync(process.env.BREEZE_PYTHON || 'python',['tools/generate_storage_contract.py','--check'],
+  {cwd:repository,stdio:'inherit',windowsHide:true});
+if (storage.error) throw storage.error;
+if (storage.status !== 0) process.exit(storage.status ?? 1);
 const before = await sources(repository);
 const output = path.join(desktop, 'dist');
 // Remove retired flat TypeScript output as well as the current host output.

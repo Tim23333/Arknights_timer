@@ -5,18 +5,18 @@ const path=require('node:path');
 const {createHash}=require('node:crypto');
 const {sources,recordBuild,verifyBuild}=require('../scripts/build-integrity.cjs');
 const {verifyCatalog,compareAssetTree,verifyFrontend,verifyResources}=require('../scripts/verify-resources.cjs');
-const cache=path.resolve(__dirname,'../../.cache/frontend-unification');
+const {createScratch}=require('./scratch.cjs');
+const storageContract='backend/app/contracts/runtime_storage.json';
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 async function file(root,name,raw='example'){const target=path.join(root,name);await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,raw);}
 async function fixture(t){
-  await fs.mkdir(cache,{recursive:true});const root=await fs.mkdtemp(path.join(cache,'integrity-'));
-  t.after(async()=>{assert.equal(path.dirname(path.resolve(root)),cache);assert.ok(path.basename(root).startsWith('integrity-'));await fs.rm(root,{recursive:true,force:true});});
-  return root;
+  const {directory,remove}=await createScratch('integrity-');t.after(remove);return directory;
 }
 async function buildFixture(root,{complete=true}={}){
   for(const name of ['desktop/src/main.mjs','plugins/breeze/src/index.mjs','desktop/tsconfig.json','desktop/vite.config.mjs',
     'desktop/scripts/build.mjs','desktop/scripts/build-integrity.cjs','desktop/scripts/dev-proxy.mjs',
-    'package.json','package-lock.json','desktop/package.json','plugins/breeze/package.json','plugins/breeze/plugin.json'])await file(root,name);
+    'package.json','package-lock.json','desktop/package.json','plugins/breeze/package.json','plugins/breeze/plugin.json',
+    storageContract,'backend/app/storage/registry_generated.py','tools/generate_storage_contract.py'])await file(root,name);
   for(const entry of ['index.html','logs.html','timeline-tool/index.html','features/garrison/mini.html',
     ...(complete?['standby.html','enemy-mini/index.html','addressing/index.html']:[])])await file(root,'desktop/dist/renderer/'+entry,'<!doctype html><html></html>');
   await file(root,'desktop/dist/main/main.js');await file(root,'desktop/dist/preload/index.js');
@@ -58,9 +58,16 @@ test('a reused backend cannot pass with stale source bytes even when its old man
   const manifest={files:{'tables/test.json':{sha256:hash('old'),size:3}}};
   await file(root,'game_data/manifest.json',JSON.stringify(manifest));await file(root,'game_data/tables/test.json','new');
   const bundle=path.join(root,'bundle');await file(bundle,'_internal/game_data/manifest.json',JSON.stringify(manifest));await file(bundle,'_internal/game_data/tables/test.json','old');
+  await file(bundle,'_internal/'+storageContract);
   await assert.rejects(verifyResources(root,bundle),/源码|清单校验/);
   await file(root,'game_data/tables/test.json','old');await verifyResources(root,bundle);
   manifest.files['tables/test.json'].size = 42;
   await file(bundle, '_internal/game_data/manifest.json', JSON.stringify(manifest));
   await assert.rejects(verifyResources(root, bundle), /清单校验/);
+});
+test('a reused backend with a stale storage contract fails release verification',async t=>{
+  const root=await fixture(t);await buildFixture(root);
+  const bundle=path.join(root,'bundle');
+  await file(bundle,'_internal/'+storageContract,'old storage contract');
+  await assert.rejects(verifyResources(root,bundle),/存储合同/);
 });

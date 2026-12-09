@@ -345,9 +345,10 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
     if data_dir.is_dir():
         cmd.extend(["--add-data", _add_data_arg(data_dir, "backend/data")])
     # Immutable provider/consumer contract; exclude Python tests and fixtures.
-    contract_file = backend_dir / 'app' / 'contracts' / 'stage_global.schema.json'
-    if contract_file.is_file():
-        cmd.extend(['--add-data', _add_data_arg(contract_file, 'backend/app/contracts')])
+    for filename in ('stage_global.schema.json', 'runtime_storage.json'):
+        contract_file = backend_dir / 'app' / 'contracts' / filename
+        if contract_file.is_file():
+            cmd.extend(['--add-data', _add_data_arg(contract_file, 'backend/app/contracts')])
     # Include the replaceable runtime data bundle without the large reference dumps.
     bundle_dir = repo_root / 'game_data'
     if (bundle_dir / 'manifest.json').is_file():
@@ -445,6 +446,10 @@ def main() -> int:
     if not tools_dir.is_dir():
         print(f"[ERROR] 未找到 tools 目录: {tools_dir}")
         return 1
+    contract_check = subprocess.run([sys.executable, str(tools_dir / 'generate_storage_contract.py'), '--check'],
+                                    cwd=repo_root)
+    if contract_check.returncode:
+        return contract_check.returncode
 
     # 可选清理旧目录 (失败多因 exe 正在运行/被占用, 直接报错而不是静默带病打包)
     if not args.no_clean:

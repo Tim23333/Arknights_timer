@@ -2,8 +2,12 @@
 
 import concurrent.futures
 import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -13,6 +17,11 @@ from backend.app.services.webui_stream import LatestStream
 
 class WebUiServerTests(unittest.TestCase):
     def setUp(self):
+        directory = TemporaryDirectory(prefix='http-data-')
+        self.addCleanup(directory.cleanup)
+        isolation = patch.dict(os.environ, {'BREEZE_DATA_ROOT': str(Path(directory.name) / 'data')})
+        isolation.start()
+        self.addCleanup(isolation.stop)
         self.generation = 0
         self.commands = []
 
