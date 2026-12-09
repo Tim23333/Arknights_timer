@@ -10,7 +10,6 @@ function validField(payload, key, generation) {
   return ['static','current'].includes(field?.collectionState) && framed(field.sourceFrame) &&
     (field.generation == null || field.generation === generation);
 }
-const outsideBattle = meta => meta?.code === 'CAPTURE.NOT_IN_MATCH' || meta?.reason === 'pc_waiting_battle';
 
 function retainedUnits(allies,enemies) {
   if (allies === enemies) return allies;
@@ -36,10 +35,14 @@ export function createBattleRecap() {
   }
 
   return {update(data, generation, online) {
-    if (!online || data.captureEngines?.source !== 'pc' || !Number.isInteger(generation)) {
+    if (data.captureEngines?.source !== 'pc' || !Number.isInteger(generation)) {
       forget();return null;
     }
-    const {stage,clock,roguelike} = data;
+    if (!online) {
+      if (last && last.generation !== generation) forget();
+      return finish();
+    }
+    const {stage,roguelike} = data;
     const meta = stage?.meta;
     if (Number.isInteger(meta?.policyGeneration) && meta.policyGeneration !== generation) {
       forget();return null;
@@ -78,11 +81,8 @@ export function createBattleRecap() {
           framed(preview.meta.sourceFrame) && Array.isArray(preview.enemies)) last.preview = preview;
       return last.finished ? finish() : null;
     }
-    // Clock and module events arrive independently. A new session can be
-    // announced one topic before its stage identity becomes available.
-    if (outsideBattle(meta) || outsideBattle(clock?.meta) || (!stage && boundary?.captureSource === 'pc' &&
-        boundary.policyGeneration === generation && (outsideBattle(boundary) ||
-        (boundary.sessionId && boundary.sessionId !== last?.stage.meta.sessionId)))) return finish();
-    return review ?? null;
+    // A missing or incomplete stage sample leaves the last display snapshot
+    // available until a validated stage identity arrives.
+    return finish();
   }};
 }

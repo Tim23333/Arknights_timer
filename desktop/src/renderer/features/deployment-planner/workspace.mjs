@@ -1027,7 +1027,7 @@ export function createDeploymentWorkspace(panel, onFollow, feedback) {
     }
   });
   board.setActive(false);
-  return {get following() {return ui.follow.checked;}, update({visible,expanded,battle,nodeTarget,reviewing = false}) {
+  return {get following() {return ui.follow.checked;}, update({visible,expanded,battle,nodeTarget,reviewing = false,retain = false}) {
     const showPanel = visible && expanded;
     const entering = showPanel && !active;
     board.setActive(showPanel);
@@ -1047,6 +1047,14 @@ export function createDeploymentWorkspace(panel, onFollow, feedback) {
       .catch(error => {void reportDiagnostic('ui.asset_unavailable',error);});
     if (ui.follow.checked && showPanel) {
       if (nodeTarget && !battle && !reviewing) syncNodeFollow(nodeTarget);
+      else if (!battle && retain && level) {
+        if (loading) {
+          loading.abort();
+          followedKey = undefined;
+        }
+        latestBattle = null;
+        latestNode = null;
+      }
       else syncFollow(battle);
     }
     if (ui.follow.checked && showPanel && recapChanged) drawSquad();

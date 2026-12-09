@@ -63,15 +63,23 @@ test('terminal cleanup cannot overwrite the last in-battle deployments', () => {
   assert.equal(recap.update({...terminal,stage_global:null},3,true),saved);
 });
 
-test('a read failure is distinct from a battle ending, and scope changes discard retained data', () => {
+test('temporary read and connection failures keep the previous presentation until a fresh sample', () => {
+  const recap = createBattleRecap();
+  recap.update(live,3,true);
+  const saved = recap.update({...live,stage:{meta:{...meta,collectionState:'unavailable',code:'CAPTURE.READ_FAILED'}}},3,true);
+  assert.equal(saved.stage,stage);
+  assert.equal(recap.update({captureEngines:engines},3,false),saved);
+  assert.equal(recap.update(live,3,true),null);
+});
+
+test('scope changes discard retained data', () => {
   for (const reset of [
-    r => r.update(idle,4,true), r => r.update(idle,3,false),
+    r => r.update(idle,4,true), r => r.update(idle,4,false),
     r => r.update({...idle,captureEngines:{source:'emulator'}},3,true),
     r => r.update({...idle,roguelike:{meta,runId:'another-run'}},3,true),
   ]) {
     const recap = createBattleRecap();
     recap.update({...live,roguelike:{meta,runId:'first-run'}},3,true);
-    assert.equal(recap.update({...live,stage:{meta:{...meta,collectionState:'unavailable',code:'CAPTURE.READ_FAILED'}}},3,true),null);
     assert.ok(recap.update(idle,3,true));
     assert.equal(reset(recap),null);
     assert.equal(recap.update(idle,3,true),null);

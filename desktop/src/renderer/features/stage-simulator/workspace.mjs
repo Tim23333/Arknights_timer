@@ -38,6 +38,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
   });
   let stages, listing, loading, playback, snapshotId, manualDraft, latestBattle, followedKey, previewBattleKey;
   let latestNodeTarget, nodeInputs, nodeInputKey, staticBoard, listingUnavailable;
+  let retainFollowView = false;
   let pendingRestore;
   let active = false, opened = false, animation = 0, retrySelection = false;
   let dragging = false, resumeAfterDrag = false;
@@ -431,6 +432,9 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
       return;
     }
     if (!stages && !listingUnavailable) return;
+    if (!latestBattle && retainFollowView && (playback || staticBoard)) {
+      return;
+    }
     const next = latestBattle && matchStage(stages ?? [],latestBattle);
     const key = JSON.stringify([latestBattle?.key, next && selector(next)]);
     if (key === followedKey) return;
@@ -521,7 +525,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
   mapPanel?.addEventListener('toggle', pauseWhenClosed);
   globalPanel?.addEventListener('toggle', pauseWhenClosed);
 
-  return {get following() {return follow.checked;}, loadNodeReference, update({visible, expanded, battle, nodeTarget, reviewing}) {
+  return {get following() {return follow.checked;}, loadNodeReference, update({visible, expanded, battle, nodeTarget, reviewing, retain}) {
     const entering = !active || !opened;
     const modeChanged = active !== visible;
     active = visible;
@@ -530,6 +534,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
     panel.hidden = !active;
     layout.classList.toggle('has-stage-simulator', active);
     latestBattle = battle;
+    retainFollowView = retain;
     latestNodeTarget = reviewing ? undefined : nodeTarget;
     if (follow.checked && latestNodeTarget) panel.dataset.nodeTarget = latestNodeTarget.key;
     else delete panel.dataset.nodeTarget;

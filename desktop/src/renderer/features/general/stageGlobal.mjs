@@ -227,6 +227,7 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
   const doc = root.ownerDocument, find = id => doc.getElementById(id);
   const mapHost=find('global-perspective-map');
   const mapEmpty=find('global-map-empty');
+  const mapRetained=find('global-map-retained');
   const wavePanel=find('global-wave-panel'), mapPanel=find('global-map-panel');
   const mapSection = mapPanel.closest('details.index-note');
   const simulatorPanel=find('stage-simulator');
@@ -237,7 +238,7 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
   const deployment=deploymentPanel ? createDeploymentWorkspace(deploymentPanel, onFollow, actionFeedback) : null;
   let offlineStage = null, previousOfflineMap = null, lastMapData = {}, lastFollowData = {};
   const recap = createBattleRecap();
-  let completedBattle = null, nodeReference = null;
+  let completedBattle = null, nodeReference = null, lastNodeReference = null, holdRogueView = false;
   const simulator=simulatorPanel ? createStageSimulatorWorkspace(simulatorPanel, selection => {
     offlineStage = selection;
     if (mapPanel.open) drawMapPanels(lastData, lastMapData);
@@ -343,6 +344,8 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
   function drawMapPanels(data, mapData) {
     if (!mapVisible()) return;
     const rogueMode = previewMode();
+    const historical = rogueMode && holdRogueView && lastNodeReference;
+    if (mapRetained) mapRetained.hidden = !(historical || (rogueMode && completedBattle && !nodeReference));
     if (rogueMode && nodeReference) {
       const {reference} = nodeReference;
       drawMap({},reference?.map);
@@ -365,7 +368,12 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
     };
     if (rogueMode && completedBattle && !reference) {
       drawMap(completedBattle);
-      preview?.draw(completedBattle,online(),true,undefined,fallback(completedBattle),configured,canEditConditions);
+      preview?.draw(completedBattle,true,true,undefined,fallback(completedBattle),undefined,canEditConditions);
+      return;
+    }
+    if (historical && !reference) {
+      drawMap({},historical.map);
+      preview?.draw({},false,true,historical.enemies,undefined,undefined,canEditConditions);
       return;
     }
     if (offlineOnly()) {
@@ -388,12 +396,12 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
       simulator.loadNodeReference(target,controller.signal,withEnemies).then(reference => {
         if (controller.signal.aborted) return;
         active.reference = reference;
+        if (reference?.map?.available) lastNodeReference = reference;
         if (mapPanel.open) drawMapPanels(lastFollowData,lastMapData);
       }).catch(error => {
         if (!controller.signal.aborted) void reportDiagnostic('ui.asset_unavailable',error,actionFeedback?.scope?.());
       });
     }
-    if (mapPanel.open) drawMapPanels(lastFollowData,lastMapData);
   }
 
   const projectLiveTiles = createTileProjection();
@@ -403,11 +411,14 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
     lastFollowData = data;
     const visible = previewMode();
     const currentPolicy = policy();
-    const retained = recap.update(data,currentPolicy.generation,online());
-    completedBattle = visible ? retained : null;
-    const expanded = mapVisible();
     const blocked = id => currentPolicy.fields?.some(field => field.id === id &&
       (field.collect === false || field.display === false));
+    const expanded = mapVisible();
+    const canRetain = visible && data.captureEngines?.source === 'pc' && !blocked('stage_global.map');
+    const retained = recap.update(data,currentPolicy.generation,online());
+    completedBattle = canRetain ? retained : null;
+    if ((data.captureEngines?.source && data.captureEngines.source !== 'pc') || blocked('stage_global.map')) lastNodeReference = null;
+    else if (blocked('enemy.eid') && lastNodeReference?.enemies) lastNodeReference = {...lastNodeReference,enemies:undefined};
     const canFollowNode = visible && expanded && online() && !blocked('stage_global.map');
     const allowed = canFollowNode && !blocked('enemy.eid');
     const samples = [allowed,data.captureEngines?.source,data.roguelike,data.stage,data.stage_enemy_preview,currentPolicy.generation];
@@ -423,8 +434,9 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
       simulator?.setLiveRunConditions(currentConditionScope);
     }
     let battle = null, nodeTarget = null, reviewing = false;
+    let active;
     if (visible && expanded && online()) {
-      const active = !offlineOnly() && liveBattleKey(data,currentPolicy) ? data : null;
+      active = !offlineOnly() && liveBattleKey(data,currentPolicy) ? data : null;
       const target = canFollowNode ? nodeFollowTarget(data,currentPolicy.generation) : null;
       const selected = selectRoguelikeFollowSource(active,target,completedBattle);
       if (selected.battleData && (simulator?.following || deployment?.following)) {
@@ -433,6 +445,7 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
       nodeTarget = selected.nodeTarget;
       reviewing = selected.reviewing && Boolean(battle);
     }
+    holdRogueView = canRetain && !active && !nodeTarget;
     const conditionSource = conditionReadScope(data,currentPolicy.generation);
     if (conditionsChanged || editorNodeKey !== nodeTarget?.key) {
       editorNodeKey = nodeTarget?.key;
@@ -443,8 +456,9 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
     }
     const conditionedTarget = conditions.previewInputs(nodeTarget,conditionSource);
     if (simulator) updateNodeReference(conditionedTarget,allowed);
-    simulator?.update({visible,expanded,battle,nodeTarget:conditionedTarget});
-    deployment?.update({visible,expanded,battle,nodeTarget:conditionedTarget,reviewing});
+    simulator?.update({visible,expanded,battle,nodeTarget:conditionedTarget,retain:holdRogueView,reviewing});
+    deployment?.update({visible,expanded,battle,nodeTarget:conditionedTarget,retain:holdRogueView,reviewing});
+    if (expanded) drawMapPanels(data,lastMapData);
   }
 
   function followedBattle(shown,currentPolicy) {
@@ -513,7 +527,6 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
     set('global-wave-status',blank ? '—' : ['current','last_known'].includes(presentedView.listStates.nextEnemies) ? `${presentedView.nextEnemies.length} 项配置${presentedView.listStates.nextEnemies==='last_known'?'（旧）':''}（不是已实例化敌人）` : listLabels[presentedView.listStates.nextEnemies] || '不可用');
     if(forceMap) {previousMap=null;previousUnits=null;}
     updateFollowers(data);
-    if (mapPanel.open) drawMapPanels(data,presentation.data);
   }
   return {draw, updateSources, updateFollowers,
     prepareClose() {return deployment?.prepareClose() ?? {saved:true,recoverable:false};},

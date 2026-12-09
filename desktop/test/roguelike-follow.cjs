@@ -183,8 +183,9 @@ test('roguelike followers restore separate drafts and render a run-owned 3-colum
     await send('roguelike',{...previewRun,meta:{...previewRun.meta,sourceFrame:10}});
     assert.equal(followedPaths.length,requestsBeforeRepeatedSample);
     await send('roguelike',{...previewRun,selectedNode:null});
-    await page.locator('[data-simulator-static-map] [data-cell]').first().waitFor({state:'detached'});
-    await deploy('board').getByRole('img',emptyBoard).waitFor();
+    await page.locator('#global-map-retained').waitFor();
+    await page.locator('[data-simulator-static-map] [data-cell]').first().waitFor({state:'attached'});
+    assert.equal(await deploy('board').getByRole('img',emptyBoard).count(),0);
     assert.equal(await page.locator('[data-rogue="selected"]').textContent(),'');
 
     const matchingNode = {...previewRun.selectedNode, name:'趁火打劫',nodeId:'fixture-fire',battle:{
@@ -219,6 +220,7 @@ test('roguelike followers restore separate drafts and render a run-owned 3-colum
     await actionPoints.locator('img').evaluate(image => image.decode());
     await scrapBox.locator('img').evaluate(image => image.decode());
     await preview.locator('tbody tr').first().waitFor();
+    await preview.locator('tbody .enemy-preview-portrait').first().evaluate(image => image.decode());
     await stageMap.locator('[data-cell][data-key="tile_start"]').first().waitFor({state:'attached'});
     await deploy('routes').evaluate(section => {section.open = true;});
     await deploy('route-list').getByRole('button',{name:/匪帮斧手头目/}).first().waitFor({state:'attached'});
@@ -271,8 +273,9 @@ test('roguelike followers restore separate drafts and render a run-owned 3-colum
     for (const control of bothExist) await control.uncheck();
     assert.ok(await preview.locator('tbody tr').count() > 0,'上方预告独立于两个下方开关');
     await send('roguelike',{...matchingRun,selectedNode:null});
-    await preview.locator('tbody tr').first().waitFor({state:'detached'});
-    await stageMap.getByRole('img',emptyBoard).waitFor();
+    await page.locator('#global-map-retained').waitFor();
+    assert.ok(await preview.locator('tbody tr').count() > 0);
+    assert.equal(await stageMap.getByRole('img',emptyBoard).count(),0);
     const phantom = {...matchingRun,topicId:'rogue_1',runId:'separate-effect-run',settingsRunId:'fixture-effect-run',
       selectedNode:{...matchingNode,name:'与虫为伴',nodeId:'fixture-phantom',battle:{stageId:'ro1_e_1_1',stageName:'与虫为伴',
         levelId:'Obt/Roguelike/RO1/level_rogue1_1-1',variant:'elite'}}};
@@ -289,7 +292,7 @@ test('roguelike followers restore separate drafts and render a run-owned 3-colum
     await outsideSettings.waitFor({state:'hidden'});
     assert.deepEqual(groupedEffects.writes.at(-1).data.node.effects,['rogue_1_capsule_8','variation_6']);
     await send('roguelike',{...matchingRun,selectedNode:null});
-    await stageMap.getByRole('img',emptyBoard).waitFor();
+    await page.locator('#global-map-retained').waitFor();
     const stage = simulator('stage');
     const stageSelection = page.locator('#stage-simulator [data-stage-picker]');
     const stageId = 'level_rogue5_b-10.json:0';
