@@ -17,6 +17,10 @@ if __name__ == "__main__":
         from app.install_maintenance import main as maintain_installation
 
         sys.exit(maintain_installation(sys.argv[2:]))
+    elif sys.argv[1:] == ["--garrison-scene-worker"]:
+        from app.runtime.garrison_scene_worker import worker_main
+
+        worker_main()
     elif "--host-access-helper" in sys.argv:
         from app.runtime.host_access import helper_main
 

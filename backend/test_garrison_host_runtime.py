@@ -243,6 +243,7 @@ def test_http_global_source_switch_keeps_pc_and_emulator_safe_sessions_separate(
         for action, params in (
             ('capture-engine', {'engine': 'garrison', 'key': 'pc_only', 'value': True}),
             ('pc-reconnect', {}),
+            ('pc-redetect', {}),
             ('garrison-reconnect', {}),
         ):
             with pytest.raises(HTTPError) as rejected:
@@ -276,6 +277,11 @@ def test_http_global_source_switch_keeps_pc_and_emulator_safe_sessions_separate(
         assert state['captureEngines']['protocol_tool'] == 'safe'
         assert state['garrison']['betaReport']['capture']['source'] == 'host_protocol'
         assert harness.adb_command('garrison-reconnect')['accepted']
+        recheck = harness.adb_command('pc-redetect')
+        assert recheck['accepted']
+        binding = harness.request('api/state')['captureEngines']['pc_capture']['connection']
+        if recheck['requestId'] is not None:
+            assert binding['requestId'] == recheck['requestId']
         assert host.snapshot()['captureSessionId'] == first
         assert set(adapter.requests) == {True}
         assert all(call.args == (None,) for call in select_device.call_args_list)

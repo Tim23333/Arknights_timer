@@ -14,7 +14,7 @@ def test_pc_scene_uses_one_private_reader_for_the_verified_owner_before_a_battle
     owner = (1, (50, 9., 2))
     scene = Mock()
     scene.read.return_value = {'round': 4}
-    monkeypatch.setattr('backend.app.runtime.pc_capture._make_garrison_reader', lambda fork: scene)
+    monkeypatch.setattr('backend.app.runtime.pc_capture._make_garrison_scene_worker', lambda fork: scene)
     try:
         capture.configure(True)
         capture.enable_garrison_scene(True)

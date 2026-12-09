@@ -1,6 +1,7 @@
 """Schedule bounded PC scene reads independently of capture publication."""
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from tools.pc_battle import InconsistentPcFrame, NoPcBattle, UnsupportedPcLayout
 from tools.pc_domains import PcReadError, pc_read_reason
 from tools.stage_global_state.memory import ReadFailure
@@ -29,6 +30,7 @@ class PcScenePoll:
         self.status = 'waiting'
         self.code = None
         self.issues = {}
+        self.last_success_at = None
 
     def _state(self, status, code=None, issues=None):
         issues = issues or {}
@@ -81,6 +83,7 @@ class PcScenePoll:
         changed = session.apply_pc_scene(sample)
         if not session.pc_scene_current:
             return self._withdraw(session, 'scope_mismatch') or changed
+        self.last_success_at = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
         self._expires = deadline
         if issues:
             return self._state('partial', 'CAPTURE.DETAIL_READ_FAILED', dict(issues)) or changed

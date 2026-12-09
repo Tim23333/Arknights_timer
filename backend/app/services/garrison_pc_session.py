@@ -40,7 +40,8 @@ def _public_report_evidence(value):
     # evidence belongs on disk; the game-owned pointers must never be replayed.
     result = {key: item for key, item in value.items() if not key.startswith('_') and key != 'syncHelpVersion'}
     if version := value.get('syncHelpVersion'):
-        result['syncHelpIdentity'] = sha256(repr(version[:2]).encode('ascii')).hexdigest()
+        # Preserve the original tuple representation when a scene arrives over MessagePack.
+        result['syncHelpIdentity'] = sha256(repr(tuple(version[:2])).encode('ascii')).hexdigest()
         result['syncHelpRevision'] = version[2]
     return result
 

@@ -1,4 +1,8 @@
-from app.services.garrison_pc_session import PcMemorySession
+from hashlib import sha256
+
+import msgpack
+
+from app.services.garrison_pc_session import PcMemorySession, _public_report_evidence
 from app.services.garrison_pc_protocol import ProtocolEvidence
 from app.services.garrison_protocol_report import MatchScope
 from app.services.garrison_report import BattleReportHistory
@@ -24,6 +28,14 @@ def sample(number=1, phase=3, **extra):
 def shop(sequence, free=1, coin=4):
     return {'coin': coin, 'level': 2, 'refreshSeq': sequence, 'goodsType': 0, 'freeRefreshRemaining': free,
             'refreshPrice': 1, 'specialRefresh': False, 'items': []}
+
+
+def test_ipc_preserves_archived_sync_help_identity_and_seat_keys():
+    evidence = {'syncHelpVersion': (120, 400, 7), 'assistCounts': {2: 0}}
+    received = msgpack.unpackb(msgpack.packb(evidence), raw=False, strict_map_key=False)
+    expected = {'syncHelpIdentity': sha256(b'(120, 400)').hexdigest(),
+                'syncHelpRevision': 7, 'assistCounts': {2: 0}}
+    assert _public_report_evidence(received) == _public_report_evidence(evidence) == expected
 
 
 def test_pc_scene_joins_native_hand_equipment_and_names_and_drops_private_fields():

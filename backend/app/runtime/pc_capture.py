@@ -40,6 +40,12 @@ def _make_garrison_reader(battle_reader):
     return PcGarrisonReader.from_battle(battle_reader)
 
 
+def _make_garrison_scene_worker(battle_reader):
+    from .garrison_scene_worker import SceneWorker
+    _make_garrison_reader(battle_reader)  # Verify the scene profile before launching a worker.
+    return SceneWorker(battle_reader)
+
+
 def _roguelike_settings_key() -> bytes | None:
     path = storage_paths.data_root() / 'config' / 'roguelike-key'
     try:
@@ -491,16 +497,16 @@ class PcCapture:
                 return None
             reader = self._garrison_reader
         if reader is None:
-            reader = _make_garrison_reader(binding[1])
+            reader = _make_garrison_scene_worker(binding[1])
             with self._lock:
                 if self._garrison_binding is not binding or owner != self._current_garrison_owner():
+                    reader.close()
                     return None
                 self._garrison_reader = reader
+                self._garrison_lane.callback(reader.close)
         with self._lock:
-            reader.enemy_lane_requested = True
             reader.separate_enemies = self._garrison_enemy_reader is not None
-        memory = getattr(binding[1], '_memory', None)
-        started, calls = perf_counter(), getattr(memory, 'calls', None)
+        started, calls = perf_counter(), reader.calls
         scene = reader.read()
         with self._lock:
             if self._garrison_binding is not binding or owner != self._current_garrison_owner():
@@ -508,7 +514,7 @@ class PcCapture:
         if type(calls) is int:
             current = scene or {}
             frame = (current.get('battleClock') or {}).get('sourceFrame')
-            self.observe(owner[0], 'garrison_scene', perf_counter() - started, memory.calls - calls, 0, frame)
+            self.observe(owner[0], 'garrison_scene', perf_counter() - started, reader.calls - calls, 0, frame)
             for name, (elapsed, read_calls) in reader.sample_metrics.items():
                 value = current.get(name)
                 source = value.get('sourceFrame', frame) if isinstance(value, dict) else frame if name == 'battle_fields' else None

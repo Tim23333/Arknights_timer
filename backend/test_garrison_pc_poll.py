@@ -42,6 +42,21 @@ class Jobs:
         pass
 
 
+def test_last_scene_success_belongs_to_current_owner_and_survives_a_read_error():
+    jobs, session = Jobs(), Session()
+    poll = PcScenePoll(None, executor=jobs)
+    poll.tick(session, 'A', 0.)
+    jobs.jobs[-1][1].set_result({'shop': {}})
+    poll.tick(session, 'A', .3)
+    accepted = poll.last_success_at
+    assert accepted
+    jobs.jobs[-1][1].set_exception(InconsistentPcFrame())
+    poll.tick(session, 'A', .6)
+    assert poll.last_success_at == accepted
+    poll.tick(session, 'B', .7)
+    assert poll.last_success_at is None
+
+
 @pytest.mark.parametrize(('error', 'code'), [
     (UnsupportedPcLayout(), 'DATA.OFFSETS_MISMATCH'),
     (InconsistentPcFrame(), 'CAPTURE.FRAME_INCONSISTENT'),

@@ -138,6 +138,7 @@ class HostCapture:
             meta.update(source='pc_scene', captureMode='enhanced', transport='pc_memory',
                         sceneStatus=self._scene_poll.status if self._scene_poll else 'unavailable')
             meta['sceneCode'] = self._scene_poll.code if self._scene_poll else 'CAPTURE.SOURCE_UNAVAILABLE'
+            meta['sceneLastSuccessAt'] = self._scene_poll.last_success_at if self._scene_poll else None
             if self._scene_poll and self._scene_poll.issues:
                 meta['sceneIssues'] = dict(self._scene_poll.issues)
         return meta
