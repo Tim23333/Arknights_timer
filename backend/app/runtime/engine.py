@@ -350,6 +350,18 @@ class EngineRuntime:
             scope = getattr(self, '_pc_notice_scope', None) or _pc_event_scope(status, 'overview')
             self._pc_error_notices.notify(code, modes=(scope,))
 
+    def _redetect_pc(self) -> int | None:
+        with self._pc_source_lock:
+            if self._closing or self._capture_source != 'pc':
+                raise ValueError('请先切换至 PC 端')
+            if not self._pc_general_enabled and not self._garrison_enabled:
+                raise ValueError('请先开启通用或卫戍引擎')
+            enhanced = self._garrison_enabled and self._effective_capture_engines()['protocol_tool'] == 'enhanced'
+            request = self._pc_capture.request_redetect() if self._pc_general_enabled or enhanced else None
+        if self._garrison_enabled and not self._host_garrison.request_pc_reconnect() and request is None:
+            raise ValueError('卫戍协议采集当前不可用，请检查引擎状态')
+        return request
+
     def _rescan_pc(self):
         with self._pc_source_lock:
             if self._capture_source != "pc":

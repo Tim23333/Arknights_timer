@@ -31,7 +31,7 @@ export function targetStatus(engines, service, {adbCurrent, pcCurrent, page}) {
 }
 
 const pcStates = new Map([
-  ['idle', ['通用采集已关闭', '通用采集已关闭']],
+  ['idle', ['等待检测', '待确认']],
   ['scanning', ['正在扫描', '待确认']],
   ['waiting_game', ['等待确认客户端', '待确认']],
   ['authorizing', ['已发现客户端', '等待 Windows 确认']],
@@ -39,21 +39,28 @@ const pcStates = new Map([
   ['authorization_cancelled', ['已发现客户端', '只读授权已取消']],
   ['authorization_timeout', ['已发现客户端', '只读授权已超时']],
   ['authorization_ipc_failed', ['已发现客户端', '只读授权连接断开']],
-  ['waiting_battle', ['已连接', '已取得只读权限']],
-  ['current', ['已连接', '已取得只读权限']],
-  ['frame_inconsistent', ['已连接', '已取得只读权限']],
+  ['connected', ['已连接', '已取得只读权限']],
   ['read_failed', ['读取中断，正在重试', '待确认']],
   ['unsupported_layout', ['采集数据包不匹配', '待确认']],
   ['platform_unsupported', ['需要 Windows x64', '待确认']],
 ]);
 
-export function pcStatusDetails(status, garrisonEngines) {
-  const [connection, access] = pcStates.get(status?.state) ?? ['待确认', '待确认'];
-  if (garrisonEngines?.source !== 'pc') return {connection, access};
-  const garrison = pcGarrisonStatus(garrisonEngines);
-  const ready = garrison.tone === 'online';
-  return {connection:ready ? '卫戍引擎已就绪' : garrison.caption,
-    access:ready && garrisonEngines.protocol_tool === 'enhanced' ? '已取得只读权限' : access};
+export function pcStatusDetails(engines) {
+  if (engines?.source !== 'pc') return {connection:'待确认', access:'待确认', detail:'', canDetect:false};
+  if (engines.general_enabled === false && !engines.garrison_enabled) {
+    return {connection:'采集引擎已关闭', access:'未请求', detail:'', canDetect:false};
+  }
+  if (engines.general_enabled === false && engines.protocol_tool === 'safe') {
+    const active = engines.protocol_status === 'capturing';
+    return {connection:active ? '正在接收卫戍协议' : '通过卫戍协议检测', access:'安全模式无需只读授权',
+      detail:active ? '' : protocolStateText(engines), canDetect:true};
+  }
+  const binding = engines.pc_capture?.connection;
+  if (binding?.state === 'connected' && binding.verified !== true) {
+    return {connection:'正在核验客户端', access:'待确认', detail:'', canDetect:true};
+  }
+  const [connection, access] = pcStates.get(binding?.state) ?? ['待确认', '待确认'];
+  return {connection, access, detail:binding?.verified ? '' : binding?.message || '', canDetect:true};
 }
 
 export function pcGarrisonClock(engines, scene, sceneCurrent, fastSample) {

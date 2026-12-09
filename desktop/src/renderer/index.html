@@ -783,7 +783,13 @@
     <div id="pc-mode-details" class="pc-mode-details">
       <p id="pc-status-stream" class="pc-status-stream" role="status" hidden></p>
       <section class="pc-mode-section" aria-labelledby="pc-client-title">
-        <h3 id="pc-client-title">客户端连接</h3>
+        <div class="pc-client-header">
+          <h3 id="pc-client-title">客户端连接</h3>
+          <button type="button" id="pc-redetect" class="button pc-redetect" disabled>
+            <span class="pc-redetect-icon" aria-hidden="true"></span>
+            <span class="pc-redetect-label">重新检测</span>
+          </button>
+        </div>
         <dl class="status-facts">
           <div><dt>目标客户端</dt><dd>明日方舟 PC 端</dd></div>
           <div><dt>连接状态</dt><dd id="pc-client-status" aria-live="polite">—</dd></div>

@@ -116,6 +116,8 @@ class PcCapture:
         self._revision = 0
         self._active = False
         self._status = {'state': 'idle', 'message': ''}
+        self._connection_status = self._initial_status(False)
+        self._redetect_requested = self._redetect_completed = 0
         # Only the memory worker accesses the connection and retry variables.
         self._seen_revision = None
         self._seen_general_epoch = 0
@@ -172,6 +174,17 @@ class PcCapture:
             self._enemy_trace_key = None
             self._enemy_trace_profile = {}
             self._status = self._initial_status(active)
+            self._connection_status = self._initial_status(active)
+            self._redetect_completed = self._redetect_requested
+
+    def request_redetect(self) -> int:
+        """Queue a single check on the memory owner without changing its binding revision."""
+        with self._lock:
+            if not self._active or self._closed:
+                raise ValueError('当前 PC 采集已停止')
+            if self._redetect_requested == self._redetect_completed:
+                self._redetect_requested += 1
+            return self._redetect_requested
 
     @staticmethod
     def _initial_status(active: bool) -> dict[str, str]:
@@ -184,15 +197,20 @@ class PcCapture:
 
     def status(self, *, include_metrics=True):
         with self._lock:
+            owner = self._garrison_authorized_owner
+            verified = bool(self._active and not self._closed and owner and owner[0] == self._revision)
+            connection = {'state': 'connected', 'message': '已连接 PC 客户端'} if verified else self._connection_status
+            data = {**self._status, 'explorationEnabled': self._exploration_enabled,
+                    'connection': {**connection, 'verified': verified, 'requestId': self._redetect_requested,
+                                   'completedId': self._redetect_completed}}
             if not include_metrics:
-                return {**self._status, 'explorationEnabled': self._exploration_enabled}
+                return data
             now = perf_counter()
             if now >= self._profile_at:
                 self._profile = self._summarize(now)
                 self._enemy_trace_profile = self._summarize_enemy_trace(now)
                 self._profile_at = now + 1.
-            return {**self._status, 'explorationEnabled': self._exploration_enabled,
-                    'metrics': self._profile, 'enemyFrameTrace': self._enemy_trace_profile}
+            return {**data, 'metrics': self._profile, 'enemyFrameTrace': self._enemy_trace_profile}
 
     def report(self, revision, reading, session, generation, last_frame):
         """Record accepted publication evidence and return noteworthy transitions."""
@@ -602,6 +620,24 @@ class PcCapture:
             self._next_roguelike = now + _ROGUELIKE_PERIOD
         return result
 
+    def _redetect_binding(self, retry_authorization: bool) -> None:
+        """Run on the sole connection owner, before the ordinary discovery path."""
+        self._retry_at = 0.
+        if retry_authorization and self._reader is None:
+            self._access.reset_failed_grant()
+        self._prompted = self._access.status() in ('pending', 'granted')
+        if self._reader is None or self._process is None:
+            return
+        pid, created, _ = self._process
+        try:
+            same_process = psutil.Process(pid).create_time() == created
+        except psutil.NoSuchProcess:
+            same_process = False
+        if same_process:
+            self._garrison_check_at = perf_counter() + .5
+        else:
+            self.release()
+
     def poll(self, policy, predict_count, detail_requests=None, *, general_epoch: int | None = 0):
         with self._lock:
             if not self._active:
@@ -609,8 +645,15 @@ class PcCapture:
             revision = self._revision
             exploration_generation = self._exploration_generation
             garrison_enabled = self._garrison_enabled
+            request = self._redetect_requested if self._redetect_requested != self._redetect_completed else None
+            retry_authorization = request is not None and self._connection_status['state'] == 'needs_authorization'
         if general_epoch is None and not garrison_enabled:
             self.suspend_worker()
+            with self._lock:
+                if self._revision == revision:
+                    if self._connection_status['state'] != 'idle':
+                        self._connection_status = self._initial_status(False)
+                    self._redetect_completed = self._redetect_requested
             return None
         if general_epoch != self._seen_general_epoch:
             self._seen_general_epoch = general_epoch
@@ -624,15 +667,17 @@ class PcCapture:
             self._seen_revision = revision
             self._prompted = False
             self._retry_at = 0.
-        if perf_counter() < self._retry_at:
+        if request is None and perf_counter() < self._retry_at:
             return None
         roguelike = None
         try:
+            if request is not None:
+                self._redetect_binding(retry_authorization)
             if self._reader is None:
                 self._reader, waiting = self._connect(revision)
                 if waiting is not None:
                     self._retry_at = perf_counter() + .5
-                    return self._result(revision, waiting)
+                    return self._result(revision, waiting, request)
                 clock_reader = self._reader.fork(self._connection.enter_context(self._reader.parallel_memory()))
                 fast_reader = self._reader.fork(self._connection.enter_context(self._reader.parallel_memory()))
                 fields_readers = {scope: self._reader.fork(self._connection.enter_context(self._reader.parallel_memory()))
@@ -645,6 +690,10 @@ class PcCapture:
                         self._enemy_fast_binding = revision, self._process, fast_reader
                         self._enemy_fields_bindings = {scope: (revision, self._process, reader)
                                                        for scope, reader in fields_readers.items()}
+            if request is not None:
+                with self._lock:
+                    if self._revision == revision:
+                        self._redetect_completed = request
             if self._garrison_requested:
                 self._prepare_garrison(revision)
             if general_epoch is None:
@@ -716,7 +765,7 @@ class PcCapture:
             result = replace(result, roguelike=roguelike)
         else:
             result = replace(result, roguelike=({}, result.reason))
-        return self._result(revision, replace(result, exploration_generation=exploration_generation))
+        return self._result(revision, replace(result, exploration_generation=exploration_generation), request)
 
     def poll_clock(self, policy):
         with self._lock:
@@ -844,10 +893,14 @@ class PcCapture:
             reason = 'frame_inconsistent' if isinstance(error, InconsistentPcFrame) else 'read_failed'
             return clock, {'value': None, 'reason': reason}
 
-    def _result(self, revision, result):
+    def _result(self, revision, result, request=None):
         with self._lock:
             if not self._active or revision != self._revision:
                 return None
+            if self._garrison_authorized_owner is None:
+                self._connection_status = {'state': result.state, 'message': result.message}
+            if request is not None:
+                self._redetect_completed = request
         return revision, result
 
     def _connect(self, revision):
@@ -870,7 +923,7 @@ class PcCapture:
             if getattr(error, 'winerror', None) != 5:
                 raise
             if not self._access.matches(image):
-                return None, PcCaptureResult('needs_authorization', 'PC 安装位置已变化，请重启工具包重新授权')
+                return None, PcCaptureResult('needs_authorization', 'PC 安装位置已变化，请点重新检测并确认只读授权')
             granted = self._access.open_process(target, image)
             if granted is None:
                 return None, self._authorize(target, image, revision)
@@ -891,7 +944,7 @@ class PcCapture:
                 return PcCaptureResult('idle', '')
             status = self._access.status()
             if status == 'granted':
-                return PcCaptureResult('needs_authorization', '未取得 PC 只读句柄，正在重试。持续失败时请重启工具包')
+                return PcCaptureResult('needs_authorization', '未取得 PC 只读句柄，正在重试。可点重新检测并确认授权')
             if status == 'pending':
                 self._prompted = True
                 return PcCaptureResult('authorizing', '请在 Windows 中确认本次只读授权')

@@ -76,6 +76,16 @@ class PcReadAuthorization:
         with self._lock:
             return self._scope is None or PureWindowsPath(image) == self._scope
 
+    def reset_failed_grant(self) -> None:
+        """Retire an unusable grant on the memory worker after an explicit user retry."""
+        with self._lock:
+            if self._state == 'pending' or self._cancel.is_set():
+                return
+            if self._session is not None:
+                self._session[0].close()
+            self._session = self._scope = self._failure_reason = None
+            self._state = 'idle'
+
     def authorize(self, target, image):
         scope = _image_scope(image)
         if target['name'].casefold() != _PC_IMAGE.casefold() or not _same_identity(target):

@@ -45,25 +45,24 @@ test('the PC lamp in garrison follows its own readiness when general capture is 
 });
 
 test('PC connection details distinguish discovery from confirmed read access', () => {
-  assert.deepEqual(pcStatusDetails({state:'authorizing'}), {
-    connection:'已发现客户端', access:'等待 Windows 确认',
-  });
-  assert.equal(pcStatusDetails({state:'waiting_battle'}).access, '已取得只读权限');
-  assert.equal(pcStatusDetails({state:'read_failed'}).access, '待确认');
+  const view = connection => pcStatusDetails({source:'pc', general_enabled:true, pc_capture:{connection}});
+  assert.equal(view({state:'authorizing'}).access, '等待 Windows 确认');
+  assert.equal(view({state:'connected', verified:true}).access, '已取得只读权限');
+  assert.equal(view({state:'connected', verified:false}).access, '待确认');
+  assert.equal(view({state:'waiting_game', message:'检测到多个 PC 客户端，请保留一个实例'}).detail,
+    '检测到多个 PC 客户端，请保留一个实例');
   assert.equal(pcStatusDetails(null).connection, '待确认');
 });
 
-test('PC details show the garrison engine state and verified enhanced access', () => {
-  const status = {state:'idle'};
+test('PC access details reflect the selected garrison capture mode', () => {
   const engines = {source:'pc', general_enabled:false, garrison_enabled:true, protocol_tool:'enhanced', protocol_status:'waiting_match'};
-  assert.deepEqual(pcStatusDetails(status, engines), {connection:'卫戍引擎已就绪', access:'已取得只读权限'});
-  assert.equal(pcStatusDetails(status, {...engines, protocol_status:'waiting_game'}).connection, '等待PC 客户端启动');
-  assert.equal(pcStatusDetails(status, {...engines, protocol_tool:'safe'}).access, '通用采集已关闭');
-  assert.equal(pcStatusDetails(status, {...engines, garrison_enabled:false}).connection, '卫戍引擎已关闭');
+  assert.equal(pcStatusDetails(engines).access, '待确认');
+  assert.equal(pcStatusDetails({...engines, protocol_tool:'safe'}).access, '安全模式无需只读授权');
+  assert.equal(pcStatusDetails({...engines, garrison_enabled:false}).canDetect, false);
 });
 
 test('PC read and authorization failures are visible in details and the independent clock', () => {
-  assert.equal(pcStatusDetails({state:'authorization_timeout'}).access, '只读授权已超时');
+  assert.equal(pcStatusDetails({source:'pc', general_enabled:true, pc_capture:{connection:{state:'authorization_timeout'}}}).access, '只读授权已超时');
   assert.equal(pcClockStatus('authorization_timeout'), '等待只读授权');
   assert.equal(pcClockStatus('frame_inconsistent'), 'PC 读取中断');
   assert.equal(pcClockStatus('waiting_battle'), '等待进入战斗');

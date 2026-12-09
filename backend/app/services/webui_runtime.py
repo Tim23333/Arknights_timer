@@ -697,6 +697,8 @@ class WebUiRuntime(QObject):
                 raise ValueError("ADB 操作尚未结束，请等待完成后切换来源")
             w._set_capture_source(params.get("source"))
             return {"accepted": True, "source": w._capture_source}
+        if action == "pc-redetect":
+            return {"accepted": True, "requestId": w._redetect_pc()}
         if action == "pc-scan":
             w._rescan_pc()
             return {"accepted": True}

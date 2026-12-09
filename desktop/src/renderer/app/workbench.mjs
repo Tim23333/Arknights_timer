@@ -21,7 +21,8 @@ import {createLiveTablePaint} from '../shared/components/liveTablePaint.mjs';
 import {createStaticTableColumnOrder} from '../shared/components/tableColumnOrder.mjs';
 import {bindContentDialog, confirmAction, confirmOpen} from '../shared/components/confirmDialog.mjs';
 import {createLatestUpdates} from '../shared/data/liveUpdates.mjs';
-import {pcClockStatus, pcGarrisonClock, pcStatusDetails, targetStatus} from '../shared/data/targetStatus.mjs';
+import {pcClockStatus, pcGarrisonClock, targetStatus} from '../shared/data/targetStatus.mjs';
+import {bindPcConnectionDetails} from '../shared/components/pcConnectionDetails.mjs';
 import {createFieldDisplay} from '../shared/data/fieldDisplay.mjs';
 import {createSourceMeta} from '../shared/data/sourceMeta.mjs';
 import {clockChannelName, createClockPublisher} from '../shared/api/clockRelay.mjs';
@@ -957,6 +958,7 @@ function renderClock() {
 
 let captureEnginesCurrent = false;
 let modulesOnline = false;
+let pcDetails = null;
 let rogueMonitorSession = null;
 function renderTargetStatus() {
   const button = byId('adb-select');
@@ -972,21 +974,11 @@ function renderTargetStatus() {
   if (button.getAttribute('aria-label') !== description) {
     button.setAttribute('aria-label', description);
   }
-  if (detailDialog.open && byId('pc-mode-details')) {
-    if (pc) renderPcDetails(captureEnginesCurrent ? engines : null);
+  if (detailDialog.open && pcDetails) {
+    if (pc) pcDetails.update({engines:captureEnginesCurrent ? engines : null, online:modulesOnline});
     else detailModal.close();
   }
   if (pc && byId('adb-path')) detailModal.close();
-}
-
-function renderPcDetails(engines) {
-  const status = pcStatusDetails(engines?.pc_capture, ui.page === 'garrison' ? engines : null);
-  const missing = byId('pc-status-stream');
-  const detail = engines?.pc_capture?.code ? engines.pc_capture.message : '';
-  missing.hidden = Boolean(engines) && !detail;
-  set('pc-status-stream', engines ? detail : modulesOnline ? '等待客户端状态同步…' : '正在等待工具包状态连接恢复…');
-  set('pc-client-status', status.connection);
-  set('pc-access-status', status.access);
 }
 
 function renderCaptureSource(engines) {
@@ -1353,6 +1345,8 @@ async function action(name) {
     if (name === "adb") {
       if (ui.data.captureEngines?.source !== 'pc') return openAdbDrawer();
       openContent('PC端模式', byId('pc-mode-template').content.cloneNode(true));
+      pcDetails = bindPcConnectionDetails(byId('pc-mode-details'), () => command('pc-redetect'));
+      drawerCleanup = () => { pcDetails.close(); pcDetails = null; };
       return renderTargetStatus();
     }
     if (name.endsWith("-columns")) {

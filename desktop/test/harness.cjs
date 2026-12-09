@@ -82,7 +82,7 @@ async function open(name, service, size, scale) {
     } else {
       browser = await chromium.launchPersistentContext(profile, {
         channel: 'chrome',
-        headless: false,
+        headless: name === 'HeadlessChrome',
         args: flags.slice(1),
         deviceScaleFactor: scale,
         viewport: size

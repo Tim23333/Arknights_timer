@@ -543,6 +543,45 @@ dialog.content-dialog { padding: clamp(8px, 3vw, 32px); overflow: hidden; }
 .content-dialog .drawer:has(.pc-mode-details) { width: min(440px, 100%); }
 .pc-mode-section { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface, var(--paper)); }
 .pc-mode-section h3 { margin: 0; font-size: 15px; }
+.pc-client-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.pc-redetect.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding-inline: 12px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.pc-redetect-label { min-inline-size: 4em; line-height: 1.2; text-align: start; }
+.pc-redetect-icon { position: relative; flex: 0 0 16px; block-size: 16px; }
+.pc-redetect-icon::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+.pc-redetect-icon::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  box-sizing: border-box;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+}
+.pc-redetect:not([aria-busy="true"]) .pc-redetect-icon::before { transform: rotate(15deg); }
+.pc-redetect[aria-busy="true"] { opacity: 1; cursor: progress; }
+.pc-redetect[aria-busy="true"] .pc-redetect-icon::after { content: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .pc-redetect[aria-busy="true"] .pc-redetect-icon::before { animation: pc-redetect-spin 800ms linear infinite; }
+}
+@keyframes pc-redetect-spin { to { transform: rotate(1turn); } }
 .pc-status-stream { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--control-paper, var(--paper)); color: var(--ink); font-size: 13px; }
 .adb-form > label { display: block; font-weight: 600; margin-top: 14px; }
 .adb-form select { width: 100%; padding: 10px; margin: 0 0 10px; border: 1px solid var(--line); background: #fff; }

@@ -36,7 +36,7 @@ from .common import _is_admin
 from .common import _tlog
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtCore import QObject
-from PySide6.QtCore import QSettings
+from ..storage.preference_migration import runtime_settings
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
@@ -110,7 +110,7 @@ class BackendRuntime(
         self._settings = (
             settings
             if settings is not None
-            else QSettings("ArknightsTools", "ArknightsTimeline")
+            else runtime_settings()
         )
         self._diagnostic_logger = diagnostic_logger
         self._closing = False

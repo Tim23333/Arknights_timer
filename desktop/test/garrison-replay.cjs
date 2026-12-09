@@ -55,18 +55,22 @@ async function replay(service) {
 }
 
 async function checkProtocolSettings(page, stream) {
-  let engines = {source:'emulator', garrison_enabled:true, protocol_enabled:true, protocol_tool:'auto'};
+  let engines = {source:'emulator', general_enabled:true, garrison_enabled:true, protocol_enabled:true, protocol_tool:'auto'};
   const savedTools = {pc:'safe',emulator:'auto'};
   const send = patch => {
     engines = {...engines,...patch};
     stream.send(engines, 'captureEngines');
   };
   const commands = [];
+  const verifiedConnection = {state:'connected', verified:true, requestId:0, completedId:0};
   const endpoint = '**/api/command';
   const respond = route => {
     const {action,params} = route.request().postDataJSON();
-    if (!['capture-engine','capture-source'].includes(action)) return route.continue();
+    if (!['capture-engine','capture-source','pc-redetect'].includes(action)) return route.continue();
     commands.push({action,params});
+    if (action === 'pc-redetect') {
+      return route.fulfill({json:{accepted:true,requestId:1}});
+    }
     if (action === 'capture-engine') {
       if (params.key === 'tool') {
         assert.equal(params.source,engines.source);
@@ -81,7 +85,7 @@ async function checkProtocolSettings(page, stream) {
       const pc = params.source === 'pc';
       send({source:params.source,protocol_tool:savedTools[params.source],
         protocol_status:pc ? 'npcap_missing' : 'waiting_game',
-        pc_capture:pc ? {state:'waiting_battle',message:'等待进入 PC 战局'} : {state:'idle'}});
+        pc_capture:pc ? {state:'waiting_battle',message:'等待进入 PC 战局',connection:verifiedConnection} : {state:'idle'}});
     }
     return route.fulfill({json:{accepted:true}});
   };
@@ -99,6 +103,7 @@ async function checkProtocolSettings(page, stream) {
     await mode.getByRole('button',{name:/^模拟器，/}).waitFor();
     assert.equal((await target.innerText()).trim(),'模拟器');
     await page.locator('.brand-home').click();
+    await approveModeSwitch(page,'overview');
     await page.locator('#overview-global > summary').click();
     const globalToolbar = page.locator('.global-toolbar');
     const verifyGlobalToolbar = async visibleGroups => {
@@ -189,10 +194,16 @@ async function checkProtocolSettings(page, stream) {
     assert.equal(await details.getByRole('region').count(),1);
     assert.equal(await details.getByRole('heading',{name:/通用采集|卫戍采集/}).count(),0);
     assert.equal(await page.locator('[data-action="pc-scan"]').count(),0);
-    send({pc_capture:{state:'authorizing',message:'请在 Windows 中确认本次只读授权'}});
+    await client.getByRole('button',{name:'重新检测'}).click();
+    await page.waitForFunction(() => document.querySelector('#pc-redetect')?.disabled);
+    send({pc_capture:{...engines.pc_capture,connection:{...verifiedConnection,requestId:1,completedId:1}}});
+    await page.waitForFunction(() => document.querySelector('#pc-redetect')?.disabled === false);
+    send({pc_capture:{state:'authorizing',message:'请在 Windows 中确认本次只读授权',
+      connection:{state:'authorizing',verified:false,requestId:1,completedId:1}}});
     await client.getByText('等待 Windows 确认',{exact:true}).waitFor();
     await client.getByText('已发现客户端',{exact:true}).waitFor();
-    send({pc_capture:{state:'current',message:'PC 战局采集中'}});
+    send({pc_capture:{state:'current',message:'PC 战局采集中',
+      connection:{...verifiedConnection,requestId:1,completedId:1}}});
     await client.getByText('已取得只读权限',{exact:true}).waitFor();
     const closeDetails = page.getByRole('button',{name:'关闭详情'});
     await page.keyboard.press('Escape');
@@ -221,6 +232,7 @@ async function checkProtocolSettings(page, stream) {
       {action:'capture-engine',params:{engine:'protocol',key:'tool',value:'builtin',source:'emulator'}},
       {action:'capture-source',params:{source:'pc'}},
       {action:'capture-engine',params:{engine:'protocol',key:'tool',value:'enhanced',source:'pc'}},
+      {action:'pc-redetect',params:{}},
       {action:'capture-engine',params:{engine:'garrison',key:'enabled',value:false}},
       {action:'capture-source',params:{source:'emulator'}},
     ]);
@@ -687,6 +699,11 @@ async function run(name, states) {
   }
 }
 (async()=>{
+  if (process.argv.includes('--protocol-headless')) {
+    await run('HeadlessChrome');
+    console.log('PC connection and protocol settings passed in headless Chrome.');
+    return;
+  }
   if (process.argv.includes('--protocol-settings')) {
     await run('Chrome');
     await run('Electron');
