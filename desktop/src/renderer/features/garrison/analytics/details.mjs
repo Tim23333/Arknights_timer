@@ -116,7 +116,7 @@ export function waveDetails(report, round) {
       meta('漏怪战力合计', powers.every(value => value !== '—') ? measure(powers.map(Number)) : undefined),
       meta('批次未定位', wave?.boss_groups ? undefined : measure(batches.filter(item => item.action === -2).map(item => item.leaked))),
       meta('缺战力', measure(batches.map(item => item.unpriced))),
-      meta('协防依据', assist[row.assists_others_status ?? row.assists_status]),
+      meta('协防依据', row.assist_confirmation === 'verified_zero_leaks' ? '在场席位均已确认零漏怪' : assist[row.assists_others_status ?? row.assists_status]),
     ],
   };
 }

@@ -10,8 +10,8 @@ export function download(doc, blob, filename) {
   finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }
 
-export function reportImage(doc, report) {
-  const rows = overviewRows(report).slice(0,100);
+export function reportImage(doc, report, onFallback) {
+  const rows = overviewRows(report, onFallback).slice(0,100);
   const art = doc.createElement('canvas');
   art.width = 1520;
   const boss = reportBossRounds(report).filter(round => hasBossResult(report?.rounds?.[round]));

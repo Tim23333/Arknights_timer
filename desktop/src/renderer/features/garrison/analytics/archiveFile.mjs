@@ -1,4 +1,5 @@
 import {openReport, validShopRow} from './report.mjs';
+import {projectArchivedAssists} from './archiveAssistProjection.mjs';
 
 const baseLimit = 8 * 1024 * 1024;
 const prefix = '{"shopArchiveVersion":1,"report":';
@@ -45,7 +46,7 @@ export async function importReportFile(file) {
   if (file.size <= baseLimit) {
     const source = (await file.text()).replace(/^\uFEFF/, '');
     try {
-      return openReport(source);
+      return projectArchivedAssists(openReport(source));
     } catch (error) {
       // Recover the report body if an individual record in a segmented file is damaged.
       if (!(error instanceof SyntaxError) || !source.startsWith(prefix)) throw error;
@@ -60,7 +61,7 @@ export async function importReportFile(file) {
       if (!line.endsWith(suffix)) throw new Error('战报头部无效');
       const json = line.slice(prefix.length,-suffix.length);
       if (new Blob([json]).size > baseLimit + 1024) throw new Error('战报主体过大');
-      base = openReport(json);
+      base = projectArchivedAssists(openReport(json));
     } else if (line === ']}' && !ended) {
       if (needsRow) malformed = true;
       ended = true;

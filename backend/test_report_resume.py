@@ -377,7 +377,8 @@ class HistoryResumeTests(unittest.TestCase):
         # An incompatible assignment cannot inherit the certainty of the saved settlement.
         row = observe([{**item, 'killer': 4}])
         self.assertEqual(row['assists_status'], 'observed')
-        self.assertEqual(row['assist_pairs'], [{'owner': 2, 'killer': 4, 'count': 1}])
+        # Two different killers for the identical ordinary enemy invalidate its attribution.
+        self.assertEqual(row['assist_pairs'], [])
 
     def test_confirmed_assists_also_survive_a_late_archive_lookup(self):
         history = BattleReportHistory()

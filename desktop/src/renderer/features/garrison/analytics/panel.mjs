@@ -12,6 +12,7 @@ import {download, reportImage} from './files.mjs';
 import {exampleReport} from './preview.mjs';
 
 import {importReportFile} from './archiveFile.mjs';
+import {createAssistFallbackLog} from './assistFallbackLog.mjs';
 const maxHistory = 16;
 const offlineLabels = new Map([[2, '断联'], [3, '已退出']]); // MISS_CONN, QUIT
 const liveStatistics = ['hp_costs', 'leaks', 'leak_minimums', 'assists', 'boss_hp', 'boss_official', 'boss_damage', 'boss_uplink'];
@@ -36,6 +37,18 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
   let live = null, source = null, serial = 0, active = 'rounds', started = false;
   let liveSession = null, liveState = 'waiting';
   let captureMeta;
+  const fallbackLogs = new Map();
+  function fallbackLog(value) {
+    if (preview || !value) return undefined;
+    const session = value.captureSessionId;
+    const validSession = /^[0-9a-f]{32}$/.test(session ?? '') ? session : undefined;
+    const key = validSession ?? source;
+    const logFallback = fallbackLogs.get(key) ?? createAssistFallbackLog(validSession);
+    fallbackLogs.delete(key);
+    fallbackLogs.set(key, logFallback);
+    if (fallbackLogs.size > maxHistory + 2) fallbackLogs.delete(fallbackLogs.keys().next().value);
+    return logFallback;
+  }
   let cachedOverview = null, cachedReport = null;
   let drawMatrix, cachedMatrix, matrixReport, matrixLimit;
   const roundHost = get('rounds-table-host');
@@ -147,7 +160,7 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
         .reduce((sum, item) => sum + item.leaked, 0) : 0;
     unlocatedCount.textContent = unlocated ? '已观测但未定位批次 · ' + unlocated : '';
     drawWaves(waveRows(value, expandedRound, leakFilter.checked));
-    drawAssists(assistRows(value, expandedRound));
+    drawAssists(assistRows(value, expandedRound, fallbackLog(value)));
   }
   roundHost.addEventListener('click', event => {
     const button = event.target.closest('.beta-round-disclosure,.beta-boss-seat');
@@ -169,7 +182,7 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
   const overview = value => {
     if (value !== cachedReport || !cachedOverview) {
       cachedReport = value;
-      cachedOverview = overviewRows(value);
+      cachedOverview = overviewRows(value, fallbackLog(value));
     }
     return cachedOverview;
   };
@@ -201,7 +214,7 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
     if (!cachedMatrix || value !== matrixReport || limit !== matrixLimit) {
       matrixReport = value;
       matrixLimit = limit;
-      cachedMatrix = roundMatrix(value, limit);
+      cachedMatrix = roundMatrix(value, limit, fallbackLog(value));
     }
     const scene = !source && (preview || playerScene?.session === value?.captureSessionId) ? playerScene : null;
     const columns = cachedMatrix.columns.map(column => {
@@ -436,7 +449,8 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
     };
     get('report-image').onclick = async () => {
       try {
-        const image = await reportImage(doc, report());
+        const value = report();
+        const image = await reportImage(doc, value, fallbackLog(value));
         download(doc, image, '微风的工具包-卫戍战报.png');
       } catch (error) {
         void reportDiagnostic('ui.export_failed', error);

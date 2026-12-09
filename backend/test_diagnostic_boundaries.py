@@ -50,6 +50,16 @@ def test_loopback_failure_contract(log, tmp_path):
         assert 'opaque-value' not in json.dumps(record)
 
         route = 'api/diagnostics/event'
+        fallback = {'event': 'garrison.assist.display_fallback', 'field': 'count',
+                    'session': 'a' * 32, 'rounds': {'4': [1, 4]}}
+        assert post(route, fallback)[0] == 200
+        record = log.snapshot()['items'][-1]['record']
+        assert record['evt'] == fallback['event'] and record['scope'] == 'garrison'
+        assert '实际值未知' in record['msg'] and '第 4 回合席位 1、4' in record['msg']
+        assert post(route, {**fallback, 'rounds': {'4': [True]}})[0] == 400
+        assert post(route, {**fallback, 'field': 'pair', 'rounds': {'4': [21, 24]}})[0] == 200
+        assert '第 4 回合席位 2→1、2→4' in log.snapshot()['items'][-1]['record']['msg']
+        assert post(route, {**fallback, 'field': 'pair', 'rounds': {'4': [22]}})[0] == 400
         assert post(route, {'event': 'ui.export_failed', 'stack': 'report.mjs:12:7'}) == (200, {'ok': True})
         record = log.snapshot()['items'][-1]['record']
         assert record['lvl'] == 'error' and record['code'] == 'UI.EXPORT_FAILED'

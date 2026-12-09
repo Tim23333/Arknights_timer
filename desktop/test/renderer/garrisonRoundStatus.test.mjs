@@ -1,6 +1,153 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {roundMatrix, overviewRows, playerName} from '../../src/renderer/features/garrison/analytics/report.mjs';
+import {createAssistFallbackLog} from '../../src/renderer/features/garrison/analytics/assistFallbackLog.mjs';
+import {assistRows, roundMatrix, overviewRows, playerName} from '../../src/renderer/features/garrison/analytics/report.mjs';
+
+test('display fallbacks are logged once per seat and round across views and preserve raw evidence', async () => {
+  const events = [];
+  const log = createAssistFallbackLog('a'.repeat(32), async (_path, request) => {
+    events.push(JSON.parse(request.body));
+    return {ok:true};
+  });
+  const report = {players:{1:'甲',2:'乙'}, rounds:{1:{phase:'settle',
+    assists_others:{2:1}, assists_others_status:'observed', assist_pairs:[{killer:2,owner:1,count:1}]}}};
+  const raw = JSON.stringify(report);
+  const view = roundMatrix(report, 3, log);
+  assert.equal(view.rows[0].seat1.items[1].value, '0');
+  assert.equal(view.rows[1].seat1.items[1].value, '—');
+  overviewRows(report, log);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events.map(event => event.rounds), [{'1':[1]}]);
+  assert.equal(events[0].field, 'count');
+  assert.equal(JSON.stringify(report), raw);
+  const missing = {players:report.players, rounds:{3:{phase:'settle'}}};
+  const pairs = assistRows(missing, 3, log);
+  assistRows(missing, 3, log);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pairs[0].seat2, '0');
+  assert.equal(pairs[0].total, '0');
+  assert.deepEqual(events.slice(1).map(({field, rounds}) => [field, rounds]), [
+    ['count', {'3':[1,2]}], ['pair', {'3':[12,21]}],
+  ]);
+  report.rounds[1].assists_others[1] = 2;
+  assert.equal(overviewRows(report, log)[0].assist1, '2');
+});
+
+test('temporary diagnostic failure retries the same bounded batch without waiting for another render', async () => {
+  const requests = [];
+  const log = createAssistFallbackLog(undefined, async (_path, options) => {
+    requests.push(options.body);
+    return {ok:requests.length > 1, status:requests.length === 1 ? 503 : 200};
+  }, async () => {});
+  for (let round = 1; round <= 25; round++) log(round, 1, 2);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0], requests[1]);
+  assert.equal(Object.keys(JSON.parse(requests[0]).rounds).length, 24);
+  assert.deepEqual(JSON.parse(requests[2]).rounds, {'25':[12]});
+});
+
+test('only settled rounds display or log zero for unknown assists', () => {
+  const fallback = [];
+  const log = (...fields) => fallback.push(fields);
+  const row = {phase:'loading'};
+  const report = {players:{1:'甲', 2:'乙'}, rounds:{1:row}};
+  const displayAssist = output => output.seat1.items.find(item => item.key === 'assist').value;
+
+  for (const phase of ['loading', 'prep', 'self', 'assist', 'pause']) {
+    row.phase = phase;
+    const view = roundMatrix(report, 0, log);
+    assert.equal(displayAssist(view.rows[0]), '—');
+    assert.equal(displayAssist(view.rows.at(-1)), '—');
+    assert.equal(overviewRows(report, log)[0].assist1, '—');
+    assert.equal(assistRows(report, 1, log)[0].seat2, '—');
+  }
+  assert.deepEqual(fallback, []);
+
+  Object.assign(row, {assists_others:{2:1}, assists_others_status:'observed',
+    assist_pairs:[{killer:2, owner:1, count:1}]});
+  assert.equal(overviewRows(report, log)[0].assist2, '1');
+  row.phase = 'settle';
+  const settledView = roundMatrix(report, 0, log);
+  assert.equal(displayAssist(settledView.rows[0]), '0');
+  assert.equal(displayAssist(settledView.rows.at(-1)), '0');
+  assert.equal(overviewRows(report, log)[0].assist2, '1');
+  assert.equal(assistRows(report, 1, log)[0].seat2, '0');
+  assert.ok(fallback.some(entry => entry.length === 3 && entry.join('/') === '1/1/2'));
+
+  row.phase = 'end';
+  assert.equal(overviewRows(report, log)[0].assist1, '0');
+  Object.assign(row, {assists_others:{1:0, 2:1}, assists_others_status:'reported'});
+  assert.equal(overviewRows(report, log)[0].assist1, '未协防');
+});
+
+test('observed assists display plain counts in the matrix, pair details, image data and totals', () => {
+  const report = {players:{1:'一',2:'二',3:'三'}, rounds:{
+    1:{phase:'settle', seat_connections:{3:3}, assists_others:{1:0,2:2}, assists_others_status:'reported'},
+    2:{phase:'settle', assists_others:{1:0,2:1,3:0}, assists_others_status:'observed',
+      assist_pairs:[{killer:2,owner:1,count:1}]},
+  }};
+  const rows = roundMatrix(report).rows;
+  const value = (row, seat) => row['seat' + seat].items.find(item => item.key === 'assist').value;
+  assert.equal(value(rows[1],2),'1');
+  assert.equal(value(rows[1],1),'0');
+  assert.equal(value(rows[0],1),'未协防');
+  assert.equal(value(rows.at(-1),2),'3');
+  assert.equal(rows[1].seat3.stateLabel,'已退出');
+  const detail = assistRows(report,2);
+  assert.equal(detail[1].seat1,'1');
+  assert.equal(detail[1].seat2,'0');
+  assert.equal(detail[1].total,'1');
+  assert.equal(detail[2].total,'已退出');
+  const overview = overviewRows(report);
+  assert.equal(overview[1].assist2,'1');
+  assert.equal(overview[1].assist3,'已退出');
+  assert.equal(overview.at(-1).assist2,'3');
+});
+
+test('missing round coverage allows only a positive cumulative lower bound', () => {
+  const report = {players:{1:'一'}, rounds:{2:{phase:'settle', assists_others:{1:3}, assists_others_status:'reported'}}};
+  const assist = row => row.seat1.items.find(item => item.key === 'assist').value;
+  assert.equal(assist(roundMatrix(report).rows.at(-1)), '3');
+  assert.equal(overviewRows(report).at(-1).assist1, '3');
+  report.rounds[2].assists_others[1] = 0;
+  assert.equal(assist(roundMatrix(report).rows.at(-1)), '—');
+  report.rounds[1] = {phase:'settle'};
+  assert.equal(assist(roundMatrix(report).rows.at(-1)), '0');
+  report.rounds[1] = {phase:'settle', assists:{1:0}, assists_status:'reported'};
+  assert.equal(assist(roundMatrix(report).rows.at(-1)), '未协防');
+  assert.equal(overviewRows(report).at(-1).assist1, '未协防');
+});
+
+test('a round-local participation witness keeps a recorded assist visible after an earlier exit', () => {
+  const report = {players:{1:'一',2:'二'}, rounds:{
+    3:{phase:'settle', seat_connections:{2:3}},
+    4:{phase:'settle', assist_participants:[2], assists_others:{2:1}, assists_others_status:'observed'},
+    5:{phase:'prep'},
+    6:{phase:'settle', seat_connections:{2:1}, assists_others:{2:2}, assists_others_status:'reported'}
+  }};
+  const rows = overviewRows(report);
+  assert.deepEqual([rows[3].assist2, rows[4].assist2, rows[5].assist2], ['1','已退出','2']);
+  assert.equal(assistRows(report,4)[1].total, '1');
+});
+
+test('legacy totals that include self-rescues retain only evidenced cross-seat counts', () => {
+  for (const source of ['host_protocol', 'timeline_memory']) {
+    const row = {phase:'settle', assists:{1:3, 2:6, 3:0}, assists_status:'reported',
+      assist_pairs:[{killer:1, owner:1, count:3}, {killer:2, owner:1, count:2}, {killer:2, owner:1, count:1}]};
+    const report = {capture:{source}, players:{1:'一',2:'二',3:'三'}, rounds:{4:row}};
+    const view = overviewRows(report).find(item => item.round === 4);
+    assert.deepEqual([view.assist1, view.assist2, view.assist3], ['0','2','未协防']);
+    const details = assistRows(report,4);
+    assert.equal(details[1].seat1, '2');
+    assert.equal(details[1].total, '2');
+    assert.equal(details[1].seat3, '0');
+    row.assists_others = {1:0,2:3,3:0};
+    assert.equal(assistRows(report,4)[1].seat3, '0');
+    row.assists_others[2] = 2;
+    assert.equal(assistRows(report,4)[1].seat3, '0');
+  }
+});
 
 test('the hidden Boss entry requires observed progression and yields to a late settlement, including zero', () => {
   const report = {players:{1:'一',2:'二'}, rounds:{14:{phase:'boss'}}, capture:{boss_rounds:[14,15]}};

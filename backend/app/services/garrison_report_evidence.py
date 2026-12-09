@@ -66,7 +66,25 @@ def merge_kill(previous: dict, incoming: dict) -> dict:
     return updated
 
 
-def pc_assist_rows(rows: dict, source: dict, *, resolver=None, number=1, states=None) -> dict:
+def final_assist_credits(source: dict):
+    """Validate a numbered final against its active seats and ordinary leak totals."""
+    final = source.get('protocol_help_final')
+    active = source.get('protocol_active_seats')
+    totals = source.get('protocol_leak_totals')
+    if final is None or not active or not totals or set(totals) != set(active) or source.get('protocol_final_conflict'):
+        return None
+    remaining = Counter(totals)
+    credits = {}
+    for owner, instance, killer in final:
+        if (owner not in active or killer not in active or type(instance) is not int or instance <= 0
+                or (owner, instance) in credits or remaining[owner] <= 0):
+            return None
+        credits[owner, instance] = killer
+        remaining[owner] -= 1
+    return credits
+
+
+def observed_pc_assist_rows(rows: dict, source: dict, *, resolver=None, number=1, states=None) -> dict:
     resolver = resolver or SourceResolver()
     credited = dict(rows)
     for item in source.get('protocol_assists', ()):
@@ -83,22 +101,41 @@ def pc_assist_rows(rows: dict, source: dict, *, resolver=None, number=1, states=
             credited[key] = {**item, **prior, 'escapeSource': prior.get('escapeSource', 'memory' if key in rows else 'protocol')}
             if state['source']:
                 credited[key].update(killer=killer, killerSource=state['source'], killerConflict=False)
-    final = source.get('protocol_help_final')
-    active = source.get('protocol_active_seats', ())
-    if final is not None and active and source.get('protocol_leak_totals') is not None:
-        outcomes = {(owner, instance): killer for owner, instance, killer in final}
-        if len(outcomes) == len(final) and all(owner in active and killer in active for owner, _, killer in final):
-            for key, killer in outcomes.items():
-                if key in credited:
-                    memory = rows.get(key, {})
-                    memory_killer = memory.get('killer') if memory.get('killerSource') != 'protocol' else None
-                    selected, state = resolver.select(f'killer.{key[0]}.{key[1]}',
-                        memory_killer if memory_killer in (1, 2, 3, 4) and not memory.get('killerConflict') else None,
-                        killer, number=number)
-                    if states is not None:
-                        states[f'killer.{key[0]}.{key[1]}'] = state
-                    credited[key] = {**credited[key], 'killer': selected, 'killerSource': state['source'], 'killerConflict': False}
+            elif item.get('killerConflict') or memory.get('killerConflict'):
+                credited[key].pop('killer', None)
+                credited[key].pop('killerSource', None)
+                credited[key]['killerConflict'] = True
     return credited
+
+
+def apply_final_assist_credits(rows, credits, *, memory=None, resolver=None, number=1, states=None):
+    """The final proves each named kill. Only prior identities corroborate complete per-seat totals."""
+    witnessed = all(key in rows for key in credits)
+    for (owner, instance), killer in credits.items():
+        key = owner, instance
+        row = {**rows.get(key, {}), 'owner': owner, 'instance': instance, 'token': False}
+        if memory is not None:
+            native = memory.get(key, {})
+            candidate = native.get('killer') if native.get('killerSource') != 'protocol' else None
+            killer, state = resolver.select(f'killer.{owner}.{instance}',
+                candidate if candidate in (1, 2, 3, 4) and not native.get('killerConflict') else None,
+                killer, number=number)
+            if states is not None:
+                states[f'killer.{owner}.{instance}'] = state
+            row['killerSource'] = state['source']
+        rows[key] = {**row, 'killer': killer, 'killerConflict': False}
+    return witnessed
+
+
+def pc_assist_rows(rows: dict, source: dict, *, known_identities_only=False) -> dict:
+    resolver = SourceResolver()
+    result = observed_pc_assist_rows(rows, source, resolver=resolver)
+    credits = final_assist_credits(source)
+    if credits is not None:
+        if known_identities_only:
+            credits = {key: count for key, count in credits.items() if key in result}
+        apply_final_assist_credits(result, credits, memory=rows, resolver=resolver)
+    return result
 
 
 def synchronized_leaks(baseline: tuple | None, evidence: dict, players: list, live: object) -> dict | None:
@@ -139,6 +176,13 @@ def merge_protocol_round(previous: dict, incoming: dict) -> dict:
             prior = rows.get(key, {})
             rows[key] = merge_kill(prior, row)
         merged['protocol_assists'] = tuple(rows.values())
+    old_final, new_final = previous.get('protocol_help_final'), incoming.get('protocol_help_final')
+    if old_final is not None and new_final is not None and old_final != new_final:
+        disputed = {(owner, instance) for owner, instance, _ in set(old_final).symmetric_difference(new_final)}
+        merged['protocol_assists'] = tuple(
+            merge_kill(row, {'killerConflict': True})
+            if not row.get('token') and (row['owner'], row['instance']) in disputed else row
+            for row in merged.get('protocol_assists', ()))
     return merged
 
 

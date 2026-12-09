@@ -12,6 +12,7 @@ from ..errors import StorageError
 from ..resource_control.budget import BudgetExceeded, StorageCapacityExceeded
 from zipfile import BadZipFile
 from .garrison_report_evidence import restore_archived_token_rounds
+from .garrison_round_integrity import project_settled_assists
 from .garrison_shop_history import ShopHistory, valid_shop_rows
 from ..storage.garrison_archive import GarrisonArchive, RowChange, ArchiveRevisionChanged, shop_watermark
 from ..storage.garrison_budget import ArchiveWorkBudget
@@ -334,9 +335,11 @@ class GarrisonReportStore:
     def read(self, session, *, include_shop=True, strict=False):
         with self._disk_lock:
             report = self._read(session, include_shop, strict)
-            if report is not None:
-                report.pop('pcEscapeEvidence', None)
-            return report
+        if report is None:
+            return None
+        report = project_settled_assists(report)
+        report.pop('pcEscapeEvidence', None)
+        return report
 
     def _resume_view(self, session):
         report = self._read(session, False, True)

@@ -26,6 +26,38 @@ def save(store, revision):
     store.save(store.with_shop_history(report()), finished=False, revision=revision)
 
 
+def test_old_report_read_and_export_derive_survivor_assists_without_rewriting_archive(tmp_path):
+    store = GarrisonReportStore(tmp_path)
+    old = report()
+    old['players'] = {str(seat): str(seat) for seat in (1, 2, 3, 4)}
+    old['capture'].update(transport='pc_memory', round=6)
+    online = ('1', '2', '4')
+    connections = {'1': 1, '2': 1, '3': 3, '4': 1}
+    def result(seat):
+        return dict(seat=int(seat), round=6, finished=True, total=30, killed=30, escaped=0,
+                    escapedIds=[], escapedTokenIds=[], escapedEnemies=[])
+
+    old['rounds'] = {
+        '5': {'phase': 'settle', 'seat_connections': connections},
+        '6': {'phase': 'settle', 'seat_connections': connections, 'leaks_status': 'reported',
+              'leaks': dict.fromkeys(online, 0), 'hp_costs': dict.fromkeys(online, 0),
+              'local_result': result('1'), 'peer_results': {seat: result(seat) for seat in ('2', '4')},
+              'sourceStates': {f'leaks.{seat}': {'collectionState': 'current', 'source': 'memory',
+                                                'comparisonState': 'pending', 'sourceFrame': 100}
+                               for seat in online}},
+    }
+    store.save(old, finished=True, revision=1)
+    restored = store.read(SESSION, include_shop=False)
+    exported = json.loads(b''.join(store.export_chunks(SESSION)))['report']
+    for value in (restored, exported):
+        row = value['rounds']['6']
+        assert row['assists_others'] == dict.fromkeys(online, 0)
+        assert row['assist_confirmation'] == 'verified_zero_leaks'
+    original = store.archive.report(SESSION)
+    assert 'assists_others' not in original['rounds']['6']
+    assert original['archive']['revision'] == 1
+
+
 def test_rows_commit_incrementally_and_report_only_checkpoint_keeps_shop_token(tmp_path):
     store = GarrisonReportStore(tmp_path)
     for sequence in range(1, 131):

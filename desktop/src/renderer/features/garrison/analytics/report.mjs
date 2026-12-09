@@ -111,8 +111,11 @@ const cell = (value, partial = false) => ({value: count(value), partial});
 const isComplete = ({value, partial}) => value !== null && !partial;
 const renderCell = item => isComplete(item) ? display(Number(item.value.toFixed(2))) : '—';
 const completeZero = item => item.value === 0 && isComplete(item);
-function renderMetric(metric, value) {
+const roundSettled = row => row?.phase === 'settle' || row?.phase === 'end';
+function renderMetric(metric, value, fallback = false) {
   if (metric === 'assist' && completeZero(value)) return '未协防';
+  if (metric === 'assist' && value.partial && value.value > 0) return String(value.value);
+  if (metric === 'assist' && fallback && !isComplete(value)) return '0';
   if (metric === 'hp' && isComplete(value) && value.value > 0) return '-' + renderCell(value);
   return renderCell(value);
 }
@@ -138,12 +141,32 @@ export function displayLeaks(row, seat) {
   return renderCell(leakCell(row, seat));
 }
 
-const assistCounts = row => map(row.assists_others ?? row.assists);
+function assistCell(value, status) {
+  if (!Number.isSafeInteger(value) || value < 0) return cell(null);
+  if (confirmed(status)) return cell(value);
+  return cell(status === 'observed' && value > 0 ? value : null, true);
+}
+
+function crossSeatAssists(row, seat) {
+  const status = row.assists_others_status ?? row.assists_status;
+  const direct = assistCell(map(row.assists_others)[seat], status);
+  if (direct.value !== null) return direct;
+  // Older reports can include self-rescues in "assists". Only cross-seat pairs
+  // identify who helped another player. Each pair already contains its total.
+  const pairs = new Map();
+  for (const pair of listed(row.assist_pairs)) {
+    if (pair?.killer === seat && seats.includes(pair.owner) && pair.owner !== seat &&
+        Number.isSafeInteger(pair.count) && pair.count > 0) {
+      pairs.set(pair.owner, Math.max(pair.count, pairs.get(pair.owner) ?? 0));
+    }
+  }
+  if (pairs.size) return assistCell([...pairs.values()].reduce((sum, value) => sum + value, 0), 'observed');
+  return cell(map(row.assists)[seat] === 0 && confirmed(row.assists_status) ? 0 : null);
+}
 
 function roundMetric(row, metric, seat) {
   if (metric === 'leaks') return leakCell(row, seat);
-  if (metric === 'assist') return cell(assistCounts(row)[seat],
-    !confirmed(row.assists_others_status ?? row.assists_status));
+  if (metric === 'assist') return crossSeatAssists(row, seat);
   if (metric === 'hp') return cell(map(row.hp_costs)[seat] ?? map(row.skipped_hp_costs)[seat]);
   const wave = row.wave_power;
   if (wave?.boss_groups) return cell(null);
@@ -164,7 +187,7 @@ export function lastRoundNumber(numbers) {
   return listed(numbers).reduce((last, round) => Number.isInteger(round) && round > last && round <= 99 ? round : last, 0);
 }
 
-function matrixItems(values) {
+function matrixItems(values, fallback = false) {
   const noLeaks = completeZero(values[0]);
   return metrics.map(([key, label], index) => {
     const measurement = values[index];
@@ -173,7 +196,7 @@ function matrixItems(values) {
     }
     const result = key === 'hp' && isComplete(measurement) && measurement.value > 0 ? 'hp-loss' : null;
     const noAssist = key === 'assist' && completeZero(measurement) ? 'no-assist' : null;
-    return {key, label, value:renderMetric(key, measurement), result: noAssist ?? result};
+    return {key, label, value:renderMetric(key, measurement, fallback), result: noAssist ?? result};
   });
 }
 
@@ -183,18 +206,41 @@ function seatTimeline(report, seat, limit) {
   const death = report?.eliminated?.[seat];
   let connection = 0, quit = null;
   for (let round = 1; round <= limit; round++) {
-    const code = report?.rounds?.[round]?.seat_connections?.[seat];
+    const row = report?.rounds?.[round];
+    const code = row?.seat_connections?.[seat];
     if ([1, 2, 3].includes(code)) connection = code;
+    if (code === 1 || code === 2) quit = null;
     if (code === 3) quit ??= round;
     const dead = Number.isInteger(death) && death > 0 && round >= death;
     const label = dead ? '已阵亡' : quit !== null ? '已退出' : connection === 2 ? '断联' : '';
-    if (label) states.set(round, {label, terminalBefore: (dead && round > death) || (quit !== null && round > quit)});
+    if (label) {
+      const result = row?.local_result?.seat === seat ? row.local_result : row?.peer_results?.[seat];
+      const participated = listed(row?.assist_participants).includes(seat) || (result?.seat === seat && result.round === round);
+      states.set(round, {label, terminalBefore: !participated && ((dead && round > death) || (quit !== null && round > quit))});
+    }
   }
   return states;
 }
 
-export function roundMatrix(report, forecastLimit = 0) {
+function assistTotal(report, seat, lastObserved, timeline, bosses) {
+  let sum = 0, applicable = false, partial = false, fallback = false;
+  for (let round = 1; round <= lastObserved; round++) {
+    if (timeline.get(round)?.terminalBefore || bosses.includes(round)) continue;
+    applicable = true;
+    const row = report.rounds[round];
+    const value = row ? roundMetric(row, 'assist', seat) : cell(null);
+    if (!isComplete(value)) {
+      partial = true;
+      if (roundSettled(row)) fallback = true;
+    }
+    sum += value.value ?? 0;
+  }
+  return {...cell(applicable ? sum : null, partial), fallback};
+}
+
+export function roundMatrix(report, forecastLimit = 0, onFallback) {
   const rounds = roundEntries(report);
+  const lastObserved = rounds.at(-1)?.[0] ?? 0;
   const evidence = new Map(rounds);
   const scheduled = reportBossRounds(report);
   const bosses = scheduled.length ? scheduled : report ? bossRounds : [];
@@ -233,7 +279,10 @@ export function roundMatrix(report, forecastLimit = 0) {
     rows.forEach(row => {
       const values = observations.get(row.round);
       const state = timeline.get(row.round);
-      row[key] = {items:matrixItems(values ?? emptyMatrixValues), stateLabel:state?.label};
+      const fallback = !state?.terminalBefore && !row.boss && roundSettled(evidence.get(row.round));
+      const items = matrixItems(values ?? emptyMatrixValues, fallback);
+      if (fallback && items.some(item => item.key === 'assist' && item.value === '0')) onFallback?.(row.round, seat);
+      row[key] = {items, stateLabel:state?.label};
       if (row.boss && !state?.terminalBefore) {
         const data = evidence.get(row.round);
         row[key].damage = count(data?.boss_settlement?.[seat] ?? data?.boss_damage?.[seat] ?? data?.boss_totals?.[seat]);
@@ -241,18 +290,25 @@ export function roundMatrix(report, forecastLimit = 0) {
       }
     });
     // 合计行是"实时表达式"：对当前全部已观察回合求数值和，不等所有回合结束。
-    summary[key] = {items:matrixItems(metrics.map((_, index) =>
-      liveTotal([...observations.values()].map(values => values[index]))))};
+    const assists = assistTotal(report, seat, lastObserved, timeline, bosses);
+    summary[key] = {items:matrixItems(metrics.map(([metric], index) => metric === 'assist'
+      ? assists : liveTotal(recorded.map(values => values[index]))), assists.fallback)};
   }
   if (rounds.length) rows.push(summary);
   return {columns, rows};
 }
 
-export function overviewRows(report) {
+export function overviewRows(report, onFallback) {
   const aggregate = new Map();
   const seen = new Map(roundEntries(report));
   const limit = Math.max(15, ...seen.keys());
   const timelines = new Map(seats.map(seat => [seat, seatTimeline(report, seat, limit)]));
+  const bosses = reportBossRounds(report);
+  const last = Math.max(0, ...seen.keys());
+  const observations = [...seen.values()];
+  const roster = new Set(seats.filter(seat => report?.players?.[seat] != null || report?.hp?.[seat] != null
+    || report?.capture?.self === seat || timelines.get(seat).size > 0
+    || observations.some(row => row.leaks?.[seat] != null || crossSeatAssists(row, seat).value !== null)));
   const rows = Array.from({length:limit}, (_, index) => {
     const round = index + 1;
     const row = seen.get(round) ?? {};
@@ -263,37 +319,66 @@ export function overviewRows(report) {
         const value = values[index];
         const key = metric + seat;
         const state = timelines.get(seat).get(round);
-        result[key] = state && (state.terminalBefore || !isComplete(value)) ? state.label : renderMetric(metric, value);
+        const fallback = metric === 'assist' && roundSettled(row) && !bosses.includes(round) && !state?.terminalBefore && roster.has(seat);
+        const text = renderMetric(metric, value, fallback);
+        if (metric === 'assist' && text === '0') onFallback?.(round, seat);
+        result[key] = state && (state.terminalBefore || text === '—') ? state.label : text;
         if (seen.has(round) && !state?.terminalBefore) aggregate.set(key, [...(aggregate.get(key) ?? []), value]);
       }
     }
     return result;
   });
-  return [...rows, {id: 'total', round: '合计', phase: seen.size + ' 回合',
+  const summary = {id: 'total', round: '合计', phase: seen.size + ' 回合',
     ...Object.fromEntries([...aggregate].map(([key, values]) => [key,
       seen.size === Math.max(0, ...seen.keys()) ? renderMetric(key.startsWith('hp') ? 'hp' : null, total(values)) : '—'])),
-  }];
+  };
+  for (const seat of seats) {
+    const sum = assistTotal(report, seat, last, timelines.get(seat), bosses);
+    summary['assist' + seat] = renderMetric('assist', sum, sum.fallback && roster.has(seat));
+  }
+  return [...rows, summary];
 }
 
-export function assistRows(report, round) {
+export function assistRows(report, round, onFallback) {
   const row = report?.rounds?.[round];
-  if (!row || (!Array.isArray(row.assist_pairs) && !confirmed(row.assists_others_status ?? row.assists_status))) return [];
-  const complete = confirmed(row.assists_others_status ?? row.assists_status);
-  const counts = assistCounts(row);
-  const covered = new Set(seats.filter(seat => count(counts[seat]) !== null));
+  if (!row) return [];
+  const settled = roundSettled(row);
+  const status = row.assists_others_status ?? row.assists_status;
+  const complete = confirmed(status);
+  const counts = new Map(seats.map(seat => [seat, crossSeatAssists(row, seat)]));
+  const covered = new Set(seats.filter(seat => counts.get(seat).value !== null));
+  if (!Array.isArray(row.assist_pairs) && !complete && !covered.size && !seats.some(seat => report.players?.[seat] != null)) return [];
   const pairs = new Map();
   for (const pair of listed(row.assist_pairs)) {
-    if (seats.includes(pair?.killer) && seats.includes(pair?.owner) && count(pair.count) !== null) {
-      pairs.set(pair.killer + ':' + pair.owner, cell(pair.count, !complete));
+    if (seats.includes(pair?.killer) && seats.includes(pair?.owner) && pair.owner !== pair.killer &&
+        Number.isSafeInteger(pair.count) && pair.count >= 0) {
+      const key = pair.killer + ':' + pair.owner;
+      pairs.set(key, assistCell(Math.max(pair.count, pairs.get(key)?.value ?? 0), status));
     }
   }
-  const matrix = seats.map(killer => seats.map(owner => pairs.get(killer + ':' + owner)
-    ?? cell(complete && covered.has(killer) && covered.has(owner) ? 0 : null)));
-  const byKiller = matrix.map((values, index) => ({
-    id: seats[index], killer: playerName(report, seats[index]),
-    ...Object.fromEntries(values.map((value, col) => ['seat' + seats[col], renderCell(value)])),
-    total: renderMetric('assist', cell(counts[seats[index]], !complete)),
-  }));
+  const matrix = seats.map(killer => {
+    const knownPairs = seats.map(owner => pairs.get(killer + ':' + owner));
+    const sum = knownPairs.reduce((total, item) => total + (item?.value ?? 0), 0);
+    const accounted = isComplete(counts.get(killer)) && counts.get(killer).value === sum;
+    return knownPairs.map((item, index) => item ?? cell(accounted && covered.has(seats[index]) ? 0 : null));
+  });
+  const states = seats.map(seat => seatTimeline(report, seat, round).get(round));
+  const byKiller = matrix.map((values, index) => {
+    const state = states[index];
+    const knownSeat = covered.has(seats[index]) || report.players?.[seats[index]] != null;
+    const total = renderMetric('assist', counts.get(seats[index]), settled && knownSeat);
+    if (knownSeat && !state?.terminalBefore && total === '0') onFallback?.(round, seats[index]);
+    return {id: seats[index], killer: playerName(report, seats[index]),
+      ...Object.fromEntries(values.map((value, col) => {
+        const active = knownSeat && (covered.has(seats[col]) || report.players?.[seats[col]] != null)
+          && !state?.terminalBefore && !states[col]?.terminalBefore;
+        const text = value.value === null ? (settled ? '0' : '—') : String(value.value);
+        if (settled && active && col !== index && value.value === null)
+          onFallback?.(round, seats[index], seats[col]);
+        return ['seat' + seats[col], active ? text : '—'];
+      })),
+      total: state && (state.terminalBefore || total === '—') ? state.label : total};
+  });
   return byKiller;
 }
 

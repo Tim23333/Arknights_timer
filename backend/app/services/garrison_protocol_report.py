@@ -7,7 +7,7 @@ from time import monotonic
 
 from .garrison_packets import Flow, Segment, StreamOutput, TcpStream
 from .garrison_preparation_observation import PreparationObservation
-from .garrison_report_evidence import BOSS_HIT_LIMIT
+from .garrison_report_evidence import BOSS_HIT_LIMIT, merge_kill
 from .garrison_wire import Frame, Framer
 
 
@@ -649,9 +649,7 @@ class ProtocolAnalysis:
                 accepted = False
                 continue
             previous = items.get(key, {})
-            merged = {**previous, **{key: value for key, value in row.items() if value is not None}}
-            if previous.get('killerConflict'):
-                merged.pop('killer', None)
+            merged = merge_kill(previous, row)
             if merged != previous:
                 items[key] = merged
                 self._report_rounds = None
@@ -926,8 +924,10 @@ class ProtocolAnalysis:
             pending = self._assist_kills.get(number, {})
             rows = []
             for key, row in items.items():
-                killer = pending.get(key[1:]) if counts[key[1:]] == 1 else None
-                rows.append({**row, 'killer': killer}
-                            if 'killer' not in row and killer is not None and not row.get('killerConflict') else row)
+                if 'killer' not in row and key[1:] in pending and not row.get('killerConflict'):
+                    killer = pending[key[1:]]
+                    row = ({**row, 'killer': killer} if killer is not None and counts[key[1:]] == 1
+                           else {**row, 'killerConflict': True})
+                rows.append(row)
             rounds.setdefault(number, {})['protocol_assists'] = rows
         return rounds

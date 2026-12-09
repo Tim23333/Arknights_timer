@@ -1,4 +1,4 @@
-"""The loopback boundary accepts known events and bounded JS source locations only."""
+"""Validate and record allowlisted loopback diagnostics."""
 import logging
 import re
 
@@ -30,10 +30,39 @@ _SYSTEM_CODES = frozenset("""
 _FRAME = re.compile(r"[a-zA-Z0-9_-]{1,64}\.(?:mjs|js):[0-9]{1,8}:[0-9]{1,8}")
 
 
+def _record_assist_fallback(body: dict) -> None:
+    field, session, rounds = body.get('field'), body.get('session'), body.get('rounds')
+    if (body.keys() - {'event', 'field', 'session', 'rounds'} or field not in ('count', 'pair')
+            or ('session' in body and not (isinstance(session, str) and re.fullmatch('[a-f0-9]{32}', session)))
+            or not isinstance(rounds, dict) or not 1 <= len(rounds) <= 24):
+        raise ValueError('卫戍协防显示诊断无效')
+    valid_seats = range(1, 5)
+    codes = (set(valid_seats) if field == 'count' else
+             {10 * killer + owner for killer in valid_seats for owner in valid_seats if killer != owner})
+    for number, values in rounds.items():
+        if (not isinstance(number, str) or not re.fullmatch('[1-9][0-9]?', number)
+                or not isinstance(values, list) or not 1 <= len(values) <= len(codes)
+                or any(type(value) is not int or value not in codes for value in values)
+                or len(set(values)) != len(values)):
+            raise ValueError('卫戍回合或席位无效')
+    label = '协防次数' if field == 'count' else '协防击杀归属'
+    details = []
+    for number in sorted(rounds, key=int):
+        values = sorted(rounds[number])
+        seats = (map(str, values) if field == 'count' else
+                 (f'{pair // 10}→{pair % 10}' for pair in values))
+        details.append(f"第 {number} 回合席位 {'、'.join(seats)}")
+    _LOG.info('%s证据不足，界面以 0 占位，实际值未知（战报 %s）%s', label, session or '未提供标识', '，'.join(details),
+              extra={'evt': 'garrison.assist.display_fallback', 'scope': 'garrison'})
+
+
 def record_client_event(body: dict) -> None:
     event = body.get("event")
     if not isinstance(event, str):
         raise ValueError("诊断事件无效")
+    if event == 'garrison.assist.display_fallback':
+        _record_assist_fallback(body)
+        return
     allowed = {"event", "stack", "scope"}
     action = None
     scope = valid_scope(body.get("scope"))

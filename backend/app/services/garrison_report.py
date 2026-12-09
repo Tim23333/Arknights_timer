@@ -7,10 +7,12 @@ from tools.garrison_escape_results import retain_complete_escape_lists, split_no
 from .garrison_events import PREPARATION_PHASES
 from .garrison_protocol_report import merge_piece_observations, merge_squad_observations
 from .garrison_report_evidence import (
-    BOSS_HIT_FIELDS, merge_kill, merge_protocol_round, pc_assist_rows, restore_pc_leaks,
+    BOSS_HIT_FIELDS, apply_final_assist_credits, final_assist_credits, merge_kill, merge_protocol_round,
+    observed_pc_assist_rows, pc_assist_rows, restore_pc_leaks,
     restored_boss_hits, restored_escapes, synchronized_leaks,
 )
 from .garrison_report_power import load_power_catalog, single_precision, wave_power
+from .garrison_round_integrity import project_settled_assists, without_derived_assists
 from .garrison_shop import garrison_catalog_key, load_garrison_catalog
 from .garrison_source_resolver import SourceResolver
 
@@ -47,14 +49,15 @@ def _merge_battle_result(prior: dict, result: dict, number: int) -> dict:
 
 def _confirm_pc_assist_pairs(row: dict, seats: frozenset[int]) -> None:
     """Confirm settled assists when cross-seat kills exhaust every owner's verified leaks."""
-    if (not seats or row.get('assist_final_conflict') or row.get('phase') != 'settle' or row.get('leaks_status') != 'reported'
+    if (not seats or row.get('assist_final_conflict') or row.get('protocol_leak_conflict') or row.get('assist_final_missing_escapes')
+            or row.get('phase') != 'settle' or row.get('leaks_status') != 'reported'
             or row.get('assists_others_status') in ('reported', 'skipped')):
         return
     leaks = row.get('leaks', {})
     if not isinstance(leaks, dict) or leaks.keys() != seats:
         return
     pairs = row.get('assist_pairs', ())
-    if not isinstance(pairs, (list, tuple)):
+    if not isinstance(pairs, (list, tuple)) or not pairs:
         return
     by_owner, by_killer, seen = Counter(), Counter(), set()
     for pair in pairs:
@@ -94,7 +97,7 @@ class BattleReportHistory:
         self._self: int | None = None
         self._last_round: int | None = None
         self._protocol_rounds: dict = {}
-        self._last_pc_protocol_rows: dict = {}
+        self._last_protocol_rows: dict = {}
         self._protocol_capture: dict = {}
         self._last_squad_input: tuple | None = None
         self._memory_costs: dict[int, dict] = {}
@@ -111,7 +114,7 @@ class BattleReportHistory:
         evidence = {}
         for number, rows in self._escapes.items():
             source = self._protocol_rounds.get(number, {})
-            evidence[number] = list(pc_assist_rows(rows, source).values())
+            evidence[number] = list(pc_assist_rows(rows, source, known_identities_only=True).values())
         return {**report, 'pcEscapeEvidence': evidence}
 
     def set_resume(self, report: dict | None) -> None:
@@ -145,7 +148,7 @@ class BattleReportHistory:
                 if number is None or not isinstance(row, dict):
                     continue
                 current = self._rounds.get(number, {})
-                archived = dict(row)
+                archived = dict(without_derived_assists(row))
                 if capture.get('transport') == 'pc_memory':
                     archive_hits = restored_boss_hits(archived)
                     for field in BOSS_HIT_FIELDS:
@@ -158,8 +161,8 @@ class BattleReportHistory:
                 # by integer seat; keep independent observations for other seats.
                 for field in ('leaks', 'leak_minimums', 'assists', 'assists_others', 'protocol_self_leaks', 'seat_connections',
                               'sync_leak_totals', 'boss_settlement', 'boss_damage', 'boss_percent', 'boss_totals'):
-                    if field in row:
-                        archived[field] = _seat_counts(row[field])
+                    if field in archived:
+                        archived[field] = _seat_counts(archived[field])
                         restored[field] = {**archived[field], **_seat_counts(current.get(field))}
                 if isinstance(row.get('boss_settlement_sources'), dict):
                     restored['boss_settlement_sources'] = {int(seat): source for seat, source in row['boss_settlement_sources'].items()
@@ -307,7 +310,7 @@ class BattleReportHistory:
         if pc_seats and phase == 7:
             _confirm_pc_assist_pairs(round_data, pc_seats)
         self._apply_protocol(session, protocol, plan, pc_seats)
-        return {
+        report = {
             'captureSessionId': session, 'records': value.get('records', ()),
             'players': dict(self._players),
             'hp': dict(self._hp), 'eliminated': dict(self._eliminated), 'settlement': self._settlement,
@@ -317,6 +320,7 @@ class BattleReportHistory:
                         'boss_rounds': list(self._boss_rounds)},
             'rounds': dict(self._rounds),
         }
+        return report if pc_seats else project_settled_assists(report)
 
     def refresh_protocol(self, report: dict, protocol: dict, plan: dict | None, *,
                          pc_seats: frozenset[int] = frozenset()) -> dict:
@@ -324,7 +328,8 @@ class BattleReportHistory:
         if session != self._session:
             return report
         self._apply_protocol(session, protocol, plan, pc_seats)
-        return {**report, 'capture': {**report['capture'], **self._protocol_capture}, 'rounds': dict(self._rounds)}
+        updated = {**report, 'capture': {**report['capture'], **self._protocol_capture}, 'rounds': dict(self._rounds)}
+        return updated if pc_seats else project_settled_assists(updated)
 
     def _apply_protocol(self, session: str, protocol: dict | None, plan: dict | None,
                         pc_seats: frozenset[int] = frozenset()) -> None:
@@ -340,16 +345,33 @@ class BattleReportHistory:
             phase = source.get('protocol_phase', 'boss' if pc_boss_hits else None)
             if source is self._protocol_rounds.get(number) or (prior is None and phase is None):
                 continue
+            if self._last_protocol_rows.get(number) == source:
+                continue
+            self._last_protocol_rows[number] = source
             if pc_seats:
-                if self._last_pc_protocol_rows.get(number) == source:
-                    continue
-                self._last_pc_protocol_rows[number] = source
                 source = merge_protocol_round(self._protocol_rounds.get(number, {}), source)
+            else:
+                # A restarted decoder can publish only the latest settlement fields.
+                # Retain round-scoped assist identities and witnesses across that gap.
+                previous = self._protocol_rounds.get(number, {})
+                evidence = {key: previous[key] for key in (
+                    'protocol_assists', 'protocol_help_final', 'protocol_final_conflict',
+                    'protocol_leak_totals', 'protocol_active_seats', 'protocol_help_skipped',
+                    'protocol_skip_active_seats', 'protocol_phase', 'protocol_hp_costs',
+                    'protocol_self_finish') if key in previous}
+                source = merge_protocol_round(evidence, source)
             if pc_boss_hits:
                 self._observed_boss_rounds.add(number)
             row = {**prior} if prior is not None else {'phase': phase}
             if source.get('protocol_final_conflict'):
                 row['assist_final_conflict'] = True
+            if 'protocol_leak_totals' in source:
+                if source['protocol_leak_totals'] is None:
+                    row['protocol_leak_conflict'] = True
+                else:
+                    row['protocol_leak_totals'] = source['protocol_leak_totals']
+            if 'protocol_active_seats' in source:
+                row['protocol_active_seats'] = source['protocol_active_seats']
             for key in ('boss_uplink_rows', 'boss_uplink', 'boss_uplink_dropped', 'boss_protocol_rank',
                         'boss_milestones', 'protocol_pieces', 'protocol_piece_mode'):
                 if key in source:
@@ -383,6 +405,8 @@ class BattleReportHistory:
                     row['sourceStates'] = states
                 else:
                     row['hp_costs'] = {**row.get('hp_costs', {}), **protocol_costs, **self._memory_costs.get(number, {})}
+                    if phase == 'settle' and row.get('phase') in ('self', 'assist'):
+                        row['phase'] = 'settle'
             if not pc_seats:
                 self._merge_escapes(number, tuple({key: value for key, value in item.items() if key != 'killer'}
                                                   for item in source.get('protocol_assists', ())))
@@ -584,11 +608,8 @@ class BattleReportHistory:
                 if previous.get('escapeSource') == 'protocol' and item.get('escapeSource') != 'protocol':
                     previous = {**previous, 'escapeSource': 'memory'}
                 rows[key] = merge_kill(previous, item)
-                continue
-            update = {**previous, **{name: value for name, value in item.items() if value is not None}}
-            if previous.get('killer') in _SEATS and item.get('killer') not in _SEATS:
-                update['killer'] = previous['killer']
-            rows[key] = update
+            else:
+                rows[key] = merge_kill(previous, item)
         return rows
 
     def _reconcile_escapes(self, number: int, round_data: dict) -> None:
@@ -668,14 +689,29 @@ class BattleReportHistory:
             for seat, count in leaks.items():
                 minimums[seat] = max(count, minimums.get(seat, 0))
             round_data['leak_minimums'] = minimums
+        final_witnessed = True
         if self._pc_memory:
-            assist_rows = pc_assist_rows(rows, source, resolver=self.resolver, number=number,
-                                         states=round_data.setdefault('sourceStates', {}))
+            assist_rows = observed_pc_assist_rows(rows, source, resolver=self.resolver, number=number,
+                                                  states=round_data.setdefault('sourceStates', {}))
         else:
-            credited = {(row['owner'], row['instance']): row['killer'] for row in source.get('protocol_assists', ())
-                        if row.get('token') is False and row.get('killer') in _SEATS}
-            assist_rows = {key: {**row, 'killer': credited[key]} if key in credited else row for key, row in rows.items()}
-        self._reconcile_assists(number, round_data, source, assist_rows)
+            assist_rows = dict(rows)
+            for item in source.get('protocol_assists', ()):
+                key = item['owner'], item['instance']
+                if item.get('token') is False and key in rows:
+                    assist_rows[key] = merge_kill(rows[key], item)
+        if (source.get('protocol_help_final') is not None and source.get('protocol_active_seats') and wire_totals
+                and not round_data.get('assist_final_conflict')):
+            credits = final_assist_credits(source)
+            if credits is None:
+                round_data['assist_final_conflict'] = True
+            else:
+                final_witnessed = apply_final_assist_credits(assist_rows, credits, memory=rows if self._pc_memory else None,
+                    resolver=self.resolver, number=number, states=round_data.get('sourceStates') if self._pc_memory else None)
+                if final_witnessed:
+                    round_data.pop('assist_final_missing_escapes', None)
+                else:
+                    round_data['assist_final_missing_escapes'] = True
+        self._reconcile_assists(number, round_data, source, assist_rows, final_witnessed=final_witnessed)
         # Zero HP loss alone also occurs when teammates rescue escaped enemies.
         # A clean self -> settlement transition and a verified local zero distinguish
         # a skipped assist from that case. Settlement coverage is seat-specific.
@@ -703,22 +739,22 @@ class BattleReportHistory:
         elif seats or 'all_players_leaked' not in saved:
             round_data.pop('all_players_leaked', None)
 
-    def _reconcile_assists(self, number: int, round_data: dict, source: dict, rows: dict) -> None:
+    def _reconcile_assists(self, number: int, round_data: dict, source: dict, rows: dict, *, final_witnessed=True) -> None:
         final = source.get('protocol_help_final')
         active = source.get('protocol_active_seats', ())
         observed = {(owner, instance, row['killer']) for (owner, instance), row in rows.items()
                     if row.get('killer') in _SEATS}
-        agrees = final is not None and observed.issubset(final)
-        if self._pc_memory and agrees:
-            agrees = (observed == set(final) and not round_data.get('assist_final_conflict')
-                      and not any(r.get('killerConflict') for r in rows.values()))
-        complete = (agrees and bool(active) and source.get('protocol_leak_totals') is not None
+        disputed = round_data.get('assist_final_conflict') or any(r.get('killerConflict') for r in rows.values())
+        agrees = final_witnessed and final is not None and observed == set(final) and not disputed
+        complete = (agrees and bool(active) and not round_data.get('protocol_leak_conflict') and source.get('protocol_leak_totals') is not None
                     and all(seat in round_data.get('leaks', {}) for seat in active)
                     and all(owner in active and killer in active for owner, _, killer in observed))
-        skipped = (source.get('protocol_help_skipped') is True and not round_data.get('assist_final_conflict')
+        saved = self._resumed_rounds.get(number, {})
+        saved_positive = any(_seat_counts(saved.get('assists')).values()) or any(_seat_counts(saved.get('assists_others')).values())
+        skipped = (source.get('protocol_help_skipped') is True and not disputed and not round_data.get('protocol_leak_conflict')
                    and source.get('protocol_phase') != 'assist'
                    and number not in self._observed_assist_rounds
-                   and 'protocol_assists' not in source and not observed and 'assist_participants' not in round_data)
+                   and 'protocol_assists' not in source and not rows and not saved_positive and 'assist_participants' not in round_data)
         if not (rows or complete or skipped):
             if (not round_data.get('assist_final_conflict') and self._resumed_rounds.get(number, {}).get('assists_status')
                     and not source.get('protocol_assists')):
@@ -735,7 +771,6 @@ class BattleReportHistory:
         across_seats = Counter()
         for (killer, _), count in pairs.items():
             across_seats[killer] += count
-        saved = self._resumed_rounds.get(number, {})
         if (status == 'observed' and not round_data.get('assist_final_conflict')
                 and not any(row.get('killerConflict') for row in rows.values())
                 and self._saved_assists_cover(saved, round_data, pairs, assisted, across_seats)):
@@ -745,6 +780,37 @@ class BattleReportHistory:
                 round_data[key] = saved[key]
             round_data.pop('skipped_hp_costs', None)
             return
+        disputed_owners = {owner for (owner, _), row in rows.items() if row.get('killerConflict')}
+        saved_status = saved.get('assists_status')
+        if (status == 'observed' and (not disputed or disputed_owners)
+                and saved_status in ('reported', 'observed')
+                and saved.get('assists_others_status') == saved_status):
+            # A checkpoint contains aggregates without instance IDs. Replays can
+            # overlap arbitrarily. Where they disagree, retain unrelated owners'
+            # counts and avoid combining two assignments for the same enemies.
+            old_pairs = {}
+            for pair in saved.get('assist_pairs') or ():
+                if not isinstance(pair, dict):
+                    continue
+                killer, owner, count = pair.get('killer'), pair.get('owner'), pair.get('count')
+                if killer in _SEATS and owner in _SEATS and killer != owner and type(count) is int and count > 0:
+                    old_pairs[killer, owner] = max(count, old_pairs.get((killer, owner), 0))
+            live_owners = {row['owner'] for row in rows.values() if row.get('killer') in _SEATS}
+            if saved_status == 'reported':
+                disputed_owners.update(owner for owner in live_owners if any(
+                    pairs[killer, owner] > old_pairs.get((killer, owner), 0) for killer in _SEATS))
+            self_kills = assisted - across_seats
+            saved_all = Counter() if disputed_owners else Counter(_seat_counts(saved.get('assists')))
+            saved_cross = Counter() if disputed_owners else Counter(_seat_counts(saved.get('assists_others')))
+            self_kills |= saved_all - saved_cross
+            for (killer, owner), count in old_pairs.items():
+                if owner not in disputed_owners:
+                    pairs[killer, owner] = max(count, pairs[killer, owner])
+            across_seats.clear()
+            for (killer, _), count in pairs.items():
+                across_seats[killer] += count
+            across_seats |= saved_cross
+            assisted = (across_seats + self_kills) | saved_all
         round_data.update(assists={**zeros, **assisted}, assists_status=status,
                           assists_others={**zeros, **across_seats}, assists_others_status=status,
                           assist_pairs=[{'killer': killer, 'owner': owner, 'count': count}
@@ -759,8 +825,9 @@ class BattleReportHistory:
         if (saved.get('assists_status') not in ('reported', 'observed')
                 or saved.get('assists_others_status') != saved['assists_status']
                 or not isinstance(saved.get('assist_pairs'), list) or not isinstance(saved.get('assists'), dict)
-                or not isinstance(saved.get('assists_others'), dict) or not saved.get('leaks')
-                or saved['leaks'] != current.get('leaks')):
+                or not isinstance(saved.get('assists_others'), dict)):
+            return False
+        if saved['assists_status'] == 'reported' and (not saved.get('leaks') or saved['leaks'] != current.get('leaks')):
             return False
         saved_pairs = {(row['killer'], row['owner']): row['count'] for row in saved['assist_pairs']
                        if isinstance(row, dict) and row.get('killer') in _SEATS and row.get('owner') in _SEATS

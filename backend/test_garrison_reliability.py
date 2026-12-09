@@ -85,6 +85,33 @@ def test_protocol_business_is_usable_when_memory_has_no_sample():
     assert restored['betaReport']['rounds'][4]['leaks'][1] == 0
 
 
+@pytest.mark.parametrize(('leaks', 'final', 'expected', 'status'), [
+    ((1, 0, 0, 0), ((1, 91, 2),), {2: 1}, 'observed'),
+    ((0, 0, 0, 0), None, {1: 0, 2: 0, 3: 0, 4: 0}, 'reported'),
+])
+def test_assist_fallback_survives_protocol_only_to_memory_handoff(leaks, final, expected, status):
+    lane = PcProtocolLane(None)
+    lane._capture(SkippedAssistTrace())
+    wire = lane._closed[-1]
+    seats = (1, 2, 3, 4)
+    row = {'protocol_phase': 'settle', 'protocol_active_seats': seats,
+           'protocol_leak_totals': dict(zip(seats, leaks))}
+    if final is not None:
+        row['protocol_help_final'] = final
+    rounds = {4: row}
+    wire = replace(wire, rounds=rounds, protocol={**wire.protocol, 'rounds': rounds})
+
+    session = PcMemorySession()
+    protocol_view = session.update_protocol(wire, OWNER)
+    memory_view = session.update(memory_sample(5, 3), 'later', OWNER)
+    assert protocol_view['captureSessionId'] == memory_view['captureSessionId']
+    for view in (protocol_view, memory_view):
+        result = view['betaReport']['rounds'][4]
+        assert result['assists_others'] == expected
+        assert result['assists_others_status'] == status
+        assert result['sourceStates']['leaks.1']['source'] == 'protocol'
+
+
 def test_evidence_is_immutable_idempotent_and_acknowledged_only_after_commit(tmp_path, monkeypatch):
     budget = ArchiveWorkBudget()
     journal = EvidenceJournal('a' * 32, budget=budget)
