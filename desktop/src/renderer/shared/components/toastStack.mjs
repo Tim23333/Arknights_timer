@@ -1,3 +1,5 @@
+import {EVENT_SCOPE as TOAST_MODE, validEventScope} from '../data/eventScope.mjs';
+export {TOAST_MODE};
 // Keep the paper and its message stationary until the fade has finished.
 const limit = 5;
 const motion = {
@@ -64,11 +66,18 @@ function createNote(doc, options, dismiss) {
   return note;
 }
 
-export function createToastStack(stack) {
+/**
+ * Show notices for the active feature and global notices.
+ * Each notice declares one scope. Omitted scopes are global.
+ */
+export function createToastStack(stack, mode = TOAST_MODE.GLOBAL) {
+  if (!validEventScope(mode)) mode = TOAST_MODE.GLOBAL;
   const list = stack.querySelector('.toast-list');
   const reduced = stack.ownerDocument.defaultView.matchMedia('(prefers-reduced-motion: reduce)');
   const active = new Set(), mounted = new Set();
   let frame = 0, shell, closing = false;
+
+  const visibleInMode = scope => scope == null || scope === TOAST_MODE.GLOBAL || scope === mode;
 
   function schedule() {
     if (!frame) frame = requestAnimationFrame(render);
@@ -115,6 +124,11 @@ export function createToastStack(stack) {
     note.stop();
     note.slot.inert = true;
     schedule();
+  }
+
+  function withdraw(note) {
+    dismiss(note);
+    if (mounted.has(note)) remove(note);
   }
 
   function enter(note) {
@@ -183,11 +197,18 @@ export function createToastStack(stack) {
   });
   function show(options) {
     const current = options.key && [...active, ...mounted].find(note => note.key === options.key);
+    const scope = options.scope ?? (options.modes?.length === 1 ? options.modes[0] : undefined);
+    if ((options.modes?.length > 1 && options.scope == null) || !visibleInMode(scope)) {
+      if (current) withdraw(current);
+      return;
+    }
     if (current && active.has(current)) {
+      current.scope = scope;
       current.update(options);
       return;
     }
     const note = current || createNote(stack.ownerDocument, options, dismiss);
+    note.scope = scope;
     if (current) {
       // The old card may still be fading or collapsing. Reuse its slot and
       // detach its old completion handlers before they can remove the new state.
@@ -208,6 +229,15 @@ export function createToastStack(stack) {
   }
   show.dismissKeys = matches => {
     for (const note of active) if (note.key && matches(note.key)) dismiss(note);
+  };
+  show.setMode = current => {
+    if (!validEventScope(current)) current = TOAST_MODE.GLOBAL;
+    if (mode === current) return;
+    mode = current;
+    // Remove incompatible cards before their next paint, including cards held by focus.
+    for (const note of new Set([...active, ...mounted])) {
+      if (!visibleInMode(note.scope)) withdraw(note);
+    }
   };
   return show;
 }

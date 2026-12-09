@@ -7498,6 +7498,7 @@ export function mountWhaleRuntime({ openWorkbench, onClockOpen, openBackground, 
   var settleTimer = null;
   var animDelayTimer = null;
   var drag = null;
+  var pointerListeners = null, touchListeners = null;
   var animId = null;
   var bubbleShown = false;
   var bubbleTimer = null;
@@ -14051,6 +14052,7 @@ export function mountWhaleRuntime({ openWorkbench, onClockOpen, openBackground, 
     }
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     if (!isWhaleHit(e)) return;
+    if (drag && drag.active) return;
     try {
       e.preventDefault();
       e.stopPropagation();
@@ -14059,6 +14061,7 @@ export function mountWhaleRuntime({ openWorkbench, onClockOpen, openBackground, 
     var rect = root.getBoundingClientRect();
     drag = {
       active: true,
+      pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       origLeft: rect.left,
@@ -14071,12 +14074,16 @@ export function mountWhaleRuntime({ openWorkbench, onClockOpen, openBackground, 
     root.classList.add('dshwv-dragging');
     pressDown();
     setWidgetCursor('grabbing');
-    lifetime.listen(document, 'pointermove', onDocPointerMove, true);
-    lifetime.listen(document, 'pointerup', onDocPointerUp, true);
-    lifetime.listen(document, 'pointercancel', onDocPointerCancel, true);
+    pointerListeners = lifetime.listenerScope();
+    var dragOptions = {capture:true, signal:pointerListeners.signal};
+    document.addEventListener('pointermove', onDocPointerMove, dragOptions);
+    document.addEventListener('pointerup', onDocPointerUp, dragOptions);
+    document.addEventListener('pointercancel', onDocPointerCancel, dragOptions);
+    document.addEventListener('lostpointercapture', onDocPointerCancel, dragOptions);
+    window.addEventListener('blur', () => endDrag(null,false,true), dragOptions);
   }
   function onDocPointerMove(e) {
-    if (!drag || !drag.active) return;
+    if (!drag || !drag.active || drag.pointerId !== e.pointerId) return;
     var dx = e.clientX - drag.startX;
     var dy = e.clientY - drag.startY;
     if (dx * dx + dy * dy >= CLICK_SQ) drag.moved = true;
@@ -14085,6 +14092,7 @@ export function mountWhaleRuntime({ openWorkbench, onClockOpen, openBackground, 
     express();
   }
   function onDocPointerUp(e) {
+    if (!drag || drag.pointerId !== e.pointerId) return;
     try {
       if (isWhaleHit(e)) {
         e.preventDefault();
@@ -14094,6 +14102,7 @@ export function mountWhaleRuntime({ openWorkbench, onClockOpen, openBackground, 
     endDrag(e, true);
   }
   function onDocPointerCancel(e) {
+    if (!drag || drag.pointerId !== e.pointerId) return;
     endDrag(e, false, true);
   }
   function onDocClickStopper(e) {
@@ -14252,12 +14261,16 @@ export function mountWhaleRuntime({ openWorkbench, onClockOpen, openBackground, 
       try {
         e.preventDefault();
       } catch (err) {}
-      lifetime.listen(document, 'touchmove', onDocTouchMove, {
+      touchListeners = lifetime.listenerScope();
+      var touchOptions = {capture:true, signal:touchListeners.signal};
+      document.addEventListener('touchmove', onDocTouchMove, {
         capture: true,
-        passive: false
+        passive: false,
+        signal:touchListeners.signal
       });
-      lifetime.listen(document, 'touchend', onDocTouchEnd, true);
-      lifetime.listen(document, 'touchcancel', onDocTouchEnd, true);
+      document.addEventListener('touchend', onDocTouchEnd, touchOptions);
+      document.addEventListener('touchcancel', onDocTouchEnd, touchOptions);
+      window.addEventListener('blur', onDocTouchEnd, touchOptions);
     } catch (err) {}
   }
   function onDocTouchMove(e) {
@@ -14289,9 +14302,8 @@ export function mountWhaleRuntime({ openWorkbench, onClockOpen, openBackground, 
     touchDrag = null;
     touchStartPt = null;
     touchNowPt = null;
-    document.removeEventListener('touchmove', onDocTouchMove, true);
-    document.removeEventListener('touchend', onDocTouchEnd, true);
-    document.removeEventListener('touchcancel', onDocTouchEnd, true);
+    touchListeners?.close();
+    touchListeners = null;
   }
   lifetime.listen(document, 'touchstart', onDocTouchStart, {
     capture: true,
@@ -14398,9 +14410,8 @@ export function mountWhaleRuntime({ openWorkbench, onClockOpen, openBackground, 
   function endDrag(e, clickAllowed, cancelled) {
     if (!drag || !drag.active) return;
     drag.active = false;
-    document.removeEventListener('pointermove', onDocPointerMove, true);
-    document.removeEventListener('pointerup', onDocPointerUp, true);
-    document.removeEventListener('pointercancel', onDocPointerCancel, true);
+    pointerListeners?.close();
+    pointerListeners = null;
     pressUp();
     root.classList.remove('dshwv-dragging');
     var noCoord =

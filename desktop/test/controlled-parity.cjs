@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
-const {fixture,open,desktop,python}=require('./harness.cjs');
+const {approveModeSwitch, fixture,open,desktop,python}=require('./harness.cjs');
 const {snap}=require('./parity.cjs');
 const {evaluate}=require('./evaluate-parity.cjs');
 const repository=path.dirname(desktop);
@@ -26,6 +26,7 @@ async function capture(name,kind,rendererRoot){
     await page.locator('img.dshwv-img').hover();
     await page.locator('.dshwv-timeline-settings').click();
     await page.locator('#pet-menu [data-page=garrison]').click();
+    await approveModeSwitch(page, 'garrison');
     await page.locator('#page-garrison.active').waitFor();
     const map=page.locator('#garrison-map-panel');
     if(!await map.evaluate(panel=>panel.open))await map.locator(':scope > summary').click();

@@ -1,4 +1,4 @@
-import {protocolStateText} from '../../features/garrison/protocol.mjs';
+import {protocolStateText, sceneDiagnosticRows, sceneStatusText} from '../../features/garrison/protocol.mjs';
 import {reportDiagnostic, requestJson} from '../api/diagnostics.mjs';
 import {createOperationsTrend, gapLabel, historySeconds, rateOf, rateText} from './operationsTrend.mjs';
 import {createOperationsComparison} from './operationsComparison.mjs';
@@ -33,14 +33,20 @@ export function sourceRows(engines, garrison, history, now, connected, clock) {
     else if (p?.mode === 'gap') status = '观测中断';
     else if (rateOf(p, key) !== null) status = key === 'protocol' ? '监听中' : key === 'device' ? '战斗中' : '采集中';
     else if (p && ['running','combat','listening'].includes(p.mode)) status = '统计中';
+    let scene;
+    if (key === 'protocol' && engines.source === 'pc' && engines.protocol_tool === 'enhanced' && connected) {
+      scene = garrison?.meta?.captureMode === 'enhanced' ? garrison.meta : undefined;
+      status += ' · ' + sceneStatusText(scene?.sceneStatus);
+    }
     const protocolLabel = key === 'protocol' ? (points.findLast(p => p.metricLabel)?.metricLabel || '已解码业务消息') : null;
     const axis = protocolLabel ? protocolLabel + '/秒' : lane.axis;
     const code = key === 'device' ? garrison?.meta?.code : key === 'protocol' ? engines.protocol_code : null;
-    result.push({...lane, code, name:key === 'protocol' ? (engines.source === 'pc' ? '卫戍 PC' : '卫戍模拟器') : lane.name,
+    result.push({...lane, code, scene, name:key === 'protocol' ? (engines.source === 'pc' ? '卫戍 PC' : '卫戍模拟器') : lane.name,
       axis, metric:protocolLabel || lane.metric, points, last, current:p, status:connected ? status : '后端连接中断'});
   }
-  if (engines?.general_enabled) add('general', clock?.connected ? '统计中' : '等待对局');
-  if (engines?.source === 'pc' && engines.pc_capture) {
+  const pc = engines?.source === 'pc' && engines.pc_capture;
+  if (engines?.general_enabled && !pc) add('general', clock?.connected ? '统计中' : '等待对局');
+  if (engines?.general_enabled && pc) {
     const status = engines.pc_capture;
     const clockCurrent = connected && clock?.connected && clock.meta?.captureSource === 'pc'
       && clock.meta.collectionState === 'current';
@@ -72,6 +78,7 @@ function detailsFor(lane, now) {
     if (Number.isFinite(value)) facts.push([label, rateText(value) + suffix]);
   };
   if (lane.code) facts.push(['采集状态码',lane.code]);
+  if (lane.scene) facts.push(...sceneDiagnosticRows(lane.scene));
   if (lane.pc) {
     const {lastAcceptedFrame, failedScopes, metrics} = lane.pc;
     if (Number.isInteger(lastAcceptedFrame)) facts.push(['通用采集最近有效帧','F' + lastAcceptedFrame]);
@@ -238,7 +245,9 @@ export function createOperationsDrawer(document, readClock = () => null, load = 
     }
     const drawKey = [connected, session, service?.operationsRevision, engines?.general_enabled, engines?.garrison_enabled,
       engines?.source, engines?.protocol_status, engines?.protocol_tool, engines?.pc_capture?.state,
-      garrison?.phase, garrison?.status, details.open, Math.floor(win.performance.now() / 1000)].join('|');
+      garrison?.phase, garrison?.status, garrison?.meta?.captureMode, garrison?.meta?.sceneStatus,
+      garrison?.meta?.sceneCode, JSON.stringify(garrison?.meta?.sceneIssues),
+      details.open, Math.floor(win.performance.now() / 1000)].join('|');
     if (opening || drawKey !== lastDraw || force === true) { lastDraw = drawKey; draw(); }
   }
   const retry = () => render(true);

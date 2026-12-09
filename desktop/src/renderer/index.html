@@ -51,10 +51,12 @@
         <button type="button" class="top-button" id="pet-workbench-fallback" popovertarget="pet-menu" hidden>工作台</button>
         <div class="top-group" role="group" aria-label="采集模式">
           <button type="button" class="top-button" id="adb-select" data-action="adb" title="ADB 连接尚未确认" aria-label="模拟器，ADB 连接尚未确认" aria-haspopup="dialog" aria-controls="overlay">
-            <svg class="adb-lamp" width="12" height="12" viewBox="-6 -6 12 12" aria-hidden="true" focusable="false">
-              <circle class="adb-wave" r="6"/>
-              <circle class="adb-core" r="5.6"/>
-            </svg><span id="target-select-label">模拟器</span>
+            <span class="adb-lamp" aria-hidden="true">
+              <span class="adb-wave">
+                <svg width="12" height="12" viewBox="-6 -6 12 12" focusable="false"><circle class="adb-ring" r="6"/></svg>
+              </span>
+              <svg width="12" height="12" viewBox="-6 -6 12 12" focusable="false"><circle class="adb-core" r="5.6"/></svg>
+            </span><span id="target-select-label">模拟器</span>
           </button>
           <button type="button" class="top-button" id="capture-source" data-action="capture-source" disabled>切换至PC端</button>
         </div>
@@ -600,12 +602,13 @@
               <label class="setting-line"><span>当前启用</span><input type="checkbox" role="switch" data-engine="garrison" data-engine-key="enabled" aria-label="卫戍引擎当前启用" disabled></label>
               <label class="setting-line"><span>启动时默认开启</span><input type="checkbox" role="switch" data-engine="garrison" data-engine-key="default" aria-label="卫戍引擎启动时默认开启" disabled></label>
             </div>
-            <div class="garrison-engine-sub">
+            <div class="garrison-engine-sub" id="garrison-protocol-settings" hidden>
               <div role="group" aria-labelledby="protocol-tool-label">
-                <strong id="protocol-tool-label">抓包方式</strong>
-                <label class="setting-line"><span>tcpdump<small>包内优先，缺失时用设备自带</small></span><input type="radio" name="protocol-tool" value="auto" data-protocol-tool aria-label="抓包方式：tcpdump"></label>
-                <label class="setting-line"><span>内置抓包器<small>tcpdump 不可用时改用它</small></span><input type="radio" name="protocol-tool" value="builtin" data-protocol-tool aria-label="抓包方式：内置抓包器"></label>
-                <label class="setting-line"><span>安全模式<small>使用 Npcap 监听本机网卡上的游戏连接。安全模式不支持部分数据抓取，但是采集模式更加安全。</small></span><input type="radio" name="protocol-tool" value="safe" data-protocol-tool aria-label="抓包方式：安全模式"></label>
+                <strong id="protocol-tool-label">采集方式</strong>
+                <label class="setting-line"><span>tcpdump<small>包内优先，缺失时用设备自带</small></span><input type="radio" name="protocol-tool" value="auto" data-protocol-tool aria-label="采集方式：tcpdump"></label>
+                <label class="setting-line"><span>内置抓包器<small>tcpdump 不可用时改用它</small></span><input type="radio" name="protocol-tool" value="builtin" data-protocol-tool aria-label="采集方式：内置抓包器"></label>
+                <label class="setting-line"><span>安全模式<small>使用 Npcap 读取本机网卡上的卫戍对局协议。</small></span><input type="radio" name="protocol-tool" value="safe" data-protocol-tool aria-label="采集方式：安全模式"></label>
+                <label class="setting-line" hidden><span>增强模式<small>通过 PC 客户端只读采集获取卫戍战报和本局场景，需要 PC 读取授权。</small></span><input type="radio" name="protocol-tool" value="enhanced" data-protocol-tool aria-label="采集方式：增强模式"></label>
               </div>
             </div>
           </div>

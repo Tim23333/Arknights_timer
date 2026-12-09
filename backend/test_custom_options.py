@@ -67,12 +67,21 @@ class CustomOptionsTests(unittest.TestCase):
         opts = CustomOptions(self.path).load()
         self.assertNotIn("garrison_pc_only", opts.get("capture_engines"))
         self.assertEqual(opts.get("capture_engines", "protocol_tool"), "builtin")
+        self.assertEqual(opts.get("capture_engines", "pc_protocol_tool"), "safe")
 
         opts.set("capture_engines", "garrison_default", True)
         saved = json.loads(self.path.read_text(encoding="utf-8"))["capture_engines"]
         self.assertNotIn("garrison_pc_only", saved)
         self.assertEqual(saved["protocol_tool"], "builtin")
         self.assertTrue(saved["garrison_default"])
+
+    def test_pc_tool_validates_independently_and_survives_reload(self):
+        save(self.path, {"capture_engines": {"protocol_tool": "builtin", "pc_protocol_tool": "auto"}})
+        opts = CustomOptions(self.path).load()
+        self.assertEqual(opts.get("capture_engines", "pc_protocol_tool"), "safe")
+        opts.set("capture_engines", "pc_protocol_tool", "enhanced")
+        reloaded = CustomOptions(self.path).load().get("capture_engines")
+        self.assertEqual((reloaded["protocol_tool"], reloaded["pc_protocol_tool"]), ("builtin", "enhanced"))
 
     def test_bad_toast_duration_preserves_valid_sibling_options(self):
         for value in ("broken", {"error": -1, "info": 1000}):

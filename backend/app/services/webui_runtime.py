@@ -710,6 +710,13 @@ class WebUiRuntime(QObject):
             target = params.get('target')
             result = w._switch_frontend(target, params.get('token'), params.get('clientId'))
             if target == 'page-status':
+                if 'workbenchMode' in params:
+                    mode = params['workbenchMode']
+                    if mode not in ('overview', 'roguelike', 'garrison'):
+                        raise ValueError('未知工作台模式')
+                    if mode != w._workbench_mode:
+                        w._workbench_mode = mode
+                        w._sync_exploration_mode()
                 with self._lock:
                     owner = self._detail_targets.get(params.get('clientId'))
                     if owner is not None:
@@ -734,10 +741,11 @@ class WebUiRuntime(QObject):
             engine, key, value = params.get("engine"), params.get("key"), params.get("value")
             if engine not in ("general", "garrison", "protocol") or key not in ("enabled", "default", "tool"):
                 raise ValueError("不支持的采集引擎选项")
+            if key in ("enabled", "tool") and params.get("source", w._capture_source) != w._capture_source:
+                raise ValueError("采集来源已切换，请按当前来源重新选择")
             if key == "tool":
-                if engine != "protocol" or value not in ("auto", "builtin", "safe"):
-                    raise ValueError("不支持的抓包方式")
-                w._require_emulator_source()
+                if engine != "protocol":
+                    raise ValueError("不支持的卫戍采集方式")
                 w._set_protocol_tool(value)
                 return {"accepted": True}
             if engine == "protocol":

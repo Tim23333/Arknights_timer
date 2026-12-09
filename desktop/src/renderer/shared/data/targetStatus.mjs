@@ -1,5 +1,23 @@
-export function targetStatus(engines, service, {adbCurrent, pcCurrent}) {
+import {protocolStateText} from '../../features/garrison/protocol.mjs';
+import {formatClock} from './model.mjs';
+
+const garrisonReady = new Set(['waiting_match', 'connected', 'capturing', 'finished']);
+const garrisonOffline = new Set(['waiting_game', 'worker_failed', 'capture_unavailable', 'device_error']);
+
+function pcGarrisonStatus(engines) {
+  const status = engines.protocol_status;
+  if (engines.garrison_enabled === false || status === 'disabled') {
+    return {tone:'idle', caption:'卫戍引擎已关闭'};
+  }
+  const tone = garrisonReady.has(status) ? 'online'
+    : garrisonOffline.has(status) || engines.protocol_code ? 'offline' : 'pending';
+  const caption = status === 'finished' ? '卫戍对局已结束' : protocolStateText(engines);
+  return {tone, caption:caption !== '—' && caption ? caption : '等待卫戍采集状态'};
+}
+
+export function targetStatus(engines, service, {adbCurrent, pcCurrent, page}) {
   if (engines?.source === 'pc') {
+    if (page === 'garrison' && pcCurrent) return {label:'PC端', ...pcGarrisonStatus(engines)};
     const status = pcCurrent ? engines.pc_capture : null;
     const tone = ['current', 'waiting_battle'].includes(status?.state) ? 'online'
       : ['waiting_game', 'read_failed', 'unsupported_layout', 'platform_unsupported'].includes(status?.state) ? 'offline' : 'pending';
@@ -29,9 +47,44 @@ const pcStates = new Map([
   ['platform_unsupported', ['需要 Windows x64', '待确认']],
 ]);
 
-export function pcStatusDetails(status) {
+export function pcStatusDetails(status, garrisonEngines) {
   const [connection, access] = pcStates.get(status?.state) ?? ['待确认', '待确认'];
-  return {connection, access};
+  if (garrisonEngines?.source !== 'pc') return {connection, access};
+  const garrison = pcGarrisonStatus(garrisonEngines);
+  const ready = garrison.tone === 'online';
+  return {connection:ready ? '卫戍引擎已就绪' : garrison.caption,
+    access:ready && garrisonEngines.protocol_tool === 'enhanced' ? '已取得只读权限' : access};
+}
+
+export function pcGarrisonClock(engines, scene, sceneCurrent, fastSample) {
+  const waiting = {time:'—', frame:'—', source:'等待卫戍采集状态'};
+  if (!engines) return waiting;
+  const {tone, caption} = pcGarrisonStatus(engines);
+  if (tone !== 'online' || engines.protocol_status === 'finished') return {...waiting, source:caption};
+
+  if (engines.protocol_tool === 'enhanced' && engines.protocol_status === 'capturing'
+      && sceneCurrent && scene?.status === 'active'
+      && scene.meta?.target === 'pc' && scene.meta.captureMode === 'enhanced'
+      && scene.meta.collectionState === 'current') {
+    const clock = garrisonClockSample(scene, fastSample);
+    if (Number.isSafeInteger(clock?.sourceFrame) && clock.sourceFrame >= 0
+        && Number.isFinite(clock.seconds) && clock.seconds >= 0) {
+      return {time:formatClock(clock.seconds), frame:'F' + clock.sourceFrame, source:''};
+    }
+  }
+  return {...waiting, source:'卫戍引擎已就绪'};
+}
+
+function garrisonClockSample(scene, fastSample) {
+  if (Number.isSafeInteger(scene.clockGeneration)) {
+    if (fastSample?.clockGeneration === scene.clockGeneration && scene.captureSessionId
+        && fastSample.captureSessionId === scene.captureSessionId) return fastSample.battleClock;
+    return null;
+  }
+  // Older backends may still provide only the independently verified scene sample.
+  const field = scene.fieldStates?.battleClock;
+  return field?.collectionState === 'current' && field.sourceFrame === scene.battleClock?.sourceFrame
+    ? scene.battleClock : null;
 }
 
 export function pcClockStatus(state) {

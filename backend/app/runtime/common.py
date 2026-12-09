@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import time
 from ..version import VERSION
+from ..event_scope import current_scope
 
 RUNTIME_ROOT = (
     Path(sys._MEIPASS)
@@ -31,12 +32,13 @@ except Exception:
 _DIAGNOSTIC_LOGGER = None
 
 
-def _tlog(*parts):
+def _tlog(*parts, scope=None):
     message = " ".join(str(part) for part in parts)
+    scope = scope or current_scope() or 'overview'
     if _DIAGNOSTIC_LOGGER is not None:
-        _DIAGNOSTIC_LOGGER.log(message)
+        _DIAGNOSTIC_LOGGER.log(message, scope=scope)
     elif TEST_BUILD:
-        logging.getLogger("breeze.runtime").info(message)
+        logging.getLogger("breeze.runtime").info(message, extra={'scope': scope})
 
 
 def _is_admin():

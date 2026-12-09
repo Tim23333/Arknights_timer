@@ -179,4 +179,12 @@ function quantiles(values) {
     max: q(1)
   };
 }
-module.exports = { fixture, open, quantiles, desktop, python };
+async function approveModeSwitch(page, mode) {
+  const target = page.locator(`#page-${mode}.active`);
+  const confirmation = page.locator('dialog[data-breeze-prompt] .tl-confirm');
+  await target.or(confirmation).first().waitFor();
+  if (await confirmation.isVisible()) await confirmation.click();
+  await target.waitFor();
+}
+
+module.exports = { fixture, open, quantiles, desktop, python, approveModeSwitch };

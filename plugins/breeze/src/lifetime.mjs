@@ -1,7 +1,7 @@
 /** Own only the plugin's effects; never patch browser globals or host timers. */
 export function createLifetime(scheduler = globalThis) {
   const controller = new AbortController();
-  const cleanups = [];
+  const cleanups = new Set();
   const nodes = new Set();
   const timeouts = new Set(), intervals = new Set(), frames = new Set();
   let disposed = false;
@@ -22,7 +22,7 @@ export function createLifetime(scheduler = globalThis) {
     signal: controller.signal,
     get disposed() { return disposed; },
     add(cleanup) {
-      if (disposed) cleanup(); else cleanups.push(cleanup);
+      if (disposed) cleanup(); else cleanups.add(cleanup);
       return cleanup;
     },
     own(node) { if (disposed) node.remove(); else nodes.add(node); return node; },
@@ -32,6 +32,12 @@ export function createLifetime(scheduler = globalThis) {
       target.addEventListener(type, handler, options);
       const capture = typeof options === 'boolean' ? options : options?.capture ?? false;
       lifetime.add(() => target.removeEventListener(type, handler, capture));
+    },
+    listenerScope() {
+      const controller = new AbortController();
+      const close = () => {cleanups.delete(close);controller.abort();};
+      lifetime.add(close);
+      return {signal:controller.signal,close};
     },
     observe(Observer, callback) {
       const observer = new Observer((...args) => { if (!disposed) callback(...args); });
@@ -53,7 +59,9 @@ export function createLifetime(scheduler = globalThis) {
       for (const id of frames) scheduler.cancelAnimationFrame?.(id);
       timeouts.clear(); intervals.clear(); frames.clear();
       const failures = [];
-      for (const cleanup of cleanups.splice(0).reverse()) {
+      const registered = [...cleanups].reverse();
+      cleanups.clear();
+      for (const cleanup of registered) {
         try { cleanup(); } catch (error) { failures.push(error); }
       }
       for (const node of nodes) {

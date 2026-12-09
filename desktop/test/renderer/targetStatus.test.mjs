@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pcClockStatus, pcStatusDetails, targetStatus} from '../../src/renderer/shared/data/targetStatus.mjs';
+import {pcClockStatus, pcGarrisonClock, pcStatusDetails, targetStatus} from '../../src/renderer/shared/data/targetStatus.mjs';
 
 test('ADB follows the current service observation in emulator safe mode', () => {
   const engines = {source:'emulator', garrison_enabled:true, protocol_tool:'safe', protocol_status:'capturing'};
@@ -27,6 +27,21 @@ test('PC connection status requires a current observation from the modules strea
   assert.equal(view('current', false).tone, 'pending');
   assert.equal(view('waiting_game', true).tone, 'offline');
   assert.equal(view('authorizing', true).tone, 'pending');
+  assert.equal(view('idle', true).caption, '通用采集已关闭');
+});
+
+test('the PC lamp in garrison follows its own readiness when general capture is off', () => {
+  const pc = {source:'pc', general_enabled:false, garrison_enabled:true, protocol_tool:'enhanced', pc_capture:{state:'idle'}};
+  const view = (protocol_status, options = {}, engineOptions = {}) => targetStatus(
+    {...pc, protocol_status, ...engineOptions}, null, {pcCurrent:true, page:'garrison', ...options});
+  assert.deepEqual(view('waiting_match'), {label:'PC端', tone:'online', caption:'PC 客户端已连接，等待对局'});
+  assert.equal(view('capturing').tone, 'online');
+  assert.equal(view('waiting_game').tone, 'offline');
+  assert.equal(view('waiting_connection').tone, 'pending');
+  assert.equal(view('worker_failed').tone, 'offline');
+  assert.equal(view('capturing', {pcCurrent:false}).tone, 'pending');
+  assert.equal(view('capturing', {}, {garrison_enabled:false}).tone, 'idle');
+  assert.equal(view('capturing', {page:'roguelike'}).caption, '通用采集已关闭');
 });
 
 test('PC connection details distinguish discovery from confirmed read access', () => {
@@ -38,9 +53,50 @@ test('PC connection details distinguish discovery from confirmed read access', (
   assert.equal(pcStatusDetails(null).connection, '待确认');
 });
 
+test('PC details show the garrison engine state and verified enhanced access', () => {
+  const status = {state:'idle'};
+  const engines = {source:'pc', general_enabled:false, garrison_enabled:true, protocol_tool:'enhanced', protocol_status:'waiting_match'};
+  assert.deepEqual(pcStatusDetails(status, engines), {connection:'卫戍引擎已就绪', access:'已取得只读权限'});
+  assert.equal(pcStatusDetails(status, {...engines, protocol_status:'waiting_game'}).connection, '等待PC 客户端启动');
+  assert.equal(pcStatusDetails(status, {...engines, protocol_tool:'safe'}).access, '通用采集已关闭');
+  assert.equal(pcStatusDetails(status, {...engines, garrison_enabled:false}).connection, '卫戍引擎已关闭');
+});
+
 test('PC read and authorization failures are visible in details and the independent clock', () => {
   assert.equal(pcStatusDetails({state:'authorization_timeout'}).access, '只读授权已超时');
   assert.equal(pcClockStatus('authorization_timeout'), '等待只读授权');
   assert.equal(pcClockStatus('frame_inconsistent'), 'PC 读取中断');
   assert.equal(pcClockStatus('waiting_battle'), '等待进入战斗');
+});
+
+test('the PC garrison clock uses the current garrison sample without general capture', () => {
+  const engines = {source:'pc', general_enabled:false, garrison_enabled:true,
+    protocol_tool:'enhanced', protocol_status:'capturing'};
+  const field = {collectionState:'current', sourceFrame:230};
+  const scene = {status:'active', meta:{target:'pc', captureMode:'enhanced', collectionState:'current'},
+    battleClock:{seconds:7.65, sourceFrame:230}, fieldStates:{battleClock:field}};
+  const view = (options, value = scene, sceneCurrent = true) => pcGarrisonClock(options, value, sceneCurrent);
+  assert.deepEqual(view(engines), {time:'00:07.65', frame:'F230', source:''});
+  const ready = {time:'—', frame:'—', source:'卫戍引擎已就绪'};
+  assert.deepEqual(view(engines, { ...scene, fieldStates:{battleClock:{...field, collectionState:'last_known'}} }), ready);
+  assert.deepEqual(view(engines, { ...scene, battleClock:{...scene.battleClock, sourceFrame:231} }), ready);
+  assert.deepEqual(view(engines, scene, false), ready);
+  assert.deepEqual(view({...engines, protocol_tool:'safe'}), ready);
+  assert.equal(view({...engines, protocol_status:'waiting_match'}).source, '卫戍引擎已就绪');
+  assert.equal(view({...engines, garrison_enabled:false}).source, '卫戍引擎已关闭');
+  assert.equal(view({...engines, protocol_status:'finished'}).source, '卫戍对局已结束');
+  assert.equal(view(null).source, '等待卫戍采集状态');
+});
+
+test('an independent garrison clock only accepts samples from the active match and board', () => {
+  const engines = {protocol_tool:'enhanced', protocol_status:'capturing', garrison_enabled:true};
+  const scene = {clockGeneration:2, captureSessionId:'new', status:'active',
+    meta:{target:'pc', captureMode:'enhanced', collectionState:'current'},
+    battleClock:{sourceFrame:1, seconds:0}};
+  const sample = {clockGeneration:2, captureSessionId:'new', battleClock:{sourceFrame:3, seconds:.1}};
+  assert.deepEqual(pcGarrisonClock(engines, scene, true, sample), {time:'00:00.10', frame:'F3', source:''});
+  for (const stale of [null, {...sample, captureSessionId:'old'}, {...sample, clockGeneration:1}]) {
+    assert.equal(pcGarrisonClock(engines, scene, true, stale).source, '卫戍引擎已就绪');
+  }
+  assert.equal(pcGarrisonClock(engines, scene, false, sample).frame, '—');
 });
