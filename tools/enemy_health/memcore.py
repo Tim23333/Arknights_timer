@@ -1542,18 +1542,49 @@ class MemCore:
         # 多设备时先寻找真正运行明日方舟的目标，避免 adb shell 报 more than one device。
         original = self.adb_serial
         matches = []
-        for serial in online:
-            self.adb_serial = serial
-            package, pid = self._pid_for_known_package()
-            if pid:
-                matches.append((serial, package))
-        self.adb_serial = original
-        if len(matches) == 1:
-            self.adb_serial, self.package = matches[0]
+        try:
+            for serial in online:
+                self.adb_serial = serial
+                package, pid = self._pid_for_known_package()
+                if pid:
+                    matches.append((serial, package, pid))
+            if len(matches) > 1:
+                selected = self._resolve_adb_aliases(matches)
+            else:
+                selected = matches[0] if matches else None
+        finally:
+            self.adb_serial = original
+        if selected is not None:
+            self.adb_serial, self.package, _ = selected
             return
         visible = ', '.join(online)
         raise RuntimeError(
             f'ADB 同时存在多个在线设备: {visible}；请在“选择 ADB”中指定连接地址')
+
+    def _resolve_adb_aliases(
+        self, matches: list[tuple[str, str, int]],
+    ) -> Optional[tuple[str, str, int]]:
+        """仅在所有候选地址指向同一个游戏进程时选中一个地址。"""
+        identity = None
+        for serial, package, pid in matches:
+            self.adb_serial = serial
+            try:
+                instance = self._read_process_instance(pid)
+            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+                return None
+            if instance is None:
+                return None
+            candidate = (package, pid, instance)
+            if identity is not None and candidate != identity:
+                return None
+            identity = candidate
+
+        # 沿用 MuMu 端口表的顺序，优先选择 16384 等主端口，再考虑旧版 7555。
+        by_serial = {match[0]: match for match in matches}
+        return next(
+            (by_serial[serial] for serial in KNOWN_MUMU_SERIALS if serial in by_serial),
+            matches[0],
+        )
 
     def _ensure_root(self) -> None:
         result = self._adb_result('root', timeout=10)
