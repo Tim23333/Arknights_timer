@@ -2,14 +2,67 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const path=require('node:path');
-const fs=require('node:fs/promises');
 const readline=require('node:readline');
 const {spawn}=require('node:child_process');
 const {chromium}=require('playwright-core');
+const {createScratch}=require('./scratch.cjs');
 
-test('positions follow decimal settings and fitted or dragged widths survive column moves',{timeout:40000},async()=>{
-  const directory=path.resolve(__dirname,'../../.cache/frontend-unification/column-sync');
-  await fs.mkdir(directory,{recursive:true});process.env.TEMP=process.env.TMP=process.env.TMPDIR=directory;
+async function lampFrame(cell, reference, phase) {
+  await cell.evaluate((node, {reference, phase}) => {
+    const table = node.closest('table');
+    table.toggleAttribute('data-grouped-lamps', !reference);
+    table.parentElement.querySelector(':scope > .table-lamp-overlay').style.visibility = reference ? 'hidden' : '';
+    for (const motion of document.getAnimations()) {
+      if (motion.animationName !== 'attribute-lamp-pulse') continue;
+      motion.pause();
+      motion.currentTime = phase * motion.effect.getTiming().duration;
+    }
+  }, {reference, phase});
+  return cell.screenshot({animations:'allow'});
+}
+
+function pixelDifference(page, reference, grouped) {
+  return page.evaluate(async ([reference, grouped]) => {
+    const pixels = async bytes => {
+      const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], {type:'image/png'}));
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+      context.drawImage(bitmap, 0, 0);
+      return {data:context.getImageData(0, 0, bitmap.width, bitmap.height).data,width:bitmap.width};
+    };
+    const [first,second] = await Promise.all([pixels(reference),pixels(grouped)]);
+    const {data:a,width} = first;
+    const {data:b} = second;
+    if (a.length !== b.length) return {changed:-1, peak:-1};
+    let changed = 0, peak = 0;
+    for (let index = 0; index < a.length; index += 4) {
+      const difference = Math.max(Math.abs(a[index] - b[index]), Math.abs(a[index+1] - b[index+1]), Math.abs(a[index+2] - b[index+2]));
+      if (difference > 2) changed++;
+      peak = Math.max(peak, difference);
+    }
+    function lamp(data) {
+      let x = 0, y = 0, intensity = 0, strongest = 0, color;
+      for (let index = 0; index < data.length; index += 4) {
+        const green = data[index+1] - Math.max(data[index], data[index+2]);
+        if (green < 25) continue;
+        const pixel = index / 4;
+        x += green * (pixel % width);
+        y += green * Math.floor(pixel / width);
+        intensity += green;
+        if (green > strongest) {
+          strongest = green;
+          color = Array.from(data.slice(index, index + 3));
+        }
+      }
+      return {x:x / intensity, y:y / intensity, intensity, color};
+    }
+    return {changed, peak, original:lamp(a), grouped:lamp(b)};
+  }, [Array.from(reference), Array.from(grouped)]);
+}
+
+test('positions follow decimal settings and fitted or dragged widths survive column moves',{timeout:40000},async t=>{
+  const {directory,remove}=await createScratch('column-sync-');
+  t.after(remove);
+  process.env.TEMP=process.env.TMP=process.env.TMPDIR=directory;
   const child=spawn(process.env.BREEZE_PYTHON||'python',[path.join(__dirname,'column-sync-replay.py')],{stdio:['pipe','pipe','inherit'],env:{...process.env,PYTHONIOENCODING:'utf-8'}});
   const stopped=new Promise((resolve,reject)=>{child.once('close',resolve);child.once('error',reject);});
   const lines=readline.createInterface({input:child.stdout})[Symbol.asyncIterator]();
@@ -48,6 +101,39 @@ test('positions follow decimal settings and fitted or dragged widths survive col
     await checkPrecision('enemy','(0.13, 0.00)',3,'(0.125, 0.000)');
     await main.locator('#overview-characters > summary').click();
     await checkPrecision('character','(1.00, 2.00)',0,'(1, 2)');
+    await main.emulateMedia({reducedMotion:'no-preference'});
+    for (const kind of ['enemy', 'character']) {
+      const position = main.locator(`#${kind}-table td[data-column-key=pos]`).first();
+      await position.scrollIntoViewIfNeeded();
+      await main.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.deepEqual(await position.evaluate(node => {
+        const lamp = getComputedStyle(node, '::before');
+        const groups = node.closest('table').parentElement.querySelectorAll('.table-lamp-group');
+        return {state:node.dataset.attributeState, original:lamp.visibility, groups:Array.from(groups, group => {
+          const style = getComputedStyle(group);
+          return [group.dataset.attributeState, style.getPropertyValue('--lamp-color').trim(),
+            style.animationName, style.animationDuration, style.animationTimingFunction];
+        })};
+      }), {state:'live', original:'hidden', groups:[
+        ['live','#16ee71','attribute-lamp-pulse','2.6s','ease-in-out'],
+        ['held','#ffcf00','attribute-lamp-pulse','2.1s','ease-in-out'],
+        ['error','#ff314a','attribute-lamp-pulse','1.6s','ease-in-out'],
+      ]});
+      const frames = [];
+      for (const phase of [0, .5]) {
+        const reference = await lampFrame(position, true, phase);
+        const grouped = await lampFrame(position, false, phase);
+        const differences = await pixelDifference(main, reference, grouped);
+        const {original, grouped:current} = differences;
+        assert.ok(differences.changed >= 0 && differences.changed < 80, `${kind} phase ${phase}: ${JSON.stringify(differences)}`);
+        assert.ok(Math.hypot(original.x - current.x, original.y - current.y) < .25, `${kind} lamp position`);
+        assert.ok(original.color.every((channel, index) => Math.abs(channel - current.color[index]) <= 3), `${kind} lamp color`);
+        assert.ok(Math.abs(original.intensity - current.intensity) / original.intensity < .15, `${kind} lamp glow`);
+        frames.push(grouped);
+      }
+      assert.ok((await pixelDifference(main, ...frames)).changed > 0, `${kind} lamp still pulses`);
+    }
+    await main.emulateMedia({reducedMotion:'reduce'});
     const widths=()=>main.locator('#enemy-table colgroup col').evaluateAll(cols=>cols.map(col=>parseFloat(col.style.width)));
     const beforeFit=await widths();
     await main.locator('#enemy-table th[data-column-key=hp] .column-fit-handle').dblclick();
@@ -60,6 +146,72 @@ test('positions follow decimal settings and fitted or dragged widths survive col
     await main.mouse.move(x+width/2+57,y+height/2,{steps:5});await main.mouse.up();
     const afterDrag=await widths();
     assert.deepEqual(afterDrag,beforeDrag.map((width,index)=>index===3?width+57:width));
+    const horizontalViewport = enemyTable.locator('xpath=..');
+    await horizontalViewport.evaluate(scroll => {
+      scroll.style.width = '340px';
+      scroll.scrollLeft = 0;
+    });
+    const scrollingHandle = enemyTable.locator('th[data-column-key=name] .column-fit-handle');
+    const scrollingBox = await scrollingHandle.boundingBox();
+    const scrollingX = scrollingBox.x + scrollingBox.width / 2;
+    const scrollingY = scrollingBox.y + scrollingBox.height / 2;
+    await main.mouse.move(scrollingX, scrollingY);
+    await main.mouse.down();
+    child.stdin.write('frame 100 current\n');
+    assert.equal((await read()).frame, 100);
+    await main.waitForFunction(() => document.querySelector('#enemy-table td[data-column-key=hp]').textContent === '100/200');
+    const horizontalChange = await horizontalViewport.evaluate(scroll => {
+      scroll.scrollLeft = 60;
+      return scroll.scrollLeft;
+    });
+    assert.equal(horizontalChange, 60);
+    await main.mouse.move(scrollingX + 15, scrollingY);
+    await main.mouse.up();
+    const afterHorizontalDrag = await widths();
+    assert.deepEqual(afterHorizontalDrag, afterDrag.map((width,index) => index === 1 ? width + 75 : width));
+
+    await horizontalViewport.evaluate(scroll => { scroll.scrollLeft = scroll.scrollWidth; });
+    const finalHandle = enemyTable.locator('th[data-column-key=detail] .column-fit-handle');
+    const finalBox = await finalHandle.boundingBox();
+    const finalX = finalBox.x + finalBox.width / 2;
+    const finalY = finalBox.y + finalBox.height / 2;
+    assert.ok(await finalHandle.evaluate((node, {x, y}) => document.elementFromPoint(x, y) === node,
+      {x:finalX, y:finalY}));
+    await main.mouse.move(finalX, finalY);
+    await main.mouse.down();
+    await main.mouse.move(finalX - 16, finalY, {steps:4});
+    await main.mouse.up();
+    const afterFinalDrag = await widths();
+    assert.deepEqual(afterFinalDrag, afterHorizontalDrag.map((width,index) => index === 4 ? width - 16 : width));
+    const minimumBox = await finalHandle.boundingBox();
+    const minimumX = minimumBox.x + minimumBox.width / 2;
+    const minimumY = minimumBox.y + minimumBox.height / 2;
+    await main.mouse.move(minimumX, minimumY);
+    await main.mouse.down();
+    await main.mouse.move(minimumX - 35, minimumY);
+    assert.equal((await widths())[4], 36);
+    await main.mouse.move(minimumX - 28, minimumY);
+    await main.mouse.up();
+    const afterMinimumDrag = await widths();
+    assert.deepEqual(afterMinimumDrag, afterFinalDrag.map((width,index) => index === 4 ? 43 : width));
+
+    const pinnedHeader = enemyTable.locator('th[data-column-key=row]');
+    await pinnedHeader.evaluate(node => { node.style.insetInlineStart = '0px'; node.style.zIndex = '4'; });
+    await horizontalViewport.evaluate(scroll => { scroll.scrollLeft = 45; });
+    const pinnedHandle = pinnedHeader.locator('.column-fit-handle');
+    const pinnedBox = await pinnedHandle.boundingBox();
+    const pinnedX = pinnedBox.x + pinnedBox.width / 2;
+    const pinnedY = pinnedBox.y + pinnedBox.height / 2;
+    await main.mouse.move(pinnedX, pinnedY);
+    await main.mouse.down();
+    await horizontalViewport.evaluate(scroll => { scroll.scrollLeft = 85; });
+    await main.mouse.move(pinnedX + 18, pinnedY);
+    await main.mouse.up();
+    assert.deepEqual(await widths(), afterMinimumDrag.map((width,index) => index === 0 ? width + 18 : width));
+    assert.ok(await pinnedHandle.evaluate(node => node === document.activeElement));
+    await main.keyboard.press('ArrowLeft');
+    assert.deepEqual(await widths(), afterMinimumDrag.map((width,index) => index === 0 ? width + 10 : width));
+    await pinnedHeader.evaluate(node => { node.style.insetInlineStart = ''; node.style.zIndex = ''; });
     await main.evaluate(()=>{
       const table=document.getElementById('enemy-table'),scroll=table.parentElement;
       scroll.style.width='340px';scroll.style.maxHeight='160px';scroll.style.overflow='auto';scroll.scrollTop=73;scroll.scrollLeft=45;

@@ -59,7 +59,7 @@ def run(directory):
                  "service": {}, "options": {}, "policyGeneration": 0},
         lambda: policy, lambda *_: policy,
         lambda *_: {"ok": True, "accepted": True}, lambda _: "# 离线列顺序验收",
-        asset_dir=ROOT / "desktop/src/renderer", streams=streams,
+        asset_dir=ROOT / "desktop/dist/renderer", streams=streams,
         pet_root=directory / "pet", background_root=directory / "backgrounds",
         preferences=WebUiPreferences(directory / "columns.json"),
     )
@@ -115,7 +115,5 @@ def run(directory):
 
 
 if __name__ == "__main__":
-    cache = ROOT / ".cache/frontend-unification/column-sync"
-    cache.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="offline-", dir=cache) as temporary:
+    with tempfile.TemporaryDirectory(prefix="column-sync-offline-") as temporary:
         run(Path(temporary))

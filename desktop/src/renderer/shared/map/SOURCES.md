@@ -30,3 +30,16 @@
 来源为 `https://map.ark-nights.com/assets/char_icons/`；清单记录字节数与 SHA-256，
 可用于维护时核对本地资源。采集脚本仅保留在开发者本地，不是本仓库交付入口。
 程序运行时不依赖此网站。
+
+## 干员预设布置
+
+肉鸽模式右下格通过同源 `/api/deployment/` 按需读取 `resources/simulator/deployment.zip`。
+部署地图、出兵、符文、编队目录和范围来自资源包内 `stages.json` 固定的本地
+ArknightsGameData 版本。技能图集由该清单所列 ArknightsGameResource checkout 的技能图标
+生成，干员头像复用工具包内置资源。运行时无需访问 PRTS.Map 或其他站点。
+`tools/build_deployment_pack.py` 以两份 checkout 的路径为参数重新生成资源与哈希登记。
+
+编队和每张地图、每套配置的布置分别保存在 Electron 本地。布置只影响这张预设地图。
+路线热力统计使用当前展示路线的配置出兵数。波次切换、随机分支和脚本会影响实机出兵时间，
+离线面板显示配置预计时间。符文只显示静态参数以及有明确投影规则的预置单位变更。
+地块许可、固定单位、召唤物的技能归属和角色排除名单在部署及导入时检查。

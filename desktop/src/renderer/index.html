@@ -4,6 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>微风的工具包</title><link rel="icon" href="/resources/images/app/toolkit-icon.png"><link rel="stylesheet" href="/shared/theme/layout.css">
   <link rel="stylesheet" href="/features/garrison/workspace.css">
+  <link rel="stylesheet" href="/shared/components/colorFlow.css">
   <link rel="stylesheet" href="/shared/components/goldFoil.css">
   <link rel="stylesheet" href="/features/garrison/analytics/report.css">
   <link id="tl-confirm-dialog-style" rel="stylesheet" href="/shared/components/confirmDialog.css">
@@ -73,7 +74,7 @@
     <main class="content">
       <section class="page active" id="page-overview"><div class="page-heading overview-heading"><h1>数据总览</h1><div class="page-stat"><span>当前关卡</span><strong id="stage-name">—</strong></div></div>
         <div class="overview-jump-list" id="modules">
-          <details class="index-note" id="overview-global" data-attribute-lamps><summary><strong>关卡全局状态</strong></summary>
+          <details class="index-note" id="overview-global" data-attribute-lamps><summary><strong id="overview-global-title">关卡全局状态</strong></summary>
             <div class="overview-module-content module-data" id="module-global">
               <div class="global-toolbar">
                 <div class="global-clock" role="group" aria-label="战斗时钟">
@@ -108,7 +109,7 @@
               <div class="table-scroll"><table class="data-table" id="enemy-departed-table"><thead></thead><tbody></tbody></table></div>
             </details>
             </div></details>
-          <details class="index-note" id="overview-characters" data-attribute-lamps><summary><strong>干员监控</strong></summary><div class="overview-module-content module-data" id="module-characters"><div class="module-toolbar"><button class="button primary" data-action="character-scan">扫描干员</button><button class="button" data-action="character-stop">停止监控</button><button class="button quiet" data-action="character-columns">可选显示字段设置</button><button class="button quiet" data-action="character-precision">小数位设置</button><button class="button quiet" data-action="character-fit">列宽自适应</button><button class="button quiet" data-action="character-overview">全局总伤饼图</button></div><div class="module-subbar"><label class="check"><input id="show-tokens" type="checkbox" role="switch" checked>显示召唤物/装置</label><label class="check" title="控制全局总伤字段的实际采集；与运行设置中的字段策略同步"><input id="collect-global-damage" type="checkbox" role="switch" data-capture-field="character.global_total_damage">采集全局总伤</label><label class="check" title="启用额外的敌人生命高速差分，从开启时开始统计；默认关闭以节省性能。敌人生命读取失败时无法完成该统计。"><input id="collect-unattributed-damage" type="checkbox" role="switch" data-capture-field="character.unattributed_damage">无来源总伤</label><span id="character-status">等待扫描</span></div><div class="table-shell"><div class="table-title"><strong>干员信息</strong><span id="character-meta"></span></div><div class="table-scroll"><table class="data-table" id="character-table"><thead></thead><tbody></tbody></table></div></div></div></details>
+          <details class="index-note" id="overview-characters" data-attribute-lamps><summary><strong>干员监控</strong></summary><div class="overview-module-content module-data" id="module-characters"><div class="module-toolbar"><button class="button primary" data-action="character-scan">扫描干员</button><button class="button" data-action="character-stop">停止监控</button><button class="button quiet" data-action="character-columns">可选显示字段设置</button><button class="button quiet" data-action="character-precision">小数位设置</button><button class="button quiet" data-action="character-fit">列宽自适应</button><button class="button quiet" data-action="character-overview">全局总伤饼图</button></div><div class="module-subbar"><label class="check"><input id="show-tokens" type="checkbox" role="switch" checked>显示召唤物/装置</label><label class="check" title="控制全局总伤字段的实际采集；与运行设置中的字段策略同步"><input id="collect-global-damage" type="checkbox" role="switch" data-capture-field="character.global_total_damage">采集全局总伤</label><label class="check" title="启用额外的敌人生命高速差分，从开启时开始统计；默认关闭以节省性能。敌人生命读取失败时无法完成该统计。"><input id="collect-unattributed-damage" type="checkbox" role="switch" data-capture-field="character.unattributed_damage">无来源总伤</label></div><div class="table-shell"><div class="table-title"><strong>干员信息</strong><span id="character-meta"></span></div><div class="table-scroll"><table class="data-table" id="character-table"><thead></thead><tbody></tbody></table></div></div></div></details>
           <details class="index-note" id="overview-deploy"><summary><strong>关卡与操作</strong></summary><div class="overview-module-content module-data" id="module-deploy"><div class="module-toolbar"><button class="button primary" data-action="deploy-scan">扫描关卡及操作</button><button class="button" data-action="deploy-stop">停止</button><button class="button" data-action="deploy-export">导出 JSON</button></div><div class="stage-facts" id="stage-facts"></div><div class="table-shell"><div class="table-title"><strong>操作记录</strong></div><div class="table-scroll"><table class="data-table" id="deploy-table"><thead></thead><tbody></tbody></table></div></div></div></details>
           <details class="index-note" id="overview-rng"><summary><strong>随机数追踪</strong></summary><div class="overview-module-content module-data" id="module-rng"><div class="module-toolbar"><button class="button primary" data-action="rng-scan">扫描随机数</button><button class="button" data-action="rng-stop">停止</button><label class="number-setting">预测数<input id="rng-count" type="number" min="1" max="500" value="18">发</label></div><div class="rng-layout" id="rng-panels"></div></div></details>
         </div>
@@ -420,13 +421,13 @@
           <button class="button" data-log-command="logs-folder">打开日志目录</button>
           <button class="button quiet" id="logs-clear">清空显示</button>
         </div>
-        <div class="module-subbar"><label class="check"><input id="logs-paused" type="checkbox" role="switch">暂停显示</label><label class="check"><input id="logs-follow" type="checkbox" role="switch" checked>跟随最新</label><label>搜索<input id="logs-search" type="search" placeholder="日志内容 / 模块 / 异常"></label></div>
+        <div class="module-subbar"><label class="check"><input id="logs-paused" type="checkbox" role="switch">暂停显示</label><label class="check"><input id="logs-follow" type="checkbox" role="switch" checked>跟随最新</label><label>所属区间 <select id="logs-scope"><option value="">全部</option><option value="global">全局</option><option value="overview">通用</option><option value="garrison">卫戍</option><option value="roguelike">肉鸽</option><option value="unknown">未标记</option></select></label><label>搜索<input id="logs-search" type="search" placeholder="日志内容 / 模块 / 异常"></label></div>
         <p class="log-path" id="log-path"></p><p id="log-task-status" role="status">网页缓存最近 10000 行；导出包含本次运行的完整落盘日志。</p>
         <div class="log-export" id="logs-export" hidden>
           <a class="button primary log-download" id="logs-download" aria-describedby="logs-download-hint">下载导出副本</a>
           <span class="log-export-note" id="logs-download-hint">下载位置由浏览器设置决定，日志目录中的原文件仍会保留。</span>
         </div>
-        <div class="table-shell"><div class="table-scroll log-scroll"><table class="data-table log-table" id="log-table"><thead><tr><th>序号</th><th>日志</th></tr></thead><tbody></tbody></table></div></div>
+        <div class="table-shell"><div class="table-scroll log-scroll"><table class="data-table log-table" id="log-table"><thead><tr><th>序号</th><th>时间</th><th>级别</th><th>所属区间</th><th>错误码</th><th>线程</th><th>消息</th></tr></thead><tbody></tbody></table></div></div>
       </section>
       </div>
     </section>

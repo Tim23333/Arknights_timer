@@ -1,6 +1,17 @@
 import {ENEMY_PORTRAIT_SIZE} from '../resources/enemyPortraits.mjs';
 
-const clampWidth = width => Math.max(36, Math.min(480, Math.ceil(width)));
+const boundWidth = width => Math.max(36, Math.min(480, width));
+const clampWidth = width => Math.ceil(boundWidth(width));
+
+function widthDragViewport(header) {
+  const view = header.ownerDocument.defaultView;
+  const style = view.getComputedStyle(header);
+  if (style.position === 'sticky' && (style.left !== 'auto' || style.right !== 'auto')) return null;
+  for (let ancestor = header.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    if (['auto', 'scroll'].includes(view.getComputedStyle(ancestor).overflowX)) return ancestor;
+  }
+  return null;
+}
 
 /**
  * Resolves widths from column definitions, never from changing sample values.
@@ -70,11 +81,26 @@ export function createTableLayout(table) {
       handle.onpointerdown = event => {
         if (!event.isPrimary || event.button !== 0) return;
         event.preventDefault();
-        drag = {id:event.pointerId, x:event.clientX, width:currentWidth()};
+        handle.focus({preventScroll:true});
+        const viewport = widthDragViewport(header);
+        drag = {id:event.pointerId, x:event.clientX, viewport, scroll:viewport?.scrollLeft ?? 0, width:currentWidth()};
         handle.setPointerCapture(event.pointerId);
       };
       handle.onpointermove = event => {
-        if (drag?.id === event.pointerId) resize(column.key, drag.width + event.clientX - drag.x);
+        if (drag?.id !== event.pointerId) return;
+        const {viewport} = drag;
+        const left = viewport?.scrollLeft ?? 0;
+        let scroll = drag.scroll, delta = 0;
+        // A narrower table can move its scroll limit. Only count scrolling
+        // relative to the previous position inside the new limit.
+        if (left !== scroll) {
+          const maxScroll = viewport.scrollWidth - viewport.clientWidth;
+          scroll = Math.min(left,maxScroll);
+          delta = scroll - Math.min(drag.scroll,maxScroll);
+        }
+        const width = boundWidth(drag.width + event.clientX - drag.x + delta);
+        resize(column.key, width);
+        drag = {...drag, x:event.clientX, scroll, width};
       };
       handle.onlostpointercapture = event => {
         if (drag?.id === event.pointerId) drag = null;

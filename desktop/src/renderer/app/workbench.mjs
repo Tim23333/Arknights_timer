@@ -15,6 +15,8 @@ import {createPager} from '../shared/components/pagination.mjs';
 import {createLogs} from '../features/logs/logs.mjs';
 import {createToastStack} from '../shared/components/toastStack.mjs';
 import {createNotificationReader} from '../shared/api/notificationJournal.mjs';
+import {createLiveTablePaint} from '../shared/components/liveTablePaint.mjs';
+import {readEntityColumnInput, formatEntityColumnInput} from '../shared/data/model.mjs';
 import {createTableRenderer} from '../shared/components/tableRenderer.mjs';
 import {createStaticTableColumnOrder} from '../shared/components/tableColumnOrder.mjs';
 import {bindContentDialog, confirmAction, confirmOpen} from '../shared/components/confirmDialog.mjs';
@@ -32,6 +34,7 @@ import {waitForPresentation, getPresentationClient} from '../shared/api/presenta
 import {createGarrisonWorkspace} from '../features/garrison/workspace.mjs';
 import {pet} from './breeze.mjs';
 import {createOperationsDrawer} from '../shared/components/operationsDrawer.mjs';
+import {createSearchIndex, normalizeSearchText} from '../shared/search/index.mjs';
 
 const wordmark = document.querySelector('.brand-wordmark');
 wordmark.parentElement.style.setProperty('--wordmark-mask', `url("${wordmark.src}")`);
@@ -52,6 +55,22 @@ const policyOrder=createStaticTableColumnOrder(document.querySelector('.policy-t
 const staleAttributeTopics = new Set();
 const monitoredAttributeTopics = ['enemies','characters','stage_global','stage','rng','characterOverview'];
 const fieldDisplays = {enemy:createFieldDisplay(), character:createFieldDisplay()};
+const entityPaint = createLiveTablePaint();
+const entityPaintScopes = new Map();
+const entityPanels = {enemy:byId('overview-enemies'), character:byId('overview-characters')};
+let entityPolicyFields, entityPolicies;
+for (const id of ['enemy-table','enemy-departed-table','character-table']) {
+  const table = byId(id);
+  if (id !== 'enemy-departed-table') table.setAttribute('data-grouped-lamps','');
+  const viewport = table.parentElement;
+  viewport.addEventListener('pointerdown',entityPaint.pointerDown,{passive:true});
+  viewport.addEventListener('scroll',entityPaint.scroll,{passive:true});
+  viewport.addEventListener('dragstart',entityPaint.dragStart);
+}
+document.addEventListener('pointerup',entityPaint.pointerUp,true);
+document.addEventListener('pointercancel',entityPaint.pointerUp,true);
+document.addEventListener('dragend',entityPaint.dragEnd,true);
+window.addEventListener('blur',entityPaint.release);
 let enemyMiniPublisher, enemyMiniPayload, lastEnemyProjection;
 let setEnemyFastStream;
 const projectEnemyRoster = createEnemyRosterProjection();
@@ -462,7 +481,10 @@ function updateTable(id, columns, items, values) {
   const page = displayPage(id, table.parentElement, items);
   let cached = tables.get(id);
   if (!cached) {
-    cached = createTableRenderer(table, {enemyPortraits: id === 'enemy-table' || id === 'enemy-departed-table'});
+    cached = createTableRenderer(table, {
+      enemyPortraits:id === 'enemy-table' || id === 'enemy-departed-table',
+      incrementalCells:id === 'enemy-table' || id === 'character-table',
+    });
     tables.set(id, cached);
   }
   cached.update(columns, page.items, values, page.offset);
@@ -480,8 +502,12 @@ function displayPage(id, container, items, changed = render) {
 function entityColumns(kind, items) {
   const supplied = ui.data.columns?.[kind] || [];
   const all = supplied.length ? supplied : Object.keys(items[0] || {}).filter(key => !["columns", "fieldStates"].includes(key)).map(key => ({key, label: key, default: true, path: key}));
+  if (entityPolicyFields !== ui.policy.fields) {
+    entityPolicyFields = ui.policy.fields;
+    entityPolicies = new Map(entityPolicyFields.map(field => [field.id,field]));
+  }
   const chosen = all.filter(column => {
-    const field = ui.policy.fields.find(field => field.id === `${kind}.${column.key}`);
+    const field = entityPolicies.get(`${kind}.${column.key}`);
     if (field && !field.display) return false;
     return ui.columns[kind]?.[column.key] ?? column.default !== false;
   });
@@ -521,32 +547,64 @@ function updateEnemyReadout(meta, newSnapshot) {
   }, 1000);
 }
 
-function renderEntities(kind) {
+function renderEntities(kind, liveUpdate = false) {
   const domain = kind === "enemy" ? "enemies" : "characters";
   const payload = entitySnapshot(kind) || {};
   const columns = entityColumns(kind, payload.items || []);
-  const valueOf = (item, column, index) => entityColumnValue(item, column, index, ui.precision[kind] ?? 2);
-  const view = fieldDisplays[kind].project(payload,
-    {kind, retained:staleAttributeTopics.has(domain), policy:ui.policy, precision:ui.precision[kind] ?? 2}, columns, valueOf);
-  if (kind === 'enemy') renderDeparted({...payload, items:view.rows});
-  let items = view.rows;
-  if (kind === "enemy" && byId("hide-departed").checked) items = items.filter(item => !isDepartedEnemy(item) && !["dead", "removed"].includes(item.lifecycle));
-  if (kind === "character" && !byId("show-tokens").checked) items = items.filter(item => ["operator", "干员"].includes(item.kind));
-  updateTable(kind + "-table", columns, items, view.cell);
-  sourceMetadata[kind].update(payload.meta);
+  const precision = ui.precision[kind] ?? 2;
+  const valueOf = (item, column, index) => entityColumnValue(item,column,index,precision);
+  const retained = staleAttributeTopics.has(domain);
+  const {page} = ui;
+  const source = ui.data.captureEngines?.source;
+  const view = fieldDisplays[kind].observe(payload,
+    {kind, retained, policy:ui.policy, precision, source}, columns, readEntityColumnInput,
+    (value, column) => formatEntityColumnInput(value, column, precision), valueOf);
   if (kind === 'enemy') {
     const samePayload = lastEnemyProjection?.payload === payload;
-    lastEnemyProjection = {payload, columns, view, precision:ui.precision.enemy ?? 2};
+    lastEnemyProjection = {payload, columns, view, precision};
+    updateEnemyReadout(payload.meta,!samePayload);
     if (samePayload) enemyMiniPublisher?.publish();
-    updateEnemyReadout(payload.meta, !samePayload);
   }
+  const scope = JSON.stringify([page,source,payload.meta?.sessionId,ui.policy.generation,retained,
+    sourceStopped(payload.meta),payload.meta?.collectionState === 'not_collected']);
+  const immediate = !liveUpdate || source !== 'pc' || entityPaintScopes.get(kind) !== scope;
+  entityPaintScopes.set(kind,scope);
+  entityPaint.submit(kind,() => {
+    if (ui.page === page && ui.data.captureEngines?.source === source && entityPanels[kind].open) {
+      paintEntityTable(kind,payload,columns,view);
+    }
+  },immediate);
   clearTimeout(displayExpiry[kind]);
   if (view.expiresAt !== null) {
     // Expire even when the failed producer stops sending packets. This is a
     // one-shot deadline for existing values, not a new polling/update rate.
     displayExpiry[kind] = setTimeout(() => renderEntities(kind), Math.max(1, view.expiresAt - performance.now() + 1));
   }
-  if (kind === "character") set("character-status", monitorStatus(payload, undefined, view.heldCount));
+}
+
+function clearEntityTablePaint() {
+  entityPaint.close();
+  entityPaintScopes.clear();
+  for (const timer of Object.values(displayExpiry)) clearTimeout(timer);
+}
+
+function retainedEnemyCells(projection) {
+  if (!projection) return;
+  const {view, columns} = projection;
+  // A mini window can receive multiple packets between main-table observations.
+  // Materialize the held evidence at most once for that published view.
+  return projection.retainedCells ??= Object.fromEntries(view.rows.map((row, index) => [String(row.id),
+    Object.fromEntries(columns.map(column => [column.key, view.cell(row, column, index)]))]));
+}
+
+function paintEntityTable(kind,payload,columns,view) {
+  let items = view.rows;
+  if (kind === 'enemy') {
+    renderDeparted({...payload,items});
+    if (byId('hide-departed').checked) items = items.filter(item => !isDepartedEnemy(item) && !['dead','removed'].includes(item.lifecycle));
+  } else if (!byId('show-tokens').checked) items = items.filter(item => ['operator','干员'].includes(item.kind));
+  updateTable(kind + '-table',columns,items,view.cell);
+  sourceMetadata[kind].update(payload.meta);
 }
 
 function entitySnapshot(kind) {
@@ -811,8 +869,8 @@ function render(changed = null) {
   }
   if (ui.page === "overview") {
     if ((has('stage_global') || has('stage_map') || has('stage_units') || has('policyGeneration')) && byId('overview-global').open) stageGlobal.draw(data, has('policyGeneration'));
-    if ((has('enemies') || has('columns') || has('policyGeneration')) && byId("overview-enemies").open) renderEntities("enemy");
-    if ((has('characters') || has('columns') || has('policyGeneration')) && byId("overview-characters").open) renderEntities("character");
+    if ((has('enemies') || has('columns') || has('policyGeneration')) && byId("overview-enemies").open) renderEntities("enemy",!!changed);
+    if ((has('characters') || has('columns') || has('policyGeneration')) && byId("overview-characters").open) renderEntities("character",!!changed);
     if ((has('deploy') || has('stage')) && byId("overview-deploy").open) renderDeploy();
     if (has('rng') && byId("overview-rng").open) renderRng();
   }
@@ -821,11 +879,20 @@ function render(changed = null) {
     has(ui.detail.kind + '_detail') || has('policyGeneration'))) renderEntityDetails();
 }
 
+let indexedPolicyFields, fieldSearchIndex;
 function renderPolicy() {
   const body = byId("field-body");
-  const query = byId("field-search").value.toLowerCase();
+  const query = normalizeSearchText(byId("field-search").value);
   body.replaceChildren();
-  const filtered = ui.policy.fields.filter(field => (field.label + field.id + field.domain + field.group).toLowerCase().includes(query));
+  if (query && indexedPolicyFields !== ui.policy.fields) {
+    indexedPolicyFields = ui.policy.fields;
+    fieldSearchIndex = createSearchIndex(indexedPolicyFields, {
+      name:{values:field => field.label, weight:0.55, pinyin:true},
+      id:{values:field => field.id, weight:0.30, priority:true},
+      group:{values:field => [field.domain, field.group], weight:0.15, pinyin:true},
+    });
+  }
+  const filtered = query ? fieldSearchIndex.search(query, {preserveOrder:true}) : ui.policy.fields;
   const page = displayPage('fields', body.closest('.policy-scroll'), filtered, renderPolicy);
   for (const field of page.items) {
     const row = node("tr"); const name = node("td", "field-name");
@@ -1369,6 +1436,7 @@ async function startLive() {
     sources.forEach(source => source.close());
     clockPublisher?.close();
     enemyMiniPublisher?.close();
+    clearEntityTablePaint();
     stageGlobal.destroy();
     garrison.destroy();
   }, {once: true});
@@ -1395,7 +1463,7 @@ document.addEventListener("click", async event => {
   const button = event.target.closest("[data-action]"); if (button) action(button.dataset.action);
 });
 byId("field-search").oninput = renderPolicy;
-byId("hide-departed").onchange = () => renderEntities("enemy"); byId("show-tokens").onchange = () => renderEntities("character");
+byId("hide-departed").onchange = () => renderEntities("enemy",!!changed); byId("show-tokens").onchange = () => renderEntities("character",!!changed);
 byId('departed-filter').onchange = () => renderDeparted(ui.data.enemies || {});
 byId('departed-enemies').addEventListener('toggle', () => renderDeparted(ui.data.enemies || {}));
 byId("ws-toggle").onchange = async event => { event.target.disabled = true; try { const result = await command("ws-toggle", {enabled: event.target.checked}); toast(result.message || "WS 服务配置已更新", "success"); } catch (error) { toast(error.message, "error"); event.target.checked = !event.target.checked; } finally { event.target.disabled = false; } };

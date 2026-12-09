@@ -1,0 +1,40 @@
+.color-flow {
+  --color-flow-stops: #c75572,#e4ac58,#66ac88,#579bb9,#9276b4,#c75572;
+  position:absolute; inset:0; overflow:hidden; background-color:#c75572;
+}
+.color-flow::before {
+  content:""; position:absolute; inset:0 -100% 0 0;
+  background:linear-gradient(90deg,var(--color-flow-stops)) 0 0 / 50% 100% repeat-x;
+  animation:beta-contribution-colors var(--bar-color-period, 5s) linear var(--bar-color-delay, 0s) infinite var(--bar-color-direction, normal);
+}
+@keyframes beta-contribution-colors { from { transform:translateX(-50%); } to { transform:translateX(0); } }
+.color-flow::after {
+  content:""; position:absolute; inset:0;
+  background:linear-gradient(90deg,transparent 30%,rgb(255 242 199 / .58) 50%,transparent 70%);
+  animation:beta-contribution-sheen 3.4s ease-in-out infinite;
+}
+@keyframes beta-contribution-sheen {
+  0% { transform:translateX(-100%); }
+  65%,100% { transform:translateX(100%); }
+}
+.color-flow-perimeter::before, .color-flow-perimeter::after {
+  /* The rotating square covers the rounded frame at every angle. */
+  inset:-25%;
+  animation:color-flow-clockwise var(--bar-color-period, 5s) linear infinite;
+}
+.color-flow-perimeter::before {
+  background:conic-gradient(var(--color-flow-stops));
+}
+.color-flow-perimeter::after {
+  background:conic-gradient(transparent 80%,rgb(255 242 199 / .24) 89%,
+    rgb(255 242 199 / .86) 95%,transparent 100%);
+  animation-duration:3.4s;
+}
+@keyframes color-flow-clockwise { from { transform:rotate(0turn); } to { transform:rotate(1turn); } }
+@media (prefers-reduced-motion:reduce), (forced-colors:active) {
+  .color-flow::before, .color-flow::after { animation:none; }
+  .color-flow::after { content:none; }
+}
+@media (forced-colors:active) {
+  .color-flow::before { content:none; }
+}

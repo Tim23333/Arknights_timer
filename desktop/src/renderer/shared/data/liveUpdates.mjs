@@ -1,5 +1,7 @@
 /** Coalesce actual snapshots per topic into one browser draw, never extrapolating frames. */
-export function createLatestUpdates(schedule, draw, {sessionTopics = [], initialSession = null, initialOrder = null, onClock} = {}) {
+export function createLatestUpdates(schedule, draw, {
+  sessionTopics = [], initialSession = null, initialOrder = null, onClock, onSessionChange,
+} = {}) {
   const streams = new Map(), versions = new Map(), pending = new Map();
   const scopedTopics = new Set(sessionTopics), retiredSessions = new Set(), retiredOrigins = new Set();
   let session = initialSession;
@@ -36,6 +38,7 @@ export function createLatestUpdates(schedule, draw, {sessionTopics = [], initial
           // must not resurrect a retired session. Frame differences within one
           // session remain legal and retain their individual provenance.
           for (const topic of scopedTopics) pending.set(topic, null);
+          onSessionChange?.();
           if (message.topic !== 'clock' && scopedTopics.has('clock')) onClock?.(null);
         }
       }

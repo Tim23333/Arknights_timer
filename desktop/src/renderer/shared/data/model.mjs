@@ -9,19 +9,63 @@ export function formatValue(value, precision = 2) {
 
 const coordinateKeys = new Map([['pos', 'position'], ['precise_pos', 'precisePosition']]);
 const coordinatePaths = new Set(['position', 'precisePosition', 'blockedPosition', 'spawnPosition']);
+const entityColumnPaths = new WeakMap();
+
+function entityColumnPath(column) {
+  let cached = entityColumnPaths.get(column);
+  if (cached) return cached;
+  const path = (column.path || coordinateKeys.get(column.key) || column.key).replace(/^(enemies|characters)\.items\[\]\./, '');
+  const parts = path.replace(/^\$\./, '').split('.').filter(Boolean);
+  const read = parts.some(key => key === '*' || key.endsWith('[]'))
+    ? item => pathValues(item, path)[0]
+    : item => {
+      for (const part of parts) {
+        if (item === null || typeof item !== 'object') return undefined;
+        item = item[part];
+      }
+      return item;
+    };
+  cached = {coordinate:coordinatePaths.has(path), read};
+  entityColumnPaths.set(column, cached);
+  return cached;
+}
+
+function verifiedCoordinate(position) {
+  const x = position?.x ?? position?.col;
+  const y = position?.y ?? position?.row;
+  return Number.isFinite(x) && Number.isFinite(y) ? position : undefined;
+}
+
+function formatCoordinate(position, precision) {
+  return `(${(position.x ?? position.col).toFixed(precision)}, ${(position.y ?? position.row).toFixed(precision)})`;
+}
+
+export function readEntityColumnInput(item, column, index) {
+  if (column.key === 'row') return index + 1;
+  const {coordinate, read} = entityColumnPath(column);
+  if (coordinate) {
+    return verifiedCoordinate(read(item)) ?? String(item.columns?.[column.key] ?? '—');
+  }
+  if (item.columns && Object.hasOwn(item.columns, column.key)) return String(item.columns[column.key]);
+  return read(item);
+}
+
+export function formatEntityColumnInput(value, column, precision = 2) {
+  if (column.key !== 'row' && entityColumnPath(column).coordinate && typeof value === 'object' && value !== null) {
+    return formatCoordinate(value, precision);
+  }
+  return formatValue(value, precision);
+}
 
 export function entityColumnValue(item, column, index, precision = 2) {
   if (column.key === 'row') return index + 1;
-  const path = (column.path || coordinateKeys.get(column.key) || column.key).replace(/^(enemies|characters)\.items\[\]\./, '');
-  if (coordinatePaths.has(path)) {
-    const position = pathValues(item, path)[0];
-    const x = position?.x ?? position?.col;
-    const y = position?.y ?? position?.row;
-    return Number.isFinite(x) && Number.isFinite(y)
-      ? `(${x.toFixed(precision)}, ${y.toFixed(precision)})` : item.columns?.[column.key] ?? '—';
+  const {coordinate, read} = entityColumnPath(column);
+  if (coordinate) {
+    const position = verifiedCoordinate(read(item));
+    return position ? formatCoordinate(position, precision) : item.columns?.[column.key] ?? '—';
   }
   if (item.columns && Object.hasOwn(item.columns, column.key)) return item.columns[column.key];
-  return formatValue(pathValues(item, path)[0], precision);
+  return formatValue(read(item), precision);
 }
 
 export function formatClock(seconds) {
@@ -130,6 +174,8 @@ export function enemyMonitorSnapshot(payload) {
 }
 
 export const enemyLiveFieldTopics = ['enemy_skills_live', 'enemy_paths_live', 'enemy_buffs_live', 'enemy_global_buffs_live'];
+export const battleSessionTopics = ['stage','clock','stage_global','stage_map','stage_units','stage_enemy_preview',
+  'enemies','enemy_fast','characters',...enemyLiveFieldTopics];
 
 const liveFieldValues = [
   ['skills'], ['pathing'], ['buffs', 'globalBuffs', 'specialShield', 'specialShieldMask', 'specialShieldSources'],

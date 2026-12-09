@@ -123,3 +123,30 @@ test('capture/display policy changes immediately discard a field cache', () => {
     assert.equal(next.cell(next.rows[0], columns[0]).text, '不可用');
   }
 });
+
+test('observation retains unpainted rows and formats only cells requested by a view', () => {
+  const display = createFieldDisplay();
+  const formatted = [];
+  const format = value => { formatted.push(value); return String(value); };
+  const first = sample(100);
+  first.items.push({...first.items[0], id:'off-page', columns:{hp:20, sp:5}});
+  const current = display.observe(first, context, columns, text, format);
+  assert.deepEqual(formatted, []);
+  assert.equal(current.cell(current.rows[0], columns[0]).text, '10/20');
+  assert.deepEqual(formatted, ['10/20']);
+
+  const failure = sample(101, 'unavailable', '不可用');
+  failure.items.push({...failure.items[0], id:'off-page'});
+  const held = display.observe(failure, context, columns, text, format);
+  assert.deepEqual(formatted, ['10/20']);
+  assert.equal(held.heldCount, 2);
+  const recovered = sample(102);
+  recovered.items.push({...recovered.items[0], id:'off-page', columns:{hp:24, sp:8}});
+  display.observe(recovered, context, columns, text, format);
+  const cell = held.cell(held.rows[1], columns[0]);
+  assert.equal(cell.text, '20');
+  assert.equal(cell.sourceFrame, 100);
+  assert.equal(cell.freshness, 'last_known');
+  assert.match(cell.title, /来源帧 100/);
+  assert.deepEqual(formatted, ['10/20', 20]);
+});

@@ -8,6 +8,7 @@ import {createDevProxy} from './scripts/dev-proxy.mjs';
 const desktop = path.dirname(fileURLToPath(import.meta.url));
 const repository = path.dirname(desktop);
 const renderer = path.join(desktop, 'src/renderer');
+const searchVendor = 'shared/search/vendor.mjs';
 
 async function sourceFiles(directory) {
   const files = [];
@@ -28,6 +29,7 @@ function workbenchModules() {
       for (const file of await sourceFiles(renderer)) {
         const relative = path.relative(renderer, file).split(path.sep).join('/');
         if (relative.startsWith('features/timeline/') || relative.startsWith('timeline-tool/')) continue;
+        if (relative === searchVendor) continue;
         if (!/\.(?:html|css|mjs)$/.test(relative)) continue;
         this.emitFile({type:'asset', fileName:relative, source:await readFile(file)});
       }
@@ -52,7 +54,7 @@ export default defineConfig({
     emptyOutDir: true,
     assetsInlineLimit: 0,
     manifest: true,
-    rollupOptions: {input: path.join(renderer, 'timeline-tool/index.html')},
+    rollupOptions:{preserveEntrySignatures:'strict',input:{timeline:path.join(renderer,'timeline-tool/index.html'),searchVendor:path.join(renderer,searchVendor)},output:{entryFileNames:chunk=>chunk.name==='searchVendor'?searchVendor:'assets/[name]-[hash].js'}},
   },
   server: {
     host: '127.0.0.1',
