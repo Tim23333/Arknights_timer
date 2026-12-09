@@ -76,7 +76,7 @@ MuMu 模拟器 (Android arm64)
   `BattleController → UnitManager → enemies` 取得完整实时列表（Scheduler 列表作兜底），并从
   `BattleController → LevelData.waves` 解析开局即存在的固定 SPAWN 顺序，因此不再
   依赖场上已有敌人。旧的 `enemy_` 字符串 + HP 特征全堆扫描保留为版本漂移兜底；
-  地址链缓存到 `enemy_cache.pkl`，有效时可直接复用
+  地址链缓存到数据目录下的 `cache/enemy_cache.json`，经运行时校验后可复用
 - **轮询**：设备侧常驻内存服务 `memsrv v5`（aarch64 静态二进制，`nc -L` +
   `adb forward` TCP 长连接），打开 `/proc/<pid>/mem` 一次后按 batch 批量 pread。
   敌我容器、实体、属性、状态、技能、Buff、伤害统计和战斗时钟全部逐采样帧读取；
@@ -268,7 +268,7 @@ Windows 安装向导从上述 ZIP 构建。在安装了 Inno Setup 6.6 的构建
 
 本机验收内嵌安装流程时，将 `BREEZE_NPCAP_LOCAL_INSTALLER` 设为原厂 EXE 的路径，运行 `npm run make:installer -- --local-npcap`。安装包和 SHA-256 清单位于 `.cache/npcap-installer/local/`。安装时勾选 Npcap 即可运行包内的原厂向导。系统已有驱动时默认跳过，卸载工具包时保留系统驱动。
 
-在主界面选择 PC 端或模拟器，再在「运行设置 → 采集引擎」开启卫戍引擎。PC 端使用安全模式，通过本机 Npcap 采集对局。模拟器可以选择 tcpdump、内置抓包器或安全模式，切回模拟器时会恢复上次的选项。建议在进入对局前开启卫戍引擎，以便收到确认对局身份的首份完整状态。
+在主界面选择 PC 端或模拟器，再在「运行设置 → 采集引擎」开启卫戍引擎。PC 端默认使用安全模式，通过本机 Npcap 采集对局。增强模式使用已授权的 PC 只读采集获取战报和本局场景，场景同步状态可在运维指标中查看。模拟器可选择 tcpdump、内置抓包器或安全模式。两个平台分别记住上次的选择。建议在进入对局前开启卫戍引擎，以便记录从第一回合起的状态。
 
 打包详情见 [backend/README_BUILD.md](backend/README_BUILD.md)。
 

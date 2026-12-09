@@ -8,6 +8,8 @@
 
 核心图片放 `resources/` 并登记 catalog/来源/哈希；小微风保持 `plugins/breeze/{src,resources,test}` 独立结构，只通过注入的宿主接口连接工具包。用户上传图进入 data/art 内容库，不写入只读源码资源目录。详见 `docs/architecture/ELECTRON_FRONTEND.md`。
 
+每次完成工具包的运行时代码或界面更新并验证后，主动刷新或重启当前工具包，并确认新版已加载。仅修改渲染层时可刷新。修改 Electron 宿主、preload 或 Python 后台时重启工具包。
+
 ## 工具包前端配色
 
 新增或调整的界面沿用纸张色主题。面板、表格、按钮、下拉框及选项使用现有主题变量，避免纯白底和浏览器默认白底。控件使用 `--control-paper` 和 `--control-hover`，同时检查展开、选中和键盘焦点状态。
@@ -35,6 +37,10 @@ PySide6 功能。等价优化需有上游行为对照测试；有意语义变化
 不能混称为性能优化。发现重大偏离先修复再复审。局部审查不得冒充全分支验收。
 
 ## 面向用户的运行时存储
+
+开发和验收的临时文件放在工作区的 `desktop/out/dev-scratch/`。本机工作区在 D 盘。
+调用会自行创建临时文件的外部工具时，通过 `node desktop/scripts/with-dev-scratch.cjs <可执行文件> [参数]` 运行。示例：`node desktop/scripts/with-dev-scratch.cjs node --test desktop/test/map-controls.cjs`。进程退出后清理专用临时目录。
+测试独立创建的目录使用 `desktop/test/scratch.cjs` 并在测试结束后清理。发现中断遗留时，先确认目录归属和进程状态，再清理旧目录。
 
 默认日志、临时战局缓存等使用程序相对路径，统一由 `backend/app/storage_paths.py`
 解析：源码以仓库根目录为基准，发布版以 EXE 所在目录为基准。不将开发机的
@@ -476,8 +482,8 @@ RngService` 即可，注入自己的 reader（实现 read/regions）还能离线
   与敌人监控默认 27271 互不干扰；`TcpChannel(port=...)` 为可参数化端口，
   半死恢复时只杀本端口 nc（`_kill_own_nc`），`_push_memsrv` 二进制变更仍会
   全杀重建（双通道各自自愈）。
-- **缓存路径冻结兼容**：`rng_service.CACHE_FILE` 在 frozen 下指向 exe 同目录
-  （否则指向 _MEIPASS 临时目录每次启动丢失）。
+- **缓存路径冻结兼容**：`rng_service.CACHE_FILE` 由 `storage_paths.data_root()` 解析，
+  地址缓存保存至数据目录下的 `cache/ak_rng_cache.json`。
 - **导入方式**：ak_live_rng 是扁平模块（无包），desktop_app 将
   `tools/ak_live_rng` 加入 sys.path 后 `from rng_service import RngService`；
   打包时 tools/ 整体作数据文件内嵌，无需额外 hidden-import。
@@ -527,7 +533,7 @@ RngService` 即可，注入自己的 reader（实现 read/regions）还能离线
   设备侧扫描吞吐 ~300-600 MB/s：1.9GB gc 分区 ~2s，3.7GB 全 rw ~12s；
   对比 adb forward TCP 直读 ~16-23 MB/s（全 rw ~4min）。
 - 静态链定位全程 ~15s（rw 全扫：字符串 ~4s + klass 指针回扫 ~11s + 少量校验读；
-  设备繁忙时扫描吞吐可能腰斩）。定位成功后地址写入 `ak_rng_cache.pkl`，
+  设备繁忙时扫描吞吐可能腰斩）。定位成功后地址写入 `cache/ak_rng_cache.json`，
   下次启动经三重校验（klass 名 / SeedArray 指针 / 游标范围）命中则免扫描，
   游戏重启自动失效（已现网验证缓存命中与 tracker 实时预测）。
 - 扫描命中后的批量校验（数组 klass 指针预筛 + 内容读回）必须走 `read_many`
