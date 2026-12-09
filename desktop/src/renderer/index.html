@@ -131,42 +131,9 @@
                     <div class="stage-simulator-toolbar simulator-follow-line">
                       <label class="check"><input type="checkbox" role="switch" data-simulator-follow>跟随实况</label>
                     </div>
-                    <div class="stage-simulator-options" data-simulator-options hidden>
-                      <div class="stage-simulator-toolbar">
-                        <label data-simulator-mode-field hidden>演算模式 <select data-simulator-mode>
-                          <option value="wave_normal">普通波次</option><option value="wave_summons">额外召唤</option>
-                        </select></label>
-                        <label data-simulator-variant-field hidden>作战 <select data-simulator-variant disabled>
-                          <option value="normal">普通作战</option><option value="elite">紧急作战</option>
-                        </select></label>
-                        <label data-simulator-phase-field hidden>地图阶段 <select data-simulator-phase></select></label>
-                        <label data-simulator-branch-field hidden>召唤分支 <select data-simulator-branch></select></label>
-                        <label data-simulator-branch-phase-field hidden>召唤阶段 <select data-simulator-branch-phase></select></label>
-                      </div>
-                      <div data-simulator-normal>
-                        <div class="stage-simulator-toolbar stage-simulator-choices" data-simulator-choices aria-label="主题条件"></div>
-                        <div class="stage-simulator-toolbar">
-                          <label>随机组 <select data-simulator-order>
-                            <option value="predefined">预定义</option><option value="custom">自选</option>
-                          </select></label>
-                          <label data-simulator-count-field>敌人数量 <select data-simulator-count></select></label>
-                          <label data-simulator-permutation-field>敌人排列 <select data-simulator-permutation></select></label>
-                          <span data-simulator-trap-order>装置随机排列</span>
-                          <span data-simulator-random-note hidden>使用随机排列</span>
-                        </div>
-                        <div class="stage-simulator-toolbar stage-simulator-choices" data-simulator-bonus aria-label="奖励敌人"></div>
-                        <div data-simulator-custom hidden></div>
-                      </div>
-                      <div class="stage-simulator-toolbar stage-simulator-display" role="group" aria-label="播放显示">
-                        <label><input type="checkbox" data-simulator-display="showAllRange">攻击范围</label>
-                        <label><input type="checkbox" data-simulator-display="showAllTimers">待机倒数</label>
-                        <label><input type="checkbox" data-simulator-display="showMovementSpeedBuffIcon" checked>移速图标</label>
-                        <label><input type="checkbox" data-simulator-display="showSpawnTime" checked>出怪顺序</label>
-                        <label><input type="checkbox" data-simulator-display="lockCamera" checked>锁定镜头</label>
-                        <button type="button" class="button" data-simulator-fit>调整尺寸</button>
-                        <label class="stage-simulator-zoom">缩放 <input type="range" data-simulator-zoom min="0.5" max="1.5" step="0.05" value="1">
-                          <output data-simulator-zoom-value>1.00×</output></label>
-                      </div>
+                    <div class="stage-simulator-toolbar stage-simulator-camera" data-simulator-camera hidden>
+                      <label class="stage-simulator-zoom">缩放 <input type="range" data-simulator-zoom min="0.5" max="1.5" step="0.05" value="1">
+                        <output data-simulator-zoom-value>1.00×</output></label>
                     </div>
                     <div class="stage-simulator-playbar">
                       <div class="stage-simulator-hud">
@@ -188,12 +155,18 @@
                             <rect x="14" y="3.5" width="5" height="17" rx="1"/>
                           </svg>
                         </span>
+                        <div class="stage-simulator-ended" data-simulator-ended hidden><strong>演算结束</strong></div>
                       </div>
+                      <aside class="stage-simulator-summons" data-simulator-summons aria-labelledby="simulator-summons-title" hidden>
+                        <h4 id="simulator-summons-title">额外召唤列表</h4>
+                        <div data-simulator-summon-groups></div>
+                      </aside>
                     </div>
                     <div class="stage-simulator-tools" data-simulator-tools hidden>
                       <button type="button" class="button" data-simulator-token aria-label="路障" aria-pressed="false" aria-keyshortcuts="R Escape">
-                        <img data-simulator-icon="icon_profession_token" alt="">
+                        <img src="/resources/images/simulator/trap_001_crate.webp" alt="">
                         路障 <span class="stage-simulator-stock" data-simulator-token-count>0</span>
+                        <span class="stage-simulator-cooldown-ring" data-simulator-cooldown-ring aria-hidden="true" hidden></span>
                       </button>
                       <span data-simulator-token-cost hidden></span>
                       <output data-simulator-token-cooldown aria-live="off" hidden></output>
@@ -202,10 +175,62 @@
                     <div class="stage-simulator-controls">
                       <div class="stage-simulator-progress" data-simulator-progress>
                         <input type="range" data-simulator-time aria-label="播放进度" min="0" max="0" step="0.1" value="0" disabled>
+                        <output class="stage-simulator-seek-hover" data-simulator-seek-hover aria-hidden="true" hidden></output>
                         <div class="stage-simulator-markers" data-simulator-markers></div>
                       </div>
                       <output data-simulator-clock>0:00 / —</output>
                       <span class="stage-simulator-seek-status" role="status" data-simulator-seek-state hidden></span>
+                    </div>
+                    <div class="stage-simulator-options" data-simulator-options hidden>
+                      <div class="stage-simulator-settings">
+                        <div class="stage-simulator-setting" data-simulator-mode-field hidden>
+                          <span id="simulator-mode-label">演算模式</span>
+                          <select data-simulator-mode hidden><option value="wave_normal">普通波次</option><option value="wave_summons">额外召唤</option></select>
+                          <div class="stage-simulator-segments" data-simulator-segments="mode" role="group" aria-labelledby="simulator-mode-label"></div>
+                        </div>
+                        <div class="stage-simulator-setting" data-simulator-variant-field hidden>
+                          <span id="simulator-variant-label">作战</span>
+                          <select data-simulator-variant hidden disabled><option value="normal">普通作战</option><option value="elite">紧急作战</option></select>
+                          <div class="stage-simulator-segments" data-simulator-segments="variant" role="group" aria-labelledby="simulator-variant-label"></div>
+                        </div>
+                        <label class="stage-simulator-setting" data-simulator-phase-field hidden><span>地图阶段</span><select data-simulator-phase></select></label>
+                        <div class="stage-simulator-settings" data-simulator-normal>
+                          <div class="stage-simulator-setting" data-simulator-choices-field hidden>
+                            <span id="simulator-theme-label">主题条件</span>
+                            <div class="stage-simulator-choices" data-simulator-choices role="group" aria-labelledby="simulator-theme-label"></div>
+                          </div>
+                          <div class="stage-simulator-setting">
+                            <span id="simulator-order-label">随机组</span>
+                            <select data-simulator-order hidden><option value="predefined">预定义</option><option value="custom">自选</option></select>
+                            <div class="stage-simulator-segments" data-simulator-segments="order" role="group" aria-labelledby="simulator-order-label"></div>
+                          </div>
+                          <div class="stage-simulator-setting" data-simulator-bonus-field hidden>
+                            <span id="simulator-bonus-label">奖励敌人</span>
+                            <div class="stage-simulator-choices" data-simulator-bonus role="group" aria-labelledby="simulator-bonus-label"></div>
+                          </div>
+                          <div class="stage-simulator-setting" data-simulator-count-field>
+                            <span id="simulator-count-label">敌人数量</span>
+                            <select data-simulator-count hidden></select>
+                            <div class="stage-simulator-segments stage-simulator-numeric" data-simulator-segments="count" role="group" aria-labelledby="simulator-count-label"></div>
+                          </div>
+                          <div class="stage-simulator-setting" data-simulator-permutation-field>
+                            <span id="simulator-permutation-label">敌人排列</span>
+                            <select data-simulator-permutation hidden></select>
+                            <div class="stage-simulator-segments stage-simulator-numeric" data-simulator-segments="permutation" role="group" aria-labelledby="simulator-permutation-label"></div>
+                          </div>
+                          <div class="stage-simulator-setting" data-simulator-trap-order><span>装置排列</span><span>随机</span></div>
+                          <div class="stage-simulator-setting" data-simulator-random-note hidden><span>敌人排列</span><span>当前配置使用随机排列</span></div>
+                          <div data-simulator-custom hidden></div>
+                        </div>
+                      </div>
+                      <div class="stage-simulator-toolbar stage-simulator-display" role="group" aria-label="播放显示">
+                        <label class="check"><input type="checkbox" role="switch" data-simulator-display="showAllRange"><span aria-hidden="true">🎯</span>攻击范围</label>
+                        <label class="check"><input type="checkbox" role="switch" data-simulator-display="showAllTimers"><span aria-hidden="true">🕓</span>待机倒数</label>
+                        <label class="check"><input type="checkbox" role="switch" data-simulator-display="showMovementSpeedBuffIcon" checked><img class="stage-simulator-setting-icon" src="/resources/images/simulator/enemy_movespeed_buff.webp" alt="">移速图标</label>
+                        <label class="check"><input type="checkbox" role="switch" data-simulator-display="showSpawnTime" checked>出怪顺序</label>
+                        <label class="check"><input type="checkbox" role="switch" data-simulator-display="lockCamera" checked><span aria-hidden="true">🎥</span>锁定镜头</label>
+                        <button type="button" class="button" data-simulator-fit>调整尺寸</button>
+                      </div>
                     </div>
                     <p class="stage-simulator-status" role="status" data-simulator-status>请选择关卡</p>
                   </section>

@@ -3,6 +3,10 @@ import {preference, reportDiagnostic, requestJson} from '../api/diagnostics.mjs'
 const toggles = {
   deploymentFollow: ['breeze.roguelike.follow.deployment', 'on', 'off', true],
   simulatorFollow: ['breeze.roguelike.follow.simulator', 'on', 'off', true],
+  simulatorShowRange: [null, null, null, false],
+  simulatorShowTimers: [null, null, null, false],
+  simulatorShowSpeedIcon: [null, null, null, true],
+  simulatorShowTimeline: [null, null, null, true],
   preparationReminder: ['garrison.preparationReminder', 'true', 'false', false],
 };
 const endpoint = '/api/ui/workbench-toggles';
@@ -16,6 +20,7 @@ let saves = Promise.resolve();
 export async function loadWorkbenchToggles() {
   const legacy = {};
   for (const [name, [key, on, off]] of Object.entries(toggles)) {
+    if (key === null) continue;
     const value = preference(() => localStorage.getItem(key), null);
     if (value === on || value === off) legacy[name] = value === on;
   }

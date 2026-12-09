@@ -75,6 +75,51 @@ def manifest(simulation, levels, revision):
 
 
 class StageSimulatorResourceTests(unittest.TestCase):
+    def test_bundled_summon_actions_resolve_their_stage_resources(self):
+        path = Path(__file__).resolve().parents[1] / 'resources' / PACK_PATH
+        with ZipFile(path) as pack:
+            manifest = json.loads(pack.read('manifest.json'))
+            templates = json.loads(pack.read('tables/enemy_database.json'))
+            traps = json.loads(pack.read('tables/traps.json'))
+            parsed = {}
+            scene = None
+            missing_placements = set()
+            for entry in manifest['stages']:
+                file = entry['file']
+                if file not in parsed:
+                    group = json.loads(pack.read(f'stages/{file}'))
+                    parsed[file] = group.get('data', [group])
+                config = parsed[file][entry['row']]
+                if config.get('previewOnly') or not config.get('branches'):
+                    continue
+                level = config['levelId']
+                if level == 'level_rogue6_b-5-b':
+                    scene = config
+                enemies = {enemy['id']: enemy['prefabKey'] for enemy in config.get('enemies', [])}
+                placed = {alias: trap['key'] for trap in config.get('traps', []) for alias in (trap['alias'], trap['key'])}
+                routes = config.get('extra_routes') or []
+                for branch, definition in config['branches'].items():
+                    for phase in definition['phases']:
+                        for action in phase['actions']:
+                            key = action['key']
+                            if not key:
+                                continue
+                            label = (level, branch, key)
+                            if action['actionType'] == 'SPAWN':
+                                self.assertIn(enemies.get(key), templates, label)
+                                self.assertLess(action['routeIndex'], len(routes), label)
+                                self.assertGreaterEqual(action['routeIndex'], 0, label)
+                            elif action['actionType'] == 'ACTIVATE_PREDEFINED':
+                                if key not in placed:
+                                    missing_placements.add(label)
+                                else:
+                                    self.assertIn(placed[key], traps, label)
+            # The pinned upstream declares this action without a predefined placement.
+            self.assertLessEqual(missing_placements, {('level_rogue2_b-10', 'frosts', 'trap_010_frosts#1')})
+            self.assertIsNotNone(scene)
+            self.assertEqual(len(scene['branches']['boss_summon']['phases']), 6)
+            self.assertEqual(len(scene['branches']['boss_trap']['phases']), 3)
+
     def test_invalid_duplicate_stays_out_of_the_equivalent_choices(self):
         entries = [
             {'id': STAGE, 'levelId': LEAF, 'file': f'{LEAF}.json', 'row': 0},

@@ -13,6 +13,7 @@
 .enemy-preview-layout[data-expanded-panel="preview"] .enemy-preview-side .table-scroll { max-height:70vh; }
 .stage-simulator {
   grid-area: simulator;
+  container-type: inline-size;
   min-width: 0;
   border: 1px solid var(--control-rule,var(--line));
   border-radius: 7px;
@@ -26,7 +27,7 @@
   align-items: center;
   gap: 6px;
 }
-.stage-simulator-toolbar select {
+.stage-simulator :is(.stage-simulator-toolbar,.stage-simulator-setting) select {
   min-width: 0;
   max-width: 100%;
   color: var(--control-ink,var(--ink));
@@ -37,23 +38,65 @@
 }
 .stage-simulator-options { margin-top: 8px; }
 .simulator-follow-line { justify-content: flex-end; margin-block: 5px 0; }
-.stage-simulator:has([data-simulator-options]:not([hidden])) .simulator-follow-line {
-  float: inline-end;
-  position: relative;
-  z-index: 1;
+.stage-simulator-settings {
+  --simulator-label-width: clamp(4.6rem, 20%, 7rem);
+  border-block-start: 1px solid var(--control-rule,var(--line));
 }
-.stage-simulator:has([data-simulator-follow]) [data-simulator-options] > .stage-simulator-toolbar:first-child {
-  padding-inline-end: 6.2em;
+.stage-simulator-settings > .stage-simulator-settings { border: none; }
+.stage-simulator-setting {
+  display: grid;
+  grid-template-columns: var(--simulator-label-width) minmax(0,1fr);
+  min-height: 2.5rem;
+  border-block-end: 1px solid var(--control-rule,var(--line));
 }
-.stage-simulator-options .stage-simulator-toolbar { margin-bottom: 6px; }
+.stage-simulator-setting > :first-child {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  background: var(--control-paper);
+  border-inline-end: 1px solid var(--control-rule,var(--line));
+  font-weight: 600;
+}
+.stage-simulator-setting > :first-child img { width: 18px; height: 18px; object-fit: contain; }
+.stage-simulator-setting > span:nth-child(2) { align-self: center; padding: 5px 8px; }
+.stage-simulator-setting > select:not([hidden]) { margin: 4px 5px; }
+.stage-simulator-segments {
+  display: flex;
+  min-width: 0;
+  gap: 3px;
+  padding: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.stage-simulator-segments .button { flex: 1 0 auto; min-width: 0; margin: 0; }
+.stage-simulator-numeric .button { min-width: 3rem; }
+.stage-simulator-display { margin-block: 10px 6px; }
+.stage-simulator-camera { justify-content: center; }
 .stage-simulator-toolbar label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .stage-simulator-toolbar label[hidden],.stage-simulator [hidden] { display: none; }
 .stage-simulator-display input,.stage-simulator-zoom input { accent-color: var(--control-ink,var(--ink)); }
 .stage-simulator-zoom input { width: clamp(65px, 10vw, 125px); }
 .stage-simulator-zoom output { min-width: 4ch; font-variant-numeric: tabular-nums; }
 .stage-simulator [aria-pressed='true'] { background: var(--control-hover); border-color: var(--control-ink,var(--ink)); }
+.stage-simulator-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,5.7rem),1fr));
+  min-width: 0;
+  gap: 4px;
+  padding: 4px;
+}
 .stage-simulator-choices:empty { display: none; }
-.stage-simulator-choices button { display: inline-flex; align-items: center; gap: 5px; }
+.stage-simulator-choices button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  height: auto;
+  white-space: normal;
+}
 .stage-simulator-choices .button::after {
   content: '';
   width: 6px;
@@ -63,7 +106,7 @@
   border-width: 0 2px 2px 0;
   transform: rotate(45deg) translateY(-2px);
 }
-#stage-simulator .stage-simulator-choices .button[aria-pressed='true'] {
+#stage-simulator :is(.stage-simulator-choices,.stage-simulator-segments) .button[aria-pressed='true'] {
   color: var(--control-selected-ink);
   background: var(--control-selected);
   border-color: var(--control-selected);
@@ -77,6 +120,18 @@
 }
 .stage-simulator-random-wave { margin-bottom: 6px; padding: 4px 6px; }
 .stage-simulator-random-wave > summary { cursor: pointer; }
+.stage-simulator-random-group { margin: 5px 0 8px; }
+.stage-simulator-random-group > div:first-child { font-size: .86em; overflow-wrap: anywhere; }
+.stage-simulator-random-card.button { flex-direction: column; align-items: flex-start; white-space: normal; text-align: start; }
+.stage-simulator-random-card > span { display: inline-flex; gap: 4px; align-items: center; }
+.stage-simulator-random-card > small { font-variant-numeric: tabular-nums; }
+.stage-simulator-segments .button img,.stage-simulator-setting-icon {
+  width: 1.3rem;
+  height: 1.3rem;
+  object-fit: contain;
+  margin-inline-end: .25rem;
+  vertical-align: middle;
+}
 .stage-simulator-playbar { justify-content: flex-end; margin-top: 8px; }
 .stage-simulator-hud { display: flex; flex: 1 1 8rem; flex-wrap: wrap; gap: 4px 8px; font-size: .86em; }
 .stage-simulator-hud span { display: inline-flex; align-items: center; gap: 3px; }
@@ -91,13 +146,25 @@
 .stage-simulator-scene {
   display: grid;
   grid-template-columns: minmax(0,1fr);
+  grid-template-areas: 'frame';
   gap: 6px;
   margin: 8px 0;
 }
 .stage-simulator-scene:has(.stage-simulator-timeline:not([hidden])) {
   grid-template-columns: clamp(78px, 19%, 130px) minmax(0,1fr);
+  grid-template-areas: 'timeline frame';
 }
-.stage-simulator-timeline {
+.stage-simulator-scene:has(.stage-simulator-summons:not([hidden])) {
+  grid-template-columns: minmax(0,1fr) clamp(110px, 24%, 170px);
+  grid-template-areas: 'frame summons';
+}
+.stage-simulator-scene:has(.stage-simulator-timeline:not([hidden])):has(.stage-simulator-summons:not([hidden])) {
+  grid-template-columns: clamp(78px, 18%, 130px) minmax(0,1fr) clamp(110px, 24%, 170px);
+  grid-template-areas: 'timeline frame summons';
+}
+.stage-simulator-timeline { grid-area: timeline; }
+.stage-simulator-summons { grid-area: summons; }
+.stage-simulator-timeline,.stage-simulator-summons {
   position: relative;
   overflow: auto;
   min-height: 0;
@@ -107,6 +174,51 @@
   background: var(--control-paper);
   padding: 5px;
   font-size: .8em;
+}
+.stage-simulator-summons h4,.stage-simulator-summons h5 { margin: 3px 0 5px; font-size: inherit; }
+.stage-simulator-summons section { display: grid; gap: 4px; margin: 0 0 6px; }
+.stage-simulator-summons :is(summary, section > .button) {
+  box-sizing: border-box;
+  width: 100%;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.stage-simulator-summons summary {
+  padding: 4px 5px;
+  border: 1px solid var(--control-rule,var(--line));
+  border-radius: 4px;
+  background: var(--control-paper);
+  cursor: pointer;
+}
+.stage-simulator-summons summary:hover { background: var(--control-hover); }
+.stage-simulator-summons [data-selected] > summary,
+#stage-simulator .stage-simulator-summons .button[aria-pressed='true'] {
+  background: var(--control-selected);
+  color: var(--control-selected-ink);
+}
+.stage-simulator-summons summary:focus-visible {
+  outline: 2px solid var(--control-ink,var(--ink));
+  outline-offset: -2px;
+}
+.stage-simulator-summon-phases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding-block: 4px;
+}
+.stage-simulator-summon-phases .button { min-width: 1.7rem; padding: 3px 4px; }
+.stage-simulator-summons details p { margin: 2px 0 5px; white-space: pre-line; overflow-wrap: anywhere; }
+@container (max-width: 460px) {
+  .stage-simulator-scene:has(.stage-simulator-summons:not([hidden])) {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-areas: 'frame' 'summons';
+  }
+  .stage-simulator-scene:has(.stage-simulator-timeline:not([hidden])):has(.stage-simulator-summons:not([hidden])) {
+    grid-template-columns: clamp(78px, 18%, 130px) minmax(0,1fr);
+    grid-template-areas: 'timeline frame' 'summons summons';
+  }
+  .stage-simulator-summons { contain: none; max-height: 16rem; }
 }
 .stage-simulator-timeline h4 { margin: 3px 0; font-size: inherit; }
 .stage-simulator-timeline ul { margin: 0 0 7px; padding: 0; list-style: none; }
@@ -123,7 +235,7 @@
     linear-gradient(to bottom,var(--control-rule,var(--line)) 1px,transparent 1px);
   background-size: 10% calc(100% / 6);
 }
-.stage-simulator-frame { position: relative; min-width: 0; }
+.stage-simulator-frame { position: relative; grid-area: frame; min-width: 0; }
 .stage-simulator-paused {
   pointer-events: none;
   position: absolute;
@@ -140,6 +252,16 @@
   fill: var(--control-selected-ink,#fff4da);
   stroke: var(--ink,#2c221d);
   stroke-width: 1.75;
+}
+.stage-simulator-ended:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  border-radius: 5px;
+  color: var(--control-selected-ink);
+  background: color-mix(in srgb, var(--ink) 55%, transparent);
 }
 .stage-simulator-viewport canvas {
   display: block;
@@ -158,9 +280,33 @@
 }
 .stage-simulator-stock,.stage-simulator-seek-status { font-variant-numeric: tabular-nums; }
 .stage-simulator-stock::before { content: '×'; }
+.stage-simulator-tools [data-simulator-token] { position: relative; }
+.stage-simulator-cooldown-ring:not([hidden]) {
+  position: absolute;
+  inset: 50% auto auto 4px;
+  width: 23px;
+  aspect-ratio: 1;
+  transform: translateY(-50%);
+  pointer-events: none;
+  border-radius: 50%;
+  background: conic-gradient(var(--control-selected) var(--cooldown), transparent 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), black calc(100% - 1px));
+}
 .stage-simulator-seek-status { font-size: .85em; }
 .stage-simulator-controls [type=range] { flex: 1 1 6rem; min-width: 3rem; accent-color: var(--control-ink,var(--ink)); }
 .stage-simulator-progress { position: relative; display: flex; flex: 1 1 10rem; min-width: 0; }
+.stage-simulator-seek-hover {
+  position: absolute;
+  bottom: 100%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 1;
+  border: 1px solid var(--control-rule,var(--line));
+  border-radius: 4px;
+  background: var(--control-paper);
+  color: var(--ink);
+  padding: 1px 5px;
+}
 .stage-simulator-markers { position: absolute; inset: auto 8px 100%; height: 14px; pointer-events: none; }
 .stage-simulator-markers button {
   position: absolute;

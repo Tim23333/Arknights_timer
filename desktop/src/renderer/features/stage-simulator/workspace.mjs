@@ -23,6 +23,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
   const clock = find('clock'), status = find('status');
   const tools = find('tools'), token = find('token'), stock = find('token-count');
   const cost = find('token-cost'), cooldown = find('token-cooldown'), tokenHint = find('token-hint');
+  const ring = find('cooldown-ring'), ended = find('ended'), seekHover = find('seek-hover');
   const seekStatus = find('seek-state');
   const speed = find('speed'), progress = find('progress'), paused = find('paused');
   const hud = ['count','wave-time','cost'].map(name => find('hud-' + name));
@@ -83,7 +84,9 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
     cost.hidden = !Number.isFinite(card.cost);
     if (!cost.hidden) write(cost, `费用 ${card.cost}`);
     cooldown.hidden = !(card.cooldownRemaining > 0);
-    if (!cooldown.hidden) write(cooldown, `冷却 ${Math.ceil(card.cooldownRemaining)} 秒`);
+    ring.hidden = cooldown.hidden || !(card.cooldownDuration > 0);
+    if (!cooldown.hidden) write(cooldown, `冷却 ${card.cooldownRemaining.toFixed(1)} 秒`);
+    if (!ring.hidden) ring.style.setProperty('--cooldown', Math.min(100, card.cooldownRemaining / card.cooldownDuration * 100) + '%');
     write(tokenHint, card.selected ? '点击可放置格子部署路障。点击已放置的路障可显示移除按钮。' :
       '点击已放置的路障可显示移除按钮。');
   }
@@ -99,6 +102,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
     progress.hidden = summons;
     const seekDisabled = summons || !hasDuration || Boolean(state?.pending);
     if (seek.disabled !== seekDisabled) seek.disabled = seekDisabled;
+    if (seekDisabled) seekHover.hidden = true;
     if (!dragging) seek.value = String(state?.target ?? elapsed);
     const elapsedLabel = !playback && active ? '—' : timeLabel(elapsed);
     write(clock, summons ? elapsedLabel : `${elapsedLabel} / ${hasDuration ? timeLabel(duration) : '—'}`);
@@ -106,14 +110,14 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
     if (!seekStatus.hidden) write(seekStatus,state.pending ? '正在计算播放进度…' : state.rebuilding ? '正在重建所选时刻…'
       : state.failed ? '暂时无法恢复该时刻' : '此关卡暂无法预计算进度');
     showTokenControls();
-    const data = playback?.view.timeline;
-    const count = !Array.isArray(data) ? data?.count : null;
+    const count = playback?.view.enemyCount;
     const values = [Number.isFinite(count) ? count : null, playback ? timeLabel(playback.waveTime) : null, playback?.cost];
     hud.forEach((output,index) => {
       output.parentElement.hidden = values[index] == null;
       if (!output.parentElement.hidden) write(output,String(values[index]));
     });
-    paused.hidden = elapsed <= 0 || playback.playing || playback.ended;
+    paused.hidden = !playback || elapsed <= 0 || playback.playing || playback.ended;
+    ended.hidden = !playback?.ended;
     write(speed, `${playback?.speed ?? 1}×`);
     controls.drawProgress(playback);
   }
@@ -122,6 +126,16 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
     playback?.frameAt(time);
     showTime();
   }
+
+  progress.addEventListener('pointermove', event => {
+    if (seek.disabled || event.pointerType === 'touch') return;
+    const {left, width} = progress.getBoundingClientRect();
+    const fraction = Math.max(0, Math.min(1, (event.clientX - left) / width));
+    write(seekHover, timeLabel(fraction * Number(seek.max)));
+    seekHover.style.left = fraction * 100 + '%';
+    seekHover.hidden = false;
+  });
+  progress.addEventListener('pointerleave', () => { seekHover.hidden = true; });
 
   function pause() {
     if (animation) view.cancelAnimationFrame(animation);
@@ -141,6 +155,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
   function changeScenario(method, ...args) {
     if (!playback) return;
     const scope = feedback?.scope?.();
+    const continuePlaying = method === 'setBranch' && playback.playing;
     pause();
     try {
       playback.changeScenario(method, ...args);
@@ -151,6 +166,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
       status.textContent = follow.checked ? '' : listing?.compatibility === 'deployment-tile-layout-match'
         ? '离线参考 · 地块布局已与部署包核对' : '离线参考 · Tomimi';
       feedback?.recovered('模拟条件更新失败',scope);
+      if (continuePlaying) start();
     } catch (error) {
       status.textContent = failureText(error,'无法应用当前演算条件');
       feedback?.fail('模拟条件更新失败','ui.action_failed',error,scope);

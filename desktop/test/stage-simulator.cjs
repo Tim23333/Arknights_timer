@@ -419,12 +419,24 @@ async function verifySimulatorControls(page, panel) {
   await requireNativeScene(page, {frustum:'855'});
 }
 
+async function selectScenarioOption(select, value) {
+  const segments = select.locator('xpath=../div[@data-simulator-segments]');
+  if (await segments.count()) {
+    const label = await select.locator('option').evaluateAll((options,target) =>
+      options.find(option => option.value === target)?.text,value);
+    assert.ok(label, 'the scenario option has a visible label');
+    const button = segments.getByRole('button',{name:label,exact:true});
+    await button.click();
+    assert.equal(await button.getAttribute('aria-pressed'), 'true');
+  } else await select.selectOption(value);
+}
+
 async function chooseNext(select, initial = null) {
   const previous = await select.inputValue();
   const options = await select.locator('option:not(:disabled)').evaluateAll(nodes => nodes.map(node => node.value));
   const next = options.find(value => value !== previous && value !== initial);
   assert.notEqual(next, undefined, 'the stage should offer another selectable option');
-  await select.selectOption(next);
+  await selectScenarioOption(select,next);
   assert.equal(await select.inputValue(), next);
   return previous;
 }
@@ -462,16 +474,26 @@ async function verifySpawnOptions(page, panel, initialCanvas) {
   assert.ok(firstPermutation);
   await chooseNext(permutations);
   assert.notEqual(await revision(), firstPermutation);
-  await counts.selectOption(originalCount);
+  await selectScenarioOption(counts,originalCount);
 
-  await order.selectOption('custom');
+  await selectScenarioOption(order,'custom');
   await custom.waitFor();
-  const group = custom.locator('details[open] [data-simulator-custom-group]').first();
-  const originalChoice = await chooseNext(group);
-  const firstChoice = await revision();
-  await chooseNext(group, originalChoice);
-  assert.notEqual(await revision(), firstChoice);
-  await order.selectOption('predefined');
+  const group = custom.locator('details[open]').getByRole('group').first();
+  const choices = group.locator('[data-simulator-custom-choice]');
+  await choices.first().waitFor();
+  const pressedStates = await choices.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-pressed')));
+  const originalChoice = pressedStates.indexOf('true');
+  const nextChoice = pressedStates.indexOf('false');
+  assert.ok(originalChoice >= 0 && nextChoice >= 0, 'the random group should have an active card and an alternative');
+  const beforeCustomChoice = await revision();
+  await choices.nth(nextChoice).click();
+  assert.equal(await choices.nth(nextChoice).getAttribute('aria-pressed'), 'true');
+  const firstChoiceRevision = await revision();
+  assert.notEqual(firstChoiceRevision, beforeCustomChoice);
+  await choices.nth(originalChoice).click();
+  assert.equal(await choices.nth(originalChoice).getAttribute('aria-pressed'), 'true');
+  assert.notEqual(await revision(), firstChoiceRevision);
+  await selectScenarioOption(order,'predefined');
   assert.equal(await custom.isVisible(), false);
 }
 
@@ -488,27 +510,26 @@ async function verifyProgressMarker(page, panel, enemyName) {
 
 async function verifySummonMode(page, panel, canvas, initialCanvas) {
   const mode = panel.locator('[data-simulator-mode]');
-  const branch = panel.locator('[data-simulator-branch]');
+  const summons = panel.getByRole('complementary',{name:'额外召唤列表'});
   assert.equal(await mode.inputValue(), 'wave_normal');
-  await mode.selectOption('wave_summons');
+  await selectScenarioOption(mode,'wave_summons');
   await requireNativeScene(page, {runtimeMode:'wave_summons'});
-  await branch.waitFor();
-  await branch.selectOption('shsbox_1');
+  await summons.waitFor();
+  await summons.locator('[data-simulator-summon-branch="shsbox_1"][data-simulator-summon-phase="-1"]').click();
   await panel.getByRole('button', {name:'播放', exact:true}).click();
   const summon = await requireRenderedScene(page, canvas, {keys:['enemy_2152_shezlc']});
   assert.ok(!summon.spineKeys.includes('enemy_1024_mortar'));
   await panel.getByRole('button', {name:'暂停'}).click();
-  await mode.selectOption('wave_normal');
+  await selectScenarioOption(mode,'wave_normal');
   await requireNativeScene(page, {runtimeMode:'wave_normal'});
-  assert.equal(await branch.isVisible(), false);
+  assert.equal(await summons.isVisible(), false);
   assert.ok(await initialCanvas.evaluate(node => node === document.querySelector('#stage-simulator .stage-simulator-canvas')));
 }
 
 async function verifySimulatorPhases(page, panel, canvas, initialCanvas) {
   const phase = panel.locator('[data-simulator-phase]');
   const mode = panel.locator('[data-simulator-mode]');
-  const branch = panel.locator('[data-simulator-branch]');
-  const branchPhase = panel.locator('[data-simulator-branch-phase]');
+  const branch = panel.locator('[data-simulator-summon-group="skzjkl_m1_summon_enemy"]');
   const play = panel.getByRole('button', {name:'播放', exact:true});
   const pause = panel.getByRole('button', {name:'暂停'});
   assert.deepEqual(await phase.locator('option').evaluateAll(nodes => nodes.map(node => node.value)), ['0','1']);
@@ -520,10 +541,11 @@ async function verifySimulatorPhases(page, panel, canvas, initialCanvas) {
   await phase.selectOption('0');
   await requireNativeScene(page, {stagePhase:'0', cameraX:'-600.00'});
 
-  await mode.selectOption('wave_summons');
-  await branch.selectOption('skzjkl_m1_summon_enemy');
-  assert.deepEqual(await branchPhase.locator('option').evaluateAll(nodes => nodes.map(node => node.value)), ['0','1','2']);
-  await branchPhase.selectOption('1');
+  await selectScenarioOption(mode,'wave_summons');
+  await branch.locator('summary').click();
+  const branchPhases = branch.locator('[data-simulator-summon-phase]');
+  assert.deepEqual(await branchPhases.evaluateAll(nodes => nodes.map(node => node.dataset.simulatorSummonPhase)), ['0','1','2']);
+  await branchPhases.nth(1).click();
   await play.click();
   await requireRenderedScene(page, canvas, {keys:['enemy_1209_sfden_2','enemy_1128_spmage_2']});
   await pause.click();
@@ -868,7 +890,7 @@ test('Electron controls and renders original stage playback with offline WebGL a
 
     await seekTo(slider, 4);
     await requireNativeScene(page, {simulationTime:'4.000'});
-    await variant.selectOption('elite');
+    await selectScenarioOption(variant,'elite');
     await requireNativeScene(page, {simulationTime:'0.000', frustum:'855'});
     assert.ok(await initialCanvas.evaluate(node => node === document.querySelector('#stage-simulator .stage-simulator-canvas')),
       'ordinary and elite must reuse the same canvas for one stage');

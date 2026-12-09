@@ -19,7 +19,10 @@ _TABLE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _MAX_TABLES = 256
 _MAX_COLUMNS = 2048
 _MAX_FILE_BYTES = 2 * 1024 * 1024
-_TOGGLES = frozenset({"deploymentFollow", "simulatorFollow", "preparationReminder"})
+_TOGGLES = frozenset({
+    "deploymentFollow", "simulatorFollow", "preparationReminder", "simulatorShowRange",
+    "simulatorShowTimers", "simulatorShowSpeedIcon", "simulatorShowTimeline",
+})
 
 
 def _validate_toggles(values):

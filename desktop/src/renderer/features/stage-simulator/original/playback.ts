@@ -71,6 +71,7 @@ function watchRender(host: HTMLElement, game: Game) {
       drawCalls: String(renderer.info.render.calls), spineActive: String(spine.length),
       spineKeys: spine.map(enemy => enemy.key).join(','), spinePose: bones.join(';'),
       glbActive: String(glb.length), glbKeys: glb.map(trap => trap.key).join(','),
+      trapKeys: traps.filter(trap => visibleInScene(trap.meshGroup,scene)).map(trap => trap.key).join(','),
       tokenCount: String(runtime.tokenCard?.count ?? 0), tokenSelected: String(runtime.tokenCard?.selected ?? false),
       tokenCooldown: runtime.tokenCooldownRemaining.toFixed(3), tokenHoverTile: hoverTile,
       tokenHoverValid: hoverTile ? String(hover.userData.rollOverCanPlace) : '',

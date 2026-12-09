@@ -1,9 +1,15 @@
 import {resourceUrl, withResourceCatalog} from '../../shared/resources/catalog.mjs';
 import {reportDiagnostic} from '../../shared/api/diagnostics.mjs';
 import {stageAssetRoot} from './stageMatch.mjs';
+import {bindWorkbenchToggle} from '../../shared/components/workbenchToggles.mjs';
+import {createSummonPanel} from './summonPanel.mjs';
 
 const enemyIcon = id => `images/enemy_icons/${id}.webp`;
 const trapIcon = id => `images/chara_icons/${id}.webp`;
+const variantIcons = {
+  normal: ['combat_icon','icon_battle_normal'],
+  elite: ['emergency_icon','icon_battle_elite'],
+};
 
 export function timeLabel(seconds) {
   return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
@@ -16,16 +22,66 @@ export function createSimulatorControls(panel, {getPlayback, changeScenario, see
   const iconCatalog = new Map();
   let iconPaths = new Set(), assetRoot = stageAssetRoot(), iconRequest;
   let currentView, timelineRows = [], activeRow, markerSource;
+  let timelineWave, timelineAnchors = [];
   let shared = false, lockedVariant = false;
   const customOpened = new Set();
-  const focusName = {mode:'演算模式', variant:'模拟作战变体', phase:'地图阶段', branch:'召唤分支',
-    'branch-phase':'召唤阶段', order:'随机组', count:'敌人数量', permutation:'敌人排列'};
+  const focusName = {mode:'演算模式', variant:'模拟作战变体', phase:'地图阶段',
+    order:'随机组', count:'敌人数量', permutation:'敌人排列'};
   for (const [key,label] of Object.entries(focusName)) find(key).setAttribute('aria-label',label);
+  const segments = [...panel.querySelectorAll('[data-simulator-segments]')].map(group => {
+    const input = find(group.dataset.simulatorSegments);
+    group.addEventListener('click',event => {
+      const button = event.target.closest('button');
+      if (!button || button.disabled || input.value === button.value) return;
+      input.value = button.value;
+      input.dispatchEvent(new doc.defaultView.Event('change',{bubbles:true}));
+    });
+    return {group,input};
+  });
+  const summonsPanel = createSummonPanel(find('summons'), (branch, phase) => changeScenario('setBranch',branch,phase));
 
   function create(tag, text) {
     const element = doc.createElement(tag);
     if (text) element.textContent = text;
     return element;
+  }
+
+  function syncSegments(group,input) {
+    const options = [...input.options];
+    const previous = [...group.children];
+    if (previous.length !== options.length || previous.some((button,index) =>
+      button.value !== options[index].value || button.textContent !== options[index].text)) {
+      const focus = group.contains(doc.activeElement) ? doc.activeElement.value : null;
+      group.replaceChildren(...options.map(option => {
+        const button = create('button',option.text);
+        button.type = 'button';
+        button.className = 'button';
+        button.value = option.value;
+        return button;
+      }));
+      if (focus !== null) {
+        const buttons = [...group.children];
+        const replacement = buttons.find(button => button.value === focus) ?? buttons.find(button => button.value === input.value);
+        replacement?.focus({preventScroll:true});
+      }
+    }
+    for (const button of group.children) {
+      if (input === find('variant')) {
+        const [standard, black] = variantIcons[button.value];
+        const relic = button.value === 'elite' && currentView.eliteRelic;
+        const path = (relic && source(relic)) ||
+          `/resources/images/simulator/${currentView.blackTheme ? black : standard}.webp`;
+        let art = button.querySelector('img');
+        if (!art) {
+          art = create('img');
+          art.alt = '';
+          button.prepend(art);
+        }
+        if (art.getAttribute('src') !== path) art.src = path;
+      }
+      button.setAttribute('aria-pressed',String(button.value === input.value));
+      button.disabled = input.disabled;
+    }
   }
 
   function select(name, items, selected) {
@@ -80,7 +136,7 @@ export function createSimulatorControls(panel, {getPlayback, changeScenario, see
 
   function customGroups(view) {
     const body = find('custom');
-    const focused = doc.activeElement?.dataset.simulatorCustomGroup;
+    const focused = doc.activeElement?.dataset.simulatorCustomChoice;
     body.hidden = view.order !== 'custom';
     if (body.hidden) return;
     body.replaceChildren(...view.customWaves.map(wave => {
@@ -98,31 +154,36 @@ export function createSimulatorControls(panel, {getPlayback, changeScenario, see
         section.append(create('strong', `片段 ${fragment.part + 1}`));
         for (const group of fragment.groups) {
           const row = create('div');
-          row.className = 'stage-simulator-toolbar';
-          const label = create('label', group.group);
-          const control = create('select');
-          control.dataset.simulatorCustomGroup = `${fragment.key}:${group.group}`;
-          control.setAttribute('aria-label', `片段 ${fragment.part + 1} 随机组 ${group.group}`);
-          const options = ['随机', ...group.choices.map(choice => {
-            const names = choice.actions.map(action => action.type === 'EMPTY' ? '空位' :
-              `${action.name}${action.count > 1 ? ` ×${action.count}` : ''}`);
-            return `${names.join('、') || '空位'}${Number.isFinite(choice.chance) ? `（${choice.chance}%）` : ''}`;
-          })];
-          control.replaceChildren(...options.map((name, index) => {
-            const option = create('option', name);
-            option.value = String(index - 1);
-            return option;
-          }));
-          control.value = String(group.selected);
-          control.addEventListener('change', () => changeScenario('selectCustom', fragment.key, group.group, Number(control.value)));
-          label.append(control);
-          row.append(label);
-          for (const entity of group.choices[group.selected]?.actions ?? []) {
-            const art = image(entity.key, entity.name);
-            if (art) row.append(art);
+          row.className = 'stage-simulator-random-group';
+          row.setAttribute('role','group');
+          row.setAttribute('aria-label', `片段 ${fragment.part + 1} 随机组 ${group.group}`);
+          const label = create('div', group.group);
+          const cards = create('div');
+          cards.className = 'stage-simulator-choices';
+          row.append(label,cards);
+          for (const [offset, option] of [null, ...group.choices].entries()) {
+            const index = offset - 1;
+            const button = create('button');
+            button.type = 'button';
+            button.className = 'button stage-simulator-random-card';
+            button.dataset.simulatorCustomChoice = JSON.stringify([fragment.key,group.group,index]);
+            button.setAttribute('aria-pressed', String(group.selected === index));
+            for (const action of option?.actions ?? []) {
+              const item = create('span', action.type === 'EMPTY' ? '空位' :
+                `${action.name}${action.count > 1 ? ` ×${action.count}` : ''}`);
+              const art = action.type !== 'EMPTY' && image(action.key, '');
+              if (art) item.prepend(art);
+              button.append(item);
+            }
+            if (!button.childElementCount) button.append(option ? '空位' : '随机');
+            if (Number.isFinite(option?.chance)) button.append(create('small', `${option.chance}%`));
+            button.addEventListener('click', () => {
+              if (index !== group.selected) changeScenario('selectCustom', fragment.key, group.group, index);
+            });
+            cards.append(button);
+            if (focused === button.dataset.simulatorCustomChoice) queueMicrotask(() => button.focus({preventScroll:true}));
           }
           section.append(row);
-          if (focused === control.dataset.simulatorCustomGroup) queueMicrotask(() => control.focus({preventScroll:true}));
         }
         details.append(section);
       }
@@ -135,10 +196,20 @@ export function createSimulatorControls(panel, {getPlayback, changeScenario, see
     const body = find('timeline');
     const waves = Array.isArray(view.timeline) ? view.timeline : view.timeline?.waves;
     timelineRows = [];
+    timelineAnchors = [];
+    timelineWave = undefined;
     activeRow = null;
-    body.replaceChildren(...(waves ?? []).map((wave, index) => {
+    const heading = view.mode === 'wave_summons' && view.branch
+      ? create('h4', view.branchPhase < 0 ? view.branchName : `${view.branchName} #${view.branchPhase + 1}`) : null;
+    const sections = (waves ?? []).map((wave, index) => {
       const section = create('section');
-      if (view.mode === 'wave_normal') section.append(create('h4', `第 ${index + 1} 波`));
+      if (view.mode === 'wave_normal') {
+        const heading = create('h4', `第 ${index + 1} 波`);
+        section.append(heading);
+        if (index > 0 && wave.timeline.length) timelineAnchors.push(heading);
+      }
+      const rows = [];
+      timelineRows.push(rows);
       if (wave.preDelay > 0) section.append(create('small', `等待 ${wave.preDelay} 秒`));
       const list = create('ul');
       for (const entry of wave.timeline) {
@@ -157,20 +228,27 @@ export function createSimulatorControls(panel, {getPlayback, changeScenario, see
           row.append(art ?? create('small',entity.name), ...(entity.count > 1 ? [create('small',`×${entity.count}`)] : []));
         }
         list.append(row);
-        timelineRows.push({wave:index,time:entry.t,row});
+        rows.push({time:entry.t,row});
+        timelineAnchors.push(row);
       }
       section.append(list);
-      if (wave.maxTimeWaitingForNextWave >= 0) {
-        section.append(create('small', `清敌或等待至多 ${wave.maxTimeWaitingForNextWave} 秒`));
-      } else if (index < waves.length - 1) section.append(create('small','等待清敌'));
+      if (view.mode === 'wave_normal' && wave.timeline.length) {
+        const end = create('small', wave.maxTimeWaitingForNextWave >= 0
+          ? `清敌或等待至多 ${wave.maxTimeWaitingForNextWave} 秒` : '等待清敌');
+        section.append(end);
+        timelineAnchors.push(end);
+      }
       if (wave.postDelay > 0) section.append(create('small', `、等待 ${wave.postDelay} 秒`));
       return section;
-    }));
-    body.hidden = !timelineToggle.checked || !timelineRows.length;
+    });
+    body.replaceChildren(...(heading ? [heading,...sections] : sections));
+    body.hidden = !timelineToggle.checked || !body.childElementCount;
   }
 
   function render(view, sharedConditions = false, lockVariant = false) {
     find('options').hidden = !view;
+    find('camera').hidden = !view;
+    summonsPanel.render(view);
     if (!view) {
       find('timeline').hidden = true;
       find('markers').replaceChildren();
@@ -189,28 +267,24 @@ export function createSimulatorControls(panel, {getPlayback, changeScenario, see
     find('variant').value = view.eliteMode ? 'elite' : 'normal';
     find('phase-field').hidden = !view.phases.length;
     select('phase', view.phases.map((_, index) => [index,`阶段 ${index + 1}`]), view.phase);
-    find('branch-field').hidden = !summons;
-    select('branch', [['','选择分支'], ...view.branches.map(branch => [branch.key,
-      branch.group ? `阶段 ${branch.group} · ${branch.name}` : branch.name])], view.branch);
-    const branch = view.branches.find(branch => branch.key === view.branch);
-    find('branch').title = branch?.tooltip ?? '';
-    find('branch-phase-field').hidden = !summons || !branch?.phases;
-    select('branch-phase', Array.from({length:branch?.phases ?? 0}, (_, index) => [index,`召唤 ${index + 1}`]), view.branchPhase);
     find('order').value = view.order;
     const predefined = view.order === 'predefined' && view.predefined;
     select('count', view.counts.map(count => [count,String(count)]), view.chosenCount);
     select('permutation',view.permutations.map((value,index) => [value,String(index + 1)]),view.chosen);
-    for (const key of ['count-field','permutation-field','trap-order','bonus']) find(key).hidden = !predefined;
+    find('count-field').hidden = !predefined || !view.counts.length;
+    for (const key of ['permutation-field','trap-order']) find(key).hidden = !predefined || !view.permutations.length;
+    find('choices-field').hidden = !view.choices.length;
+    find('bonus-field').hidden = !view.bonusChoices.length;
     find('random-note').hidden = view.order !== 'predefined' || predefined;
     choice('choices', value => changeScenario('toggleOption',value), view.choices,
       key => sharedConditions && ['shadvr','shadvr2','copper_r','calamity','extra'].includes(key));
     choice('bonus', value => changeScenario('selectBonus',value), view.bonusChoices.map(entity => ({
       ...entity, pressed:entity.key === view.bonus,
     })));
-    if (view.bonusChoices.length && iconPaths.has('images/is/DLDGPN.webp')) {
-      const badge = image('', '奖励敌人', 'images/is/DLDGPN.webp');
-      if (badge) find('bonus').prepend(badge);
-    }
+    const bonusLabel = find('bonus-field').firstElementChild;
+    const badge = view.bonusChoices.length && image('', '', 'images/is/DLDGPN.webp');
+    bonusLabel.replaceChildren(...(badge ? [badge,'奖励敌人'] : ['奖励敌人']));
+    for (const {group,input} of segments) syncSegments(group,input);
     customGroups(view);
     drawTimeline(view);
   }
@@ -240,15 +314,27 @@ export function createSimulatorControls(panel, {getPlayback, changeScenario, see
       }));
     }
     if (find('phase').value !== String(playback.phase)) find('phase').value = String(playback.phase);
-    if (!timelineRows.length || find('timeline').hidden) return;
+    const container = find('timeline');
+    if (!timelineRows.length || container.hidden) return;
     const wave = playback.view.mode === 'wave_summons' ? 0 : playback.wave;
-    const item = timelineRows.find(entry => entry.wave > wave || (entry.wave === wave && entry.time >= playback.waveTime));
+    const waveChanged = timelineWave !== wave;
+    timelineWave = wave;
+    const rows = timelineRows[wave] ?? [];
+    const anchor = waveChanged && playback.view.mode === 'wave_normal' && playback.view.isolatedTimeline
+      ? timelineAnchors[playback.view.timelineOffset(wave)] : null;
+    if (anchor) container.scrollTop = anchor.offsetTop;
+    let item;
+    for (const entry of rows) {
+      if (entry.time > playback.waveTime) break;
+      item = entry;
+    }
+    item ??= rows[0];
     if (item === activeRow) return;
     activeRow?.row.removeAttribute('aria-current');
     activeRow = item;
     if (!item) return;
     item.row.setAttribute('aria-current','true');
-    const container = find('timeline');
+    if (anchor) return;
     if (item.row.offsetTop < container.scrollTop || item.row.offsetTop + item.row.offsetHeight > container.scrollTop + container.clientHeight) {
       container.scrollTop = item.row.offsetTop - container.clientHeight / 3;
     }
@@ -260,11 +346,6 @@ export function createSimulatorControls(panel, {getPlayback, changeScenario, see
     find(name).addEventListener('change', event => changeScenario(method,
       ['phase','count'].includes(name) ? Number(event.target.value) : event.target.value));
   }
-  find('branch').addEventListener('change', event => {
-    const branch = currentView?.branches.find(item => item.key === event.target.value);
-    changeScenario('setBranch',event.target.value,branch?.phases ? 0 : -1);
-  });
-  find('branch-phase').addEventListener('change', event => changeScenario('setBranch',find('branch').value,Number(event.target.value)));
   find('fit').addEventListener('click', () => getPlayback()?.fit());
   find('zoom').addEventListener('input', event => {
     const magnitude = Number(event.target.value);
@@ -272,10 +353,17 @@ export function createSimulatorControls(panel, {getPlayback, changeScenario, see
     getPlayback()?.zoom(magnitude);
   });
   const displays = [...panel.querySelectorAll('[data-simulator-display]')];
-  for (const input of displays) input.addEventListener('change', () => {
-    if (input.dataset.simulatorDisplay === 'showSpawnTime') find('timeline').hidden = !input.checked || !timelineRows.length;
-    else getPlayback()?.setDisplay(input.dataset.simulatorDisplay,input.checked);
-  });
+  const displayPreferences = {showAllRange:'simulatorShowRange', showAllTimers:'simulatorShowTimers',
+    showMovementSpeedBuffIcon:'simulatorShowSpeedIcon', showSpawnTime:'simulatorShowTimeline'};
+  for (const input of displays) {
+    const key = input.dataset.simulatorDisplay;
+    const save = displayPreferences[key] && bindWorkbenchToggle(input,displayPreferences[key]);
+    input.addEventListener('change', () => {
+      if (key === 'showSpawnTime') find('timeline').hidden = !input.checked || !find('timeline').childElementCount;
+      else getPlayback()?.setDisplay(key,input.checked);
+      if (save) void save();
+    });
+  }
 
   return {render, drawProgress, setAssets(paths, snapshotId) {
     assetRoot = stageAssetRoot(snapshotId);

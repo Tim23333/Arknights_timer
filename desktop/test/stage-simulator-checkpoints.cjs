@@ -3,6 +3,81 @@ const {test} = require('node:test');
 const {chromium} = require('playwright-core');
 const {fixture} = require('./harness.cjs');
 
+test('the summon panel runs numbered phases and direct branches from the bundled stage', {timeout:60000},async t => {
+  const service = await fixture();
+  let browser;
+  t.after(async () => {try {await browser?.close();} finally {await service.close();}});
+  browser = await chromium.launch({channel:'chrome',headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+  const page = await browser.newPage({viewport:{width:1510,height:920}});
+  await page.addInitScript(() => {window.__breezeInspectOriginalStage = true;});
+  await page.route('**/api/stream/**',route => route.abort());
+  await page.route('**/api/state',async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({response});
+    const state = await response.json();
+    delete state.stage;
+    return route.fulfill({response,json:state});
+  });
+  await page.goto(new URL('/?view=roguelike',service.url).href);
+  await page.locator('#modules[data-rogue-offline]').waitFor();
+  await page.locator('#overview-global, #global-map-panel').evaluateAll(nodes => nodes.forEach(node => {node.open = true;}));
+  const panel = page.locator('#stage-simulator');
+  const picker = panel.getByRole('combobox',{name:'搜索模拟关卡'});
+  await picker.fill('level_rogue6_b-5-b.json:0');
+  await picker.press('Enter');
+  const canvas = panel.locator('canvas.stage-simulator-canvas');
+  await canvas.waitFor();
+  await panel.locator('[data-simulator-display="showMovementSpeedBuffIcon"] + img').evaluate(image => image.decode());
+  const layoutOrder = () => panel.evaluate(node => {
+    const zoom = node.querySelector('[data-simulator-camera]').getBoundingClientRect();
+    const board = node.querySelector('[data-simulator-scene]').getBoundingClientRect();
+    const seek = node.querySelector('[data-simulator-progress]').getBoundingClientRect();
+    const settings = node.querySelector('[data-simulator-options]').getBoundingClientRect();
+    return zoom.height > 0 && zoom.bottom <= board.top && board.bottom <= seek.top && seek.bottom <= settings.top;
+  });
+  assert.equal(await layoutOrder(),true,'the playback area precedes the settings');
+  await panel.getByRole('button',{name:'额外召唤',exact:true}).click();
+  const summons = panel.getByRole('complementary',{name:'额外召唤列表'});
+  const phases = summons.locator('[data-simulator-summon-group="boss_summon"]');
+  const enemy = phases.getByRole('button',{name:'boss_summon 第 6 阶段',exact:true});
+  assert.equal(await enemy.isVisible(),false);
+  await phases.locator('summary').press('Enter');
+  assert.equal(await phases.getByRole('button').count(),6);
+  await enemy.press('Enter');
+  assert.equal(await enemy.getAttribute('aria-pressed'),'true');
+  await panel.locator('[data-simulator-timeline]').getByRole('heading',{name:'boss_summon #6'}).waitFor();
+  assert.match(await panel.locator('[data-simulator-hud-count]').textContent(), /^\d+$/);
+  await panel.getByRole('button',{name:'播放',exact:true}).click();
+  await page.waitForFunction(() => document.querySelector('.stage-simulator-canvas')?.parentElement
+    .dataset.spineKeys?.split(',').includes('enemy_1256_lyacpa_2'));
+  const handle = await canvas.elementHandle();
+  const trap = summons.locator('[data-simulator-summon-group="boss_trap"]');
+  await trap.locator('summary').click();
+  assert.equal(await trap.getByRole('button').count(),3);
+  const device = trap.getByRole('button',{name:'boss_trap 第 3 阶段',exact:true});
+  await device.click();
+  assert.equal(await device.getAttribute('aria-pressed'),'true');
+  assert.equal(await enemy.getAttribute('aria-pressed'),'false');
+  await page.waitForFunction(() => document.querySelector('.stage-simulator-canvas')?.parentElement
+    .dataset.trapKeys?.split(',').includes('trap_324_shmbmb'));
+  const line = summons.getByRole('button',{name:'line_01',exact:true});
+  await line.click();
+  assert.equal(await line.getAttribute('aria-pressed'),'true');
+  assert.ok(await handle.evaluate(node => node.isConnected),'summoning must reuse the canvas');
+  const map = panel.locator('.stage-simulator-frame');
+  assert.ok((await summons.boundingBox()).x > (await map.boundingBox()).x);
+  await page.setViewportSize({width:440,height:920});
+  await page.waitForFunction(() => {
+    const scene = document.querySelector('[data-simulator-scene]');
+    const frame = scene.querySelector('.stage-simulator-frame').getBoundingClientRect();
+    const list = scene.querySelector('[data-simulator-summons]').getBoundingClientRect();
+    return list.top >= frame.bottom;
+  });
+  await panel.getByRole('button',{name:'普通波次',exact:true}).click();
+  assert.equal(await summons.isVisible(),false);
+  assert.equal(await layoutOrder(),true,'the playback area stays above the settings at narrow widths');
+});
+
 test('sparse and cold rebuilt checkpoints reproduce original native snapshots across themes', {timeout:180000},async t => {
   const service = await fixture();
   let browser;
