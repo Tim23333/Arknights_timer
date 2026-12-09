@@ -205,6 +205,42 @@ def _pyinstaller_env() -> dict:
     return env
 
 
+def _complete_windows_onedir_dependencies(internal: Path) -> None:
+    """Recover imports from the active Conda prefix without staging its ICU DLLs."""
+    library = Path(sys.base_prefix) / 'Library' / 'bin'
+    if os.name != 'nt' or not library.is_dir() or not (Path(sys.base_prefix) / 'conda-meta').is_dir():
+        return
+
+    import pefile  # Provided by PyInstaller on Windows.
+
+    windows = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32'
+    binaries = [file for file in internal.rglob('*') if file.suffix.lower() in {'.dll', '.pyd'} and file.is_file()]
+    present = {file.name.lower() for file in binaries} | {file.name.lower() for file in windows.glob('*.dll')}
+    candidates = {file.name.lower(): file for file in library.glob('*.dll')
+                  if file.name.lower() not in {'icuuc.dll', 'icuin.dll', 'icudt.dll'}}
+    added = []
+    import_table = pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT']
+    delay_table = pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT']
+    while binaries:
+        file = binaries.pop()
+        with pefile.PE(str(file), fast_load=True) as image:
+            image.parse_data_directories(directories=[import_table, delay_table])
+            imports = (*getattr(image, 'DIRECTORY_ENTRY_IMPORT', ()),
+                       *getattr(image, 'DIRECTORY_ENTRY_DELAY_IMPORT', ()))
+            for entry in imports:
+                name = entry.dll.decode('ascii').lower()
+                if name in present or name not in candidates:
+                    continue
+                source = candidates[name]
+                target = internal / source.name
+                shutil.copy2(source, target)
+                binaries.append(target)
+                present.add(name)
+                added.append(source.name)
+    if added:
+        print('[INFO] 已补齐冻结后台的 Conda 原生依赖: ' + ', '.join(sorted(added)))
+
+
 def _frontend_version(repo_root: Path) -> str:
     from app.version import VERSION
     return VERSION.removeprefix("v")
@@ -406,6 +442,8 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
         return proc.returncode
 
     out = backend_dir / "dist" / (f"{args.name}.exe" if not args.onedir else args.name)
+    if args.onedir:
+        _complete_windows_onedir_dependencies(out / '_internal')
     print(f"[OK] 主程序打包完成: {out}")
     return 0
 

@@ -35,6 +35,10 @@ _ROGUELIKE_TIMEOUT = 2.
 _DOMAIN_PERIOD = {'waves': 1 / 12, 'rng': 1 / 30, 'spawn': 1 / 8}
 
 
+def _make_garrison_reader(battle_reader):
+    from tools.pc_garrison import PcGarrisonReader
+    return PcGarrisonReader.from_battle(battle_reader)
+
 
 def _roguelike_settings_key() -> bytes | None:
     path = storage_paths.data_root() / 'config' / 'roguelike-key'
@@ -371,6 +375,8 @@ class PcCapture:
     def release(self):
         with self._lock:
             self._clock_binding = None
+            self._garrison_authorized_owner = None
+            self._reset_garrison_lane()
             self._enemy_fast_binding = None
             self._enemy_fields_bindings = {}
         self._reader = None
@@ -410,6 +416,130 @@ class PcCapture:
         with self._lock:
             return (self._active and revision == self._revision and self._clock_binding is not None
                     and self._clock_binding[:2] == (revision, process))
+
+    def _reset_garrison_lane(self):
+        self._garrison_requested = self._garrison_open_failed = False
+        self._garrison_binding = self._garrison_reader = None
+        self._garrison_enemy_reader = self._garrison_clock_reader = None
+        self._garrison_lane.close()
+
+    def enable_garrison_scene(self, enabled):
+        with self._lock:
+            self._garrison_enabled = enabled
+            if not enabled:
+                self._reset_garrison_lane()
+
+    def garrison_owner(self) -> PcGarrisonOwner | None:
+        """Return the verified PC connection even when no battle clock exists."""
+        with self._lock:
+            return self._current_garrison_owner()
+
+    def _current_garrison_owner(self) -> PcGarrisonOwner | None:
+        owner = self._garrison_authorized_owner
+        if self._closed or not self._active or not self._garrison_enabled or owner is None or owner[0] != self._revision:
+            return None
+        return owner
+
+    def _prepare_garrison(self, revision):
+        with self._lock:
+            owner = self._current_garrison_owner()
+            if owner is None or owner[0] != revision or not self._garrison_requested:
+                return
+            self._garrison_requested = False
+            try:
+                with ExitStack() as lane:
+                    memory = lane.enter_context(self._reader.parallel_memory())
+                    reader = self._reader.fork(memory)
+                    self._garrison_lane = lane.pop_all()
+            except Exception:
+                if not self._garrison_open_failed:
+                    logging.getLogger(__name__).exception('卫戍专用读取器初始化失败', extra={
+                        'evt': 'garrison.pc.reader_failed', 'code': 'CAPTURE.READ_FAILED'})
+                self._garrison_open_failed = True
+                return
+            self._garrison_open_failed = False
+            self._garrison_binding = owner, reader
+
+    def read_garrison_scene(self, owner: PcGarrisonOwner) -> dict | None:
+        """Run on the single scene worker, borrowing the existing PC read-only authorization."""
+        with self._lock:
+            if owner is None or owner != self._current_garrison_owner():
+                return None
+            binding = self._garrison_binding
+            if binding is None:
+                self._garrison_requested = True
+                if self._garrison_open_failed:
+                    raise CaptureError('CAPTURE.READ_FAILED')
+                return None
+            reader = self._garrison_reader
+        if reader is None:
+            reader = _make_garrison_reader(binding[1])
+            with self._lock:
+                if self._garrison_binding is not binding or owner != self._current_garrison_owner():
+                    return None
+                self._garrison_reader = reader
+        with self._lock:
+            reader.enemy_lane_requested = True
+            reader.separate_enemies = self._garrison_enemy_reader is not None
+        memory = getattr(binding[1], '_memory', None)
+        started, calls = perf_counter(), getattr(memory, 'calls', None)
+        scene = reader.read()
+        with self._lock:
+            if self._garrison_binding is not binding or owner != self._current_garrison_owner():
+                return None
+        if type(calls) is int:
+            current = scene or {}
+            frame = (current.get('battleClock') or {}).get('sourceFrame')
+            self.observe(owner[0], 'garrison_scene', perf_counter() - started, memory.calls - calls, 0, frame)
+            for name, (elapsed, read_calls) in reader.sample_metrics.items():
+                value = current.get(name)
+                source = value.get('sourceFrame', frame) if isinstance(value, dict) else frame if name == 'battle_fields' else None
+                self.observe(owner[0], 'garrison_' + name, elapsed, read_calls, 0, source)
+        return scene
+
+    def read_garrison_clock(self, owner: PcGarrisonOwner, guard: str) -> dict | None:
+        """Use a dedicated reader with the existing verified garrison connection."""
+        with self._lock:
+            binding = self._garrison_binding
+            if owner != self._current_garrison_owner() or not binding or binding[0] != owner:
+                return None
+            reader = self._garrison_clock_reader
+            if reader is None:
+                with ExitStack() as owned:
+                    memory = owned.enter_context(binding[1].parallel_memory())
+                    reader = _make_garrison_reader(binding[1].fork(memory))
+                    self._garrison_lane.enter_context(owned.pop_all())
+                self._garrison_clock_reader = reader
+        value = reader.read_clock(guard)
+        with self._lock:
+            if self._garrison_binding is binding and self._current_garrison_owner() == owner:
+                return value
+        return None
+
+    def read_garrison_enemies(self, owner: PcGarrisonOwner, target: tuple) -> dict | None:
+        """A private reader/buffer for the enemy worker under the existing game grant."""
+        with self._lock:
+            binding = self._garrison_binding
+            if owner != self._current_garrison_owner() or not binding or binding[0] != owner:
+                return None
+            reader = self._garrison_enemy_reader
+            if reader is None:
+                with ExitStack() as owned:
+                    memory = owned.enter_context(binding[1].parallel_memory())
+                    reader = _make_garrison_reader(binding[1].fork(memory))
+                    self._garrison_lane.enter_context(owned.pop_all())
+                self._garrison_enemy_reader = reader
+        memory = reader.reader._memory
+        started, calls, frame = perf_counter(), memory.calls, None
+        try:
+            value = reader.read_enemies(target)
+            with self._lock:
+                if self._garrison_binding is not binding or self._current_garrison_owner() != owner:
+                    return None
+            frame = ((value or {}).get('battleEnemies') or {}).get('sourceFrame')
+            return value
+        finally:
+            self.observe(owner[0], 'garrison_enemy_lane', perf_counter() - started, memory.calls - calls, 0, frame)
 
     def enable_exploration(self, enabled):
         with self._lock:
@@ -515,6 +645,8 @@ class PcCapture:
                         self._enemy_fast_binding = revision, self._process, fast_reader
                         self._enemy_fields_bindings = {scope: (revision, self._process, reader)
                                                        for scope, reader in fields_readers.items()}
+            if self._garrison_requested:
+                self._prepare_garrison(revision)
             if general_epoch is None:
                 now = perf_counter()
                 if now >= self._garrison_check_at and self._process is not None:
