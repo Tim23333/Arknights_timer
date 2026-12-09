@@ -8,6 +8,7 @@ const toggles = {
   simulatorShowSpeedIcon: [null, null, null, true],
   simulatorShowTimeline: [null, null, null, true],
   preparationReminder: ['garrison.preparationReminder', 'true', 'false', false],
+  showStartupAnnouncement: [null, null, null, true],
 };
 const endpoint = '/api/ui/workbench-toggles';
 function send(values, onlyMissing) {

@@ -9,6 +9,125 @@
   min-height: 0;
 }
 
+.announcement-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.announcement-reading {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.announcement-reading:has(.announcement-reader[data-more])::after {
+  content: "";
+  position: absolute;
+  inset: auto 1rem 0 0;
+  height: 1.125rem;
+  background: linear-gradient(transparent, var(--paper));
+  pointer-events: none;
+}
+
+.announcement-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: .5rem 1rem;
+  padding: .625rem 1rem 1rem;
+}
+
+.announcement-dismiss {
+  display: inline-flex;
+  align-items: center;
+  gap: .55rem;
+  min-height: 44px;
+  padding-inline: .625rem;
+  border-radius: 6px;
+  color: var(--control-ink, var(--ink));
+  font-size: .9rem;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.announcement-dismiss:hover input[type="checkbox"]:not(:disabled) {
+  border-color: var(--dialog-focus, var(--control-ink));
+}
+.announcement-dismiss:has(input:disabled) { color: var(--muted); cursor: default; }
+
+.announcement-dismiss input[type="checkbox"] {
+  display: grid;
+  place-items: center;
+  flex: 0 0 1.125rem;
+  width: 1.125rem;
+  height: 1.125rem;
+  border: 1px solid var(--dialog-leather, var(--control-ink));
+  border-radius: 4px;
+  background: var(--control-paper);
+  color: var(--control-selected-ink, #fff9ef);
+}
+
+.announcement-dismiss input[type="checkbox"]::before {
+  position: static;
+  width: .32rem;
+  height: .58rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  border-radius: 0;
+  background: transparent;
+  transition: none;
+  visibility: hidden;
+}
+
+.announcement-dismiss input[type="checkbox"]:checked {
+  background: var(--dialog-leather, var(--control-selected));
+}
+
+.announcement-dismiss input[type="checkbox"]:checked::before {
+  transform: translateY(-.04rem) rotate(45deg);
+  visibility: visible;
+}
+
+.announcement-actions .announcement-confirm {
+  min-inline-size: 108px;
+  min-block-size: 44px;
+  margin: 0;
+  padding: 8px 20px;
+  border-radius: 7px;
+  font-size: .9rem;
+  font-weight: 650;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .top-command .top-button[data-action="announcements"],
+  .announcement-actions .announcement-confirm {
+    transition: transform 140ms ease-out;
+  }
+
+  .top-command .top-button[data-action="announcements"]:not(:disabled):active,
+  .announcement-actions .announcement-confirm:not(:disabled):active {
+    transform: translateY(1px) scale(.96);
+    transition-duration: 100ms;
+  }
+}
+
+.announcement-reader-end { block-size: 1px; }
+
+@media (forced-colors: active) {
+  .announcement-dismiss input[type="checkbox"] {
+    appearance: auto;
+    forced-color-adjust: auto;
+  }
+  .announcement-dismiss input[type="checkbox"]::before { content: none; }
+  .announcement-reading:has(.announcement-reader[data-more])::after { content: none; }
+}
+
 .announcement-sidebar {
   display: flex;
   flex: 0 0 clamp(168px, 24%, 204px);

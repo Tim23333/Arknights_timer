@@ -101,7 +101,10 @@ let policyRequest = null;
 observePageErrors(window, message => toast(message, "error"));
 const settingsDialog = byId('settings-dialog');
 const settingsModal = bindContentDialog(settingsDialog);
-const announcements = createAnnouncementDialog(byId('announcement-dialog'), markdown);
+const announcements = createAnnouncementDialog(byId('announcement-dialog'), markdown, byId('settings-startup-announcement'));
+const readAnnouncement = async () => window.breezeDesktop
+  ? window.breezeDesktop.dataTools('notes')
+  : (await api('/api/docs/announcements')).markdown;
 const detailDialog = byId('overlay');
 const detailModal = bindContentDialog(detailDialog, releaseDetail);
 let drawerCleanup = null;
@@ -1336,10 +1339,7 @@ async function action(name) {
     if (name === 'logs' || name === 'diagnostics') return openSettings('logs');
     if (name === "ws-check") return runWsCheck();
     if (name === "announcements") {
-      const source = window.breezeDesktop
-        ? await window.breezeDesktop.dataTools("notes")
-        : (await api("/api/docs/announcements")).markdown;
-      return announcements.open(source);
+      return announcements.open(await readAnnouncement());
     }
     if (["guide", "api"].includes(name)) { const data = await api("/api/docs/" + name); return openContent(name === "guide" ? "使用教程" : "WS 接口说明", markdown(data.markdown)); }
     if (name === "adb") {
@@ -1803,4 +1803,5 @@ if (initialView === 'logs') {
     toast('工作台连接失败，请刷新重试', 'error');
   });
   if (initialView === 'garrison' || initialView === 'roguelike') showPage(initialView);
+  if (window.breezeDesktop) void announcements.openAtStartup(readAnnouncement);
 }

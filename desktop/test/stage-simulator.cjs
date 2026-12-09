@@ -735,6 +735,12 @@ test('Electron controls and renders original stage playback with offline WebGL a
       external.add(url);
       return route.abort();
     });
+    await page.route('**/api/ui/workbench-toggles', async route => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({response});
+      return route.fulfill({response,json:{...await response.json(),showStartupAnnouncement:false}});
+    });
     await page.route(url => url.origin === origin && url.pathname === '/api/state', async route => {
       const response = await route.fetch();
       if (!response.ok()) { await route.fulfill({response}); return; }

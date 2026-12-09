@@ -647,6 +647,7 @@
           <div class="policy-note"><strong>采集关</strong><span>停止字段解析与合成，跳过专属读取链；共享基础块仍可能因其他字段读取。采集、展示与 WS 发布分别生效。</span></div><div class="policy-filters"><label>搜索字段<input id="field-search" type="search" placeholder="名称、字段或模块"></label><span id="field-count">—</span></div><div class="table-shell"><div class="policy-scroll"><table class="policy-table"><thead><tr><th>字段 / 来源</th><th>采集</th><th>本地展示</th><th>WS 发布</th><th>依赖与粒度</th></tr></thead><tbody id="field-body"></tbody></table></div></div></section>
         <section class="settings-module" id="settings-other" aria-labelledby="settings-other-title">
           <h2 class="settings-module-title" id="settings-other-title">运行偏好</h2>
+          <label class="check"><input id="settings-startup-announcement" type="checkbox" role="switch">启动时显示公告</label>
           <label class="setting-line"><span><strong>自动检测关卡变化</strong></span><input type="checkbox" role="switch" data-setting="auto_detect_stage_change" data-key="enabled"></label>
           <label class="setting-line"><span><strong>自动寻址</strong></span><input type="checkbox" role="switch" data-setting="auto_addressing" data-key="enabled"></label>
 
@@ -792,7 +793,18 @@
               alt="Ark_Tools 交流群 QQ 二维码，群号 1091217913">
           </div>
         </div>
-        <section class="announcement-reader" id="announcement-reader" aria-label="公告正文" tabindex="0"></section>
+        <div class="announcement-main">
+          <div class="announcement-reading">
+            <section class="announcement-reader" id="announcement-reader" aria-label="公告正文" tabindex="0"></section>
+          </div>
+          <footer class="announcement-actions">
+            <label class="announcement-dismiss">
+              <input type="checkbox" data-announcement-skip>
+              <span>不再提示本次公告</span>
+            </label>
+            <button type="button" class="button primary announcement-confirm" data-dialog-dismiss>确定</button>
+          </footer>
+        </div>
       </div>
     </section>
   </dialog>

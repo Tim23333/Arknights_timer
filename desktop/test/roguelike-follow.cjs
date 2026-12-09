@@ -48,6 +48,11 @@ test('roguelike followers restore separate drafts and render a run-owned 3-colum
     const errors = [];
     page.on('pageerror',error => errors.push(error.message));
     await page.addInitScript(injectFixtures);
+    await page.route('**/api/ui/workbench-toggles', async route => {
+      if (route.request().method() !== 'GET') return route.continue();
+      const response = await route.fetch();
+      return route.fulfill({response,json:{...await response.json(),showStartupAnnouncement:false}});
+    });
     // The fixture supplies renderer-only live snapshots. Authority checks on
     // actual accepted snapshots are tested by the loopback Python API tests.
     let conditionDocument = null, conditionRevision = 0, migrationComplete = false;

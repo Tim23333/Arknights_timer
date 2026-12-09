@@ -11,6 +11,7 @@ test('announcements preserve Markdown and adapt the chapter controls to the wind
   const browser = await chromium.launch({channel:'chrome', headless:true});
   t.after(() => browser.close());
   const page = await browser.newPage({viewport:{width:1100,height:800}});
+  await page.emulateMedia({reducedMotion:'no-preference'});
   page.setDefaultTimeout(3500);
   const packagedNotes = await readFile(path.resolve(__dirname, '../../docs/RELEASE_NOTES_v4.0.0.md'), 'utf8');
   let markdown = packagedNotes;
@@ -21,8 +22,41 @@ test('announcements preserve Markdown and adapt the chapter controls to the wind
   const dialog = page.getByRole('dialog', {name:'公告', exact:true});
   const reader = dialog.getByRole('region', {name:'公告正文'});
   const nav = dialog.getByRole('navigation', {name:'公告目录'});
-  await open.click();
+  const actions = dialog.locator('.announcement-actions');
+  async function holdButton(button) {
+    await button.hover();
+    await page.mouse.down();
+    assert.equal(await button.evaluate(element => element.matches(':active')),true);
+  }
+  async function checkActionLayout() {
+    assert.ok(await actions.evaluate(group => {
+      const reading = group.previousElementSibling.getBoundingClientRect();
+      const label = group.querySelector('label').getBoundingClientRect();
+      const close = group.querySelector('button').getBoundingClientRect();
+      return Math.round(close.height) >= 44 && Math.round(label.height) >= 44
+        && label.top >= reading.bottom - .5 && close.top >= reading.bottom - .5
+        && label.left >= reading.left - .5 && close.right <= reading.right + .5
+        && Math.abs((label.left + close.right) - (reading.left + reading.right)) <= 2;
+    }));
+  }
+  await holdButton(open);
+  await page.waitForFunction(() => {
+    const style = getComputedStyle(document.querySelector('[data-action="announcements"]'));
+    return new DOMMatrix(style.transform).a < .98;
+  });
+  await page.mouse.up();
   await reader.waitFor();
+  await checkActionLayout();
+  const skip = actions.getByRole('checkbox',{name:'不再提示本次公告'});
+  await skip.press('Space');
+  assert.equal(await skip.isChecked(),true);
+  assert.ok(await skip.evaluate(element => {
+    const mark = getComputedStyle(element,'::before');
+    const transform = new DOMMatrix(mark.transform);
+    return mark.visibility === 'visible' && transform.b > .7 && Math.abs(transform.e) < 1;
+  }));
+  await skip.press('Space');
+  assert.equal(await skip.isChecked(),false);
   assert.deepEqual(await nav.getByRole('button').allTextContents(), [
     '本次更新', '历史更新', '现行更新方式', '长期公告', '友情链接',
   ]);
@@ -73,16 +107,20 @@ test('announcements preserve Markdown and adapt the chapter controls to the wind
   assert.ok((await qrCode.boundingBox()).y > (await nav.boundingBox()).y);
   assert.equal(await nav.getByRole('button', {name:'第一节'}).getAttribute('aria-current'), 'true');
   assert.match(await reader.textContent(), /这段是导语/);
+  await reader.locator('.announcement-reader-end').waitFor({state:'attached'});
+  await page.waitForFunction(() => document.querySelector('#announcement-reader').hasAttribute('data-more'));
   await reader.evaluate(element => { element.scrollTop = element.scrollHeight; });
   assert.ok(await reader.evaluate(element => element.scrollTop > 0));
+  await page.waitForFunction(() => !document.querySelector('#announcement-reader').hasAttribute('data-more'));
   await nav.getByRole('button', {name:'第二节'}).click();
   assert.equal(await reader.evaluate(element => element.scrollTop), 0);
   assert.match(await reader.textContent(), /第二节正文/);
   assert.doesNotMatch(await reader.textContent(), /这段是导语/);
 
-  await page.setViewportSize({width:480,height:720});
+  await page.setViewportSize({width:375,height:560});
   const picker = dialog.getByRole('combobox', {name:'公告目录'});
   await picker.waitFor();
+  await checkActionLayout();
   assert.equal(await nav.isVisible(), false);
   assert.equal(await picker.inputValue(), '1');
   await picker.selectOption('0');
@@ -103,4 +141,51 @@ test('announcements preserve Markdown and adapt the chapter controls to the wind
   await reader.getByText('暂无公告。', {exact:true}).waitFor();
   assert.equal(await reader.textContent(), '暂无公告。');
   assert.equal(await picker.isVisible(), false);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const confirm = actions.getByRole('button',{name:'确定',exact:true});
+  await holdButton(confirm);
+  assert.equal(await confirm.evaluate(element => getComputedStyle(element).transform),'none');
+  await page.mouse.up();
+  await dialog.waitFor({state:'hidden'});
+});
+
+test('startup distinguishes dismissing one announcement from disabling all announcements', async t => {
+  const service = await fixture();
+  t.after(() => service.close());
+  const browser = await chromium.launch({channel:'chrome',headless:true});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const url = service.url;
+  let source = '## 本次更新\n第一版';
+  await page.exposeFunction('readFixtureAnnouncement', () => source);
+  await page.addInitScript(() => {
+    sessionStorage.removeItem('breeze.announcement.startup-handled');
+    window.breezeDesktop = {dataTools: type => type === 'notes' ? window.readFixtureAnnouncement() : Promise.resolve({})};
+  });
+  const dialog = page.getByRole('dialog',{name:'公告',exact:true});
+  const open = page.getByRole('button',{name:'公告',exact:true});
+  const close = dialog.getByRole('button',{name:'确定',exact:true});
+  const skip = dialog.getByRole('checkbox',{name:'不再提示本次公告'});
+  await page.goto(url);
+  await dialog.getByText('第一版').waitFor();
+  await skip.check();
+  await close.click();
+  await page.reload();
+  await open.click();
+  assert.equal(await skip.isChecked(),true);
+  await close.click();
+  source = '## 本次更新\n第二版';
+  await page.reload();
+  await dialog.getByText('第二版').waitFor();
+  assert.equal(await skip.isChecked(),false);
+  await close.click();
+  await page.getByRole('button',{name:'设置',exact:true}).click();
+  const startup = page.getByRole('switch',{name:'启动时显示公告'});
+  const saved = page.waitForResponse(response => response.url().endsWith('/api/ui/workbench-toggles') &&
+    response.request().method() === 'POST' && response.ok());
+  await startup.uncheck();
+  await saved;
+  await page.reload();
+  await open.click();
+  await dialog.getByText('第二版').waitFor();
 });

@@ -21,7 +21,7 @@ _MAX_COLUMNS = 2048
 _MAX_FILE_BYTES = 2 * 1024 * 1024
 _TOGGLES = frozenset({
     "deploymentFollow", "simulatorFollow", "preparationReminder", "simulatorShowRange",
-    "simulatorShowTimers", "simulatorShowSpeedIcon", "simulatorShowTimeline",
+    "simulatorShowTimers", "simulatorShowSpeedIcon", "simulatorShowTimeline", "showStartupAnnouncement",
 })
 
 
