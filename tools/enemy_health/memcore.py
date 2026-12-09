@@ -69,14 +69,8 @@ def probe_adb_executable(path: str) -> tuple[bool, str]:
 
 
 def _config_file() -> str:
-    """adb 路径配置持久化位置: 打包模式放 exe 旁 (_MEIPASS 是临时目录,
-    写进去重启即丢); 开发模式放模块目录"""
-    import sys
-    if getattr(sys, 'frozen', False):
-        from backend.app.storage_paths import portable_root
-        return os.path.join(portable_root(),
-                            'enemy_adb_config.json')
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
+    from backend.app.storage_paths import store_path
+    return str(store_path("config") / "enemy_adb_config.json")
 
 
 def load_adb_config() -> dict:
@@ -91,11 +85,9 @@ def load_adb_config() -> dict:
 
 def save_adb_config(path: str, serial: str = '') -> bool:
     """持久化 ADB 程序和目标设备；列表参数调用无需手工转义路径。"""
-    import json
+    from backend.app.custom_options import save
     try:
-        with open(_config_file(), 'w', encoding='utf-8') as f:
-            json.dump({'adb_path': path, 'adb_serial': serial}, f,
-                      ensure_ascii=False, indent=2)
+        save(_config_file(), {'adb_path': path, 'adb_serial': serial})
         return True
     except Exception:
         return False

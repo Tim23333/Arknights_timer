@@ -51,6 +51,7 @@ from app.runtime.workers import (
 from app.runtime.enemy_poll import EnemyPollWorker
 from app.diagnostic_log import DiagnosticLogManager
 from app.custom_options import CustomOptions
+from app.storage.preference_migration import upgrade_uninstalled_preferences
 from app.services.desktop_host import DesktopHost
 from app.version import PRODUCT_NAME, VERSION_LABEL
 
@@ -128,6 +129,7 @@ def _run_desktop() -> None:
     runtime = None
     try:
         logger.emit('info', 'app.start', f"{PRODUCT_NAME} {VERSION_LABEL} 后台采集服务", limit=False)
+        upgrade_uninstalled_preferences()
         runtime = BackendRuntime(
             diagnostic_logger=logger, settings=_environment_settings()
         )

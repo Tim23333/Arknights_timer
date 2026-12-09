@@ -7,6 +7,7 @@ import { DataDirectory } from './dataDirectory';
 import { HostDiagnostics } from './diagnostics';
 import {createMigrationBackend} from './storage/storageProcess';
 import {STORAGE_STORES} from './storage/registry.generated';
+import {bootstrapLocation,installedBootstrap,installedProgramRoot,InstallationMaintenanceError} from './storage/bootstrap';
 
 app.commandLine.appendSwitch('lang', 'zh-CN');
 
@@ -16,8 +17,9 @@ let startTask: Promise<void> | undefined;
 let windows: ReturnType<typeof createWindows> | undefined;
 let quitting = false;
 let cleaned = false;
+const installRoot = app.isPackaged ? installedProgramRoot(process.execPath,process.env.BREEZE_INSTALL_ROOT) : undefined;
 const base = app.isPackaged
-  ? path.resolve(process.env.BREEZE_PORTABLE_ROOT || path.dirname(process.execPath))
+  ? path.resolve(installRoot || process.env.BREEZE_PORTABLE_ROOT || path.dirname(process.execPath))
   : path.dirname(app.getAppPath());
 const defaultData = path.resolve(process.env.BREEZE_DATA_ROOT || path.join(base, 'data'));
 let dataPath = defaultData;
@@ -26,13 +28,21 @@ const diagnostics = new HostDiagnostics(() => process.env.TIMELINE_LOG_DIR || pa
 async function start() {
   await app.whenReady();
   const location = {appPath:app.getAppPath(),packaged:app.isPackaged,
-    resources:process.resourcesPath,executable:process.execPath};
-  const data = new DataDirectory(defaultData, path.join(app.getPath('userData'), 'data-location.json'),
-    app.isPackaged || !process.env.BREEZE_BACKEND_URL,createMigrationBackend(location));
+    resources:process.resourcesPath,executable:process.execPath,installRoot};
+  let data: DataDirectory;
   let warning: Error | undefined;
   try {
+    const pointer = await bootstrapLocation({base,profile:app.getPath('userData'),packaged:app.isPackaged,
+      installed:Boolean(installRoot),localAppData:process.env.LOCALAPPDATA});
+    data = new DataDirectory(defaultData,pointer,app.isPackaged || !process.env.BREEZE_BACKEND_URL,
+      createMigrationBackend(location));
     warning = await data.init(ensureFreePort,startup.signal);
   } catch (error) {
+    if (error instanceof InstallationMaintenanceError) {
+      dialog.showErrorBox('微风的工具包安装维护', error.message);
+      app.quit();
+      return;
+    }
     await startupFailed('数据目录配置读取失败', 'migrate', error);
     return;
   }
@@ -75,6 +85,15 @@ async function startupFailed(title: string, action: 'migrate' | 'start' | 'load'
 
 function prepareProfile(): boolean {
   if (!app.isPackaged) return true;
+  // Do not recreate Chromium's profile or write diagnostics into a store being
+  // restored by Setup after an interrupted reset.
+  if (installRoot) {
+    try { installedBootstrap(process.env.LOCALAPPDATA); }
+    catch (error) {
+      dialog.showErrorBox('微风的工具包安装维护', error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  }
   const portableProfile = STORAGE_STORES.find(store => store.storeId === 'desktop_profile')!;
   const profile = path.join(base,'data',portableProfile.relativePath);
   try {

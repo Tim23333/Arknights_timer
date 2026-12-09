@@ -19,6 +19,15 @@ test('local setup build requires its own driver input even if a release input is
   assert.match(result.stderr, /BREEZE_NPCAP_LOCAL_INSTALLER/);
 });
 
+test('release setup requires its redistribution input even when a local installer is available', () => {
+  const env = {...process.env, BREEZE_NPCAP_LOCAL_INSTALLER:'local-only.exe'};
+  delete env.BREEZE_NPCAP_REDIST_INSTALLER;
+  const result = spawnSync(process.execPath, [path.join(repository, 'desktop/scripts/make-installer.mjs')],
+    {env, encoding:'utf8', windowsHide:true});
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /BREEZE_NPCAP_REDIST_INSTALLER/);
+});
+
 function invoke(args) {
   const result = spawnSync(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive',
     '-ExecutionPolicy', 'Bypass', ...args], {windowsHide: true, encoding: 'utf8', timeout: 45000});

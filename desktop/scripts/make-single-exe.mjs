@@ -30,7 +30,7 @@ try {
     '/reference:System.Windows.Forms.dll', '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll',
     '/win32icon:' + path.join(desktop, '../resources/images/app/timeline.ico'),
     '/resource:' + zip + ',Breeze.Payload', '/out:' + compiled,
-    path.join(desktop, 'packaging/portable-launcher.cs'), metadata,
+    path.join(desktop, 'packaging/portable-launcher.cs'), path.join(desktop, 'packaging/launcher-arguments.cs'), metadata,
   ], {stdio:'inherit', windowsHide:true});
   await rename(compiled, executable);
 } finally {

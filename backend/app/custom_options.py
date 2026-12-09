@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """运行时自定义选项：JSON 持久化 + 内存态 + 变更通知。
 
-供 UI 用户与纯 Python 工具包用户共享同一份配置。读写 exe/源码同目录下的
-``custom_options.json``；写入后立即落盘，运行时修改即时生效。
+供 UI 与 Python 调用方共享当前数据目录中的配置。
 """
 from __future__ import annotations
 
@@ -16,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .toast import LEVELS
+from .storage_paths import store_path
 
 # SLF4J 五级信息分类：直接复用 toast.py 的权威 LEVELS，避免两处字面量漂移。
 # UI 时长输入框的顺序与键名、运行时查表都以此为唯一来源。
@@ -55,15 +55,7 @@ CONFIG_FILENAME = "custom_options.json"
 
 
 def default_path() -> str:
-    """返回默认配置路径（exe/源码所在目录 + 固定文件名）。"""
-    import sys
-
-    if getattr(sys, "frozen", False):
-        from .storage_paths import portable_root
-        base = portable_root()
-    else:
-        base = Path(__file__).resolve().parent
-    return str(base / CONFIG_FILENAME)
+    return str(store_path("config") / CONFIG_FILENAME)
 
 
 def load(path: str | Path | None = None) -> dict[str, Any]:

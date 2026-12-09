@@ -262,11 +262,11 @@ npm run make
 输出：
 - `desktop/out/make/zip/win32/x64/微风的工具包-win32-x64-<版本>.zip` — 完整桌面发行包
 
-Windows 安装向导从上述 ZIP 构建。在安装了 Inno Setup 6.6 的构建机上运行 `npm run make:installer`。`ISCC.exe` 可放在 PATH 中，或通过 `BREEZE_ISCC` 指定完整路径。安装程序输出到 `desktop/out/make/setup/win32/x64/standard/`。
+Windows 安装向导从上述 ZIP 构建。将 `BREEZE_NPCAP_REDIST_INSTALLER` 指向已获准随本产品分发的 Npcap 原厂 EXE，再运行 `npm run make:installer`。`ISCC.exe` 可放在 PATH 中，或通过 `BREEZE_ISCC` 指定完整路径。安装程序输出到 `desktop/out/make/setup/win32/x64/bundled/`。
 
-安装向导提供可选的 Npcap 驱动安装。它优先识别已有驱动，也支持选择用户从官网下载的原厂安装文件。安装工具包和卸载工具包均可独立于驱动进行。分发者已取得覆盖本产品的许可时，构建前设置 `BREEZE_NPCAP_REDIST_INSTALLER` 指向获准分发的原厂 EXE，生成的内嵌版位于同级 `bundled/` 目录。安装器中文语言文件来自 [Inno Setup 6.6.1](https://github.com/jrsoftware/issrc/blob/is-6_6_1/Files/Languages/Unofficial/ChineseSimplified.isl)。
+Windows 安装包内置 Npcap 安装程序。向导检测已有驱动，用户可按需勾选安装。构建时会验证原厂签名，并把驱动安装文件的 SHA-256 写入发行清单。安装器中文语言文件来自 [Inno Setup 6.6.1](https://github.com/jrsoftware/issrc/blob/is-6_6_1/Files/Languages/Unofficial/ChineseSimplified.isl)。
 
-本机验收内嵌安装流程时，将 `BREEZE_NPCAP_LOCAL_INSTALLER` 设为原厂 EXE 的路径，运行 `npm run make:installer -- --local-npcap`。安装包和 SHA-256 清单位于 `.cache/npcap-installer/local/`。安装时勾选 Npcap 即可运行包内的原厂向导。系统已有驱动时默认跳过，卸载工具包时保留系统驱动。
+本机验收时，将 `BREEZE_NPCAP_LOCAL_INSTALLER` 设为原厂 EXE 的路径，运行 `npm run make:installer -- --local-npcap`。本机验收包和清单位于 `desktop/out/dev-scratch/installer-build/local/`。卸载工具包时保留系统驱动。
 
 在主界面选择 PC 端或模拟器，再在「运行设置 → 采集引擎」开启卫戍引擎。PC 端默认使用安全模式，通过本机 Npcap 采集对局。增强模式使用已授权的 PC 只读采集获取战报和本局场景，场景同步状态可在运维指标中查看。模拟器可选择 tcpdump、内置抓包器或安全模式。两个平台分别记住上次的选择。建议在进入对局前开启卫戍引擎，以便记录从第一回合起的状态。
 

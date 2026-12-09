@@ -1,4 +1,5 @@
 import {preference, reportDiagnostic} from '../../shared/api/diagnostics.mjs';
+import {bindWorkbenchToggle} from '../../shared/components/workbenchToggles.mjs';
 import {observedAttribute} from '../../shared/components/attributeValue.mjs';
 import {createMapRenderer} from '../../shared/map/renderer.mjs';
 import {entityColumnValue, formatValue} from '../../shared/data/model.mjs';
@@ -148,9 +149,7 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
   let visibleForecast = new Map();
   const search = find('preview-search');
   const reminder = find('prep-reminder');
-  const preferenceKey = 'garrison.preparationReminder';
-  reminder.checked = preference(() => localStorage.getItem(preferenceKey) === 'true', false);
-  reminder.onchange = () => preference(() => localStorage.setItem(preferenceKey, String(reminder.checked)));
+  reminder.onchange = bindWorkbenchToggle(reminder, 'preparationReminder');
   let remindedSession, reminded = new Set();
   function resumeReminders(session) {
     if (remindedSession === session) return;

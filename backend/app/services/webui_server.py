@@ -854,6 +854,8 @@ class WebUiServer:
                         self._send(200, owner._policy())
                     elif path == "/api/ui/column-order":
                         self._send(200, owner._preferences.read())
+                    elif path == "/api/ui/workbench-toggles":
+                        self._send(200, owner._preferences.toggles())
                     elif path.startswith('/api/garrison/shop-history/') and owner._report_store is not None:
                         session = path.removeprefix('/api/garrison/shop-history/')
                         query = parse_qs(urlsplit(self.path).query)
@@ -1117,6 +1119,11 @@ class WebUiServer:
                         if "order" not in body:
                             raise ValueError("排序配置需要 order 字段；恢复默认请传 null")
                         self._send(200, owner._preferences.update(body.get("table"), body["order"]))
+                    elif path == "/api/ui/workbench-toggles":
+                        if (set(body) != {"values", "onlyMissing"} or type(body["onlyMissing"]) is not bool
+                                or not isinstance(body["values"], dict)):
+                            raise ValueError("工作台开关请求无效")
+                        self._send(200, owner._preferences.toggles(body["values"], only_missing=body["onlyMissing"]))
                     else:
                         self._send(404, {"error": "未知接口"})
                 except BudgetExceeded as error:

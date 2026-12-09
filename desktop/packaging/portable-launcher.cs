@@ -34,7 +34,7 @@ internal static class PortableLauncher
             {
                 UseShellExecute = false,
                 WorkingDirectory = runtime,
-                Arguments = string.Join(" ", args.Select(QuoteArgument)),
+                Arguments = string.Join(" ", args.Select(LauncherArguments.Quote)),
             };
             start.EnvironmentVariables["BREEZE_PORTABLE_ROOT"] = portableRoot;
             using (var app = Process.Start(start))
@@ -82,18 +82,4 @@ internal static class PortableLauncher
         }
     }
 
-    // A run of backslashes before a quote or the closing quote must be escaped.
-    private static string QuoteArgument(string argument)
-    {
-        var result = new StringBuilder("\"");
-        int slashes = 0;
-        foreach (char character in argument)
-        {
-            if (character == '\\') { slashes++; continue; }
-            result.Append('\\', character == '"' ? slashes * 2 + 1 : slashes);
-            result.Append(character);
-            slashes = 0;
-        }
-        return result.Append('\\', slashes * 2).Append('"').ToString();
-    }
 }

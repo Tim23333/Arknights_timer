@@ -31,6 +31,7 @@ import {createStageGlobalRenderer} from '../features/general/stageGlobal.mjs';
 import {battleTopic, createRoguelikeWorkspace, roguelikeBattlePayload} from '../features/roguelike/workspace.mjs';
 import {createEntityDetails} from '../shared/components/entityDetails.mjs';
 import {initializeColumnPreferences} from '../shared/components/columnPreferences.mjs';
+import {loadWorkbenchToggles} from '../shared/components/workbenchToggles.mjs';
 import {waitForPresentation, getPresentationClient} from '../shared/api/presentation.mjs';
 import {createGarrisonWorkspace} from '../features/garrison/workspace.mjs';
 import {GARRISON_SCENE_NOTICE_KEY, isDetailReadNotice} from '../features/garrison/sceneNotice.mjs';
@@ -43,7 +44,7 @@ wordmark.parentElement.style.setProperty('--wordmark-mask', `url("${wordmark.src
 bindGoldFoil(wordmark.parentElement);
 
 // Read once before constructing tables; never gate capture or ordinary frames on disk I/O.
-await initializeColumnPreferences();
+await Promise.all([initializeColumnPreferences(), loadWorkbenchToggles()]);
 const presentationClient=await getPresentationClient();
 
 const byId = id => document.getElementById(id);

@@ -6,6 +6,7 @@ export interface BackendLocation {
   packaged:boolean;
   resources:string;
   executable:string;
+  installRoot?:string;
 }
 
 export function backendCommand(location:BackendLocation) {
@@ -20,7 +21,8 @@ export function backendCommand(location:BackendLocation) {
       BREEZE_UI_ROOT:packaged ? path.join(resources,'ui') : path.join(cwd,'desktop/dist/renderer'),
       BREEZE_ART_ROOT:packaged ? path.join(resources,'art') : path.join(cwd,'resources'),
       BREEZE_PLUGIN_ROOT:packaged ? path.join(resources,'plugins') : path.join(cwd,'plugins'),
-      ...(packaged && {BREEZE_PORTABLE_ROOT:process.env.BREEZE_PORTABLE_ROOT || path.dirname(executable)}),
+      BREEZE_INSTALL_ROOT:location.installRoot || '',
+      ...(packaged && {BREEZE_PORTABLE_ROOT:location.installRoot || process.env.BREEZE_PORTABLE_ROOT || path.dirname(executable)}),
     },
   };
 }

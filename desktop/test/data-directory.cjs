@@ -7,6 +7,41 @@ const main = require.resolve(process.env.BREEZE_MIGRATION_TEST_MAIN || '../dist/
 const {DataDirectory} = require(main);
 const {createMigrationBackend} = require(path.join(path.dirname(main),'storage/storageProcess'));
 const {createScratch} = require('./scratch.cjs');
+const {bootstrapLocation,installedProgramRoot} = require(path.join(path.dirname(main),'storage/bootstrap'));
+
+test('installed and portable upgrades keep distinct bootstrap pointers', async t => {
+  const {directory:base,remove} = await createScratch('bootstrap-test-');
+  t.after(remove);
+  const profile = path.join(base,'data','desktop-profile');
+  const legacy = path.join(profile,'data-location.json');
+  const localAppData = path.join(base,'user');
+  const opts = {base,profile,localAppData,packaged:true};
+  const program = path.join(base,'app');
+  const executable = path.join(program,'微风的工具包.exe');
+  await fs.mkdir(program);
+  assert.equal(installedProgramRoot(executable,localAppData),undefined);
+  assert.equal(installedProgramRoot(executable,base),base);
+  await fs.writeFile(path.join(program,'breeze-installed.ini'),
+    '\ufeff[Install]\r\nProductId=72071201-7851-4EE4-964B-CB19BAEA997F\r\nLayout=1\r\n','utf16le');
+  assert.equal(installedProgramRoot(executable),base);
+  await fs.mkdir(profile,{recursive:true});
+  await fs.writeFile(legacy,JSON.stringify({schema:1,current:base}));
+  assert.equal(await bootstrapLocation({...opts,installed:true}),
+    path.join(localAppData,'BreezeToolkit','bootstrap','data-location.json'));
+  assert.equal(await bootstrapLocation({...opts,packaged:false,installed:false}),legacy);
+  const pointer = await bootstrapLocation({...opts,installed:false});
+  assert.equal(pointer,path.join(base,'bootstrap','data-location.json'));
+  assert.equal(JSON.parse(await fs.readFile(pointer,'utf8')).current,base);
+  const journal = path.join(localAppData,'BreezeToolkit','bootstrap','install-reset.json');
+  await fs.mkdir(path.dirname(journal),{recursive:true});
+  await fs.writeFile(journal,'{}');
+  await assert.rejects(bootstrapLocation({...opts,installed:true}),/重新运行安装程序/);
+  assert.equal(await bootstrapLocation({...opts,installed:false}),pointer);
+  await assert.rejects(fs.stat(legacy),{code:'ENOENT'});
+  await fs.writeFile(legacy,'obsolete');
+  assert.equal(await bootstrapLocation({...opts,installed:false}),pointer);
+  assert.equal(JSON.parse(await fs.readFile(pointer,'utf8')).current,base);
+});
 
 async function fixture(t) {
   const {directory:dir,remove} = await createScratch('breeze-dir-test-');
