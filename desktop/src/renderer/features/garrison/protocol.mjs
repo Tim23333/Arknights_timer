@@ -15,7 +15,33 @@ const labels = {
   discovery_unavailable: '暂时无法检测本机游戏连接', host_capture_unavailable: '本机网卡采集不可用',
 };
 
-export const protocolTools = Object.freeze({auto:'包内 tcpdump', builtin:'内置抓包器', safe:'安全模式'});
+export const protocolTools = Object.freeze({auto:'包内 tcpdump', builtin:'内置抓包器', safe:'安全模式', enhanced:'增强模式'});
+const sourceTools = {pc:['safe','enhanced'], emulator:['auto','builtin','safe']};
+export const toolsForSource = source => Object.hasOwn(sourceTools, source) ? sourceTools[source] : [];
+
+const sceneStatuses = {
+  waiting:'等待场景', current:'场景已同步', partial:'部分场景可用', unavailable:'场景读取不可用',
+  scope_mismatch:'等待场景与对局匹配',
+};
+export function sceneStatusText(status) {
+  return Object.hasOwn(sceneStatuses, status) ? sceneStatuses[status] : status ? '未知场景状态' : '等待场景';
+}
+const sceneDomains = {
+  shop:'本席商店', enemyPreview:'战备敌人预告', lineup:'战备阵容', battleClock:'战斗时钟',
+  battleEnemies:'战时敌人', previewUnits:'预览敌人实体', chessState:'棋子布置', map:'关卡地图',
+  reportEvidence:'战报依据', shopIdentities:'商品身份', players:'玩家席位',
+  enemyForecast:'敌人预测', battleArea:'战区范围', previewSkills:'预览敌人技能',
+};
+export function sceneDiagnosticRows(meta) {
+  const rows = [];
+  if (typeof meta?.sceneCode === 'string' && meta.sceneCode) rows.push(['场景状态码',meta.sceneCode]);
+  if (meta?.sceneIssues && typeof meta.sceneIssues === 'object' && !Array.isArray(meta.sceneIssues)) {
+    for (const [key,code] of Object.entries(meta.sceneIssues)) {
+      if (typeof code === 'string' && code) rows.push([Object.hasOwn(sceneDomains,key) ? sceneDomains[key] : key,code]);
+    }
+  }
+  return rows;
+}
 export const protocolLabel = value => Object.hasOwn(labels, value) ? labels[value] : '—';
 
 export function protocolFailure(status, code) {
@@ -28,6 +54,8 @@ export function protocolStateText(engines) {
   const {protocol_status:status, protocol_tool:tool} = engines;
   if (engines.garrison_enabled === false) return '卫戍引擎已关闭';
   const pc = engines.source === 'pc';
+  if (pc && tool === 'enhanced' && status === 'capturing') return '正在读取本局 PC 客户端状态';
+  if (pc && tool === 'enhanced' && status === 'worker_failed') return 'PC 只读采集已暂停';
   const host = tool === 'safe' || pc;
   const target = pc ? 'PC 客户端' : '模拟器';
   if (host && status === 'waiting_game') return '等待' + target + '启动';
@@ -40,7 +68,7 @@ export function protocolStateText(engines) {
 }
 
 export function deviceFallbackSource(engines) {
-  return engines?.protocol_enabled === true && engines.garrison_enabled !== false && engines.source !== 'pc'
+  return engines?.protocol_enabled === true && engines.garrison_enabled !== false && engines.source === 'emulator'
     && engines.protocol_status === 'capture_unavailable' && ['auto','builtin'].includes(engines.protocol_tool)
     ? engines.protocol_tool : null;
 }

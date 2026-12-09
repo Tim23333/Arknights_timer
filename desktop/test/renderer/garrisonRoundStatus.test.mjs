@@ -8,6 +8,13 @@ test('the hidden Boss entry requires observed progression and yields to a late s
   assert.equal(fourteenth().hiddenBossEntry, false);
   report.rounds[15] = {phase:'prep'};
   assert.equal(fourteenth().hiddenBossEntry, true);
+  // The PC archive advances the ordinary Boss row to settlement before storing it.
+  Object.assign(report.rounds[14], {phase:'settle', boss_status:'observed',
+    boss_protocol_rank:[{player:1, damage:120}], boss_uplink:{1:150}});
+  assert.equal(fourteenth().hiddenBossEntry, true);
+  delete report.rounds[15];
+  assert.equal(fourteenth().hiddenBossEntry, false);
+  report.rounds[15] = {phase:'settle', boss_settlement:{1:200}};
   report.rounds[14].boss_settlement = {1:0};
   assert.equal(fourteenth().hiddenBossEntry, false);
   assert.equal(fourteenth().seat1.damage, 0);

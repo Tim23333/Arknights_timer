@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {fixture, open} = require('./harness.cjs');
+const {approveModeSwitch, fixture, open} = require('./harness.cjs');
 
 test('cross-round search and detached report share the active workbench', async () => {
   const service = await fixture();
@@ -12,6 +12,7 @@ test('cross-round search and detached report share the active workbench', async 
     await page.locator('img.dshwv-img').hover();
     await page.locator('.dshwv-timeline-settings').click();
     await page.locator('#pet-menu [data-page=garrison]').click();
+    await approveModeSwitch(page, 'garrison');
     await page.locator('#garrison-scenario').selectOption('waiting');
     await page.locator('#garrison-map-panel > summary').click();
     const map = page.locator('#garrison-map');

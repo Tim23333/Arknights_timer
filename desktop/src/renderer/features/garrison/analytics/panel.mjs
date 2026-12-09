@@ -1,17 +1,17 @@
-import {protocolFailure} from '../protocol.mjs';
-import {reportDiagnostic, requestJson, RequestFailure} from '../../../shared/api/diagnostics.mjs';
+import {protocolFailure, protocolLabel} from '../protocol.mjs';
+import {failureText, reportDiagnostic, requestJson, RequestFailure} from '../../../shared/api/diagnostics.mjs';
 import {createBossDetail} from './bossDetail.mjs';
 import {roundLabel, schemas} from './fields.mjs';
 import {adaptLiveReport, display, hasBossResult, historySummary, lastRoundNumber, openReport,
-  overviewRows, phaseLabel, roundEntries, roundMatrix} from './report.mjs';
+  overviewRows, phaseLabel, reportBattle, roundEntries, roundMatrix} from './report.mjs';
 import {assistRows, waveRows} from './report.mjs';
 import {miniDetails} from './details.mjs';
 import {choices, element, reportTable, roundMatrixTable} from './tables.mjs';
-import {exportShopReport, readShopRows} from '../shopHistory.mjs';
+import {downloadArchive, exportArchiveBlob, readShopIdentities} from '../archiveQueries.mjs';
 import {download, reportImage} from './files.mjs';
 import {exampleReport} from './preview.mjs';
 
-import {importReportFile, reportBlob} from './archiveFile.mjs';
+import {importReportFile} from './archiveFile.mjs';
 const maxHistory = 16;
 const offlineLabels = new Map([[2, '断联'], [3, '已退出']]); // MISS_CONN, QUIT
 const liveStatistics = ['hp_costs', 'leaks', 'leak_minimums', 'assists', 'boss_hp', 'boss_official', 'boss_damage', 'boss_uplink'];
@@ -35,6 +35,7 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
   let historyRequest = 0, archiveRequest = 0;
   let live = null, source = null, serial = 0, active = 'rounds', started = false;
   let liveSession = null, liveState = 'waiting';
+  let captureMeta;
   let cachedOverview = null, cachedReport = null;
   let drawMatrix, cachedMatrix, matrixReport, matrixLimit;
   const roundHost = get('rounds-table-host');
@@ -65,20 +66,20 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
     const session = value.captureSessionId;
     if (!/^[0-9a-f]{32}$/.test(session ?? '')) return value;
     const version = value.shopHistoryRef?.token;
-    const key = [session,version,source,source ? null : value.capture?.round].join('/');
+    const key = [session,version,source,round,source ? null : value.capture?.round].join('/');
     if (key !== identityKey) {
       identityKey = key;
       rosterRows = null;
       // A current Boss instance may only have its character ID in an earlier hand snapshot.
-      void readShopRows(session,version).then(rows => {
+      void readShopIdentities(value,round).then(rows => {
         if (identityKey !== key) return;
-        rosterRows = {schema:1,rows:rows ?? []};
+        rosterRows = rows;
         render();
       }).catch(error => {
         if (identityKey === key) void reportDiagnostic('ui.request_failed',error);
       });
     }
-    return rosterRows ? {...value,shopHistory:rosterRows} : value;
+    return rosterRows ? {...value,shopIdentityEvidence:rosterRows} : value;
   }
   function detailTable(key, title) {
     const section = element(doc, 'section');
@@ -293,32 +294,38 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
   }
 
   function render() {
+    if (!workspaceVisible) {
+      if (miniShown) renderMini(report());
+      return;
+    }
     const value = report();
     onSource?.(source ? value : null, Boolean(source && openedArchive?.id === source),source);
     const controls = [get('report-export'),get('report-image')];
     const mode = source ? (openedArchive?.id === source ? 'archive' : 'imported') : preview ? 'example' : liveState;
     const label = {
-      imported: '已导入的对局', archive: '本地战报', example: '示例数据', waiting: '等待对局',
+      imported: '已导入的对局', archive: '本地战报', example: '示例数据',
+      waiting: protocolLabel(captureMeta?.reason) === '—' ? '等待进入卫戍对局' : protocolLabel(captureMeta.reason),
+      disabled: '卫戍引擎已关闭', unavailable: '卫戍采集暂不可用',
       current: '微风的工具包 · 实时战报', ended: '最近一局 · 已结束',
       old: '微风的工具包 · 最后有效样本 · 旧', phase: '实时阶段 · 等待战报统计',
       interrupted: '最近一次采样 · 已中断',
     }[mode];
-    const sampleCoverage = {
-      old: '当前保留同一回合的上一次有效样本。',
-      interrupted: '保留最近一次有效统计。结算状态待确认。',
-    }[mode];
-    const coverage = [sampleCoverage, protocolFailure(value?.capture?.protocol_status, value?.capture?.protocol_code)]
-      .filter(Boolean).join(' ');
+    const sampleCoverage = mode === 'old' ? '当前保留同一回合的上一次有效样本。' : '';
+    const captureFailure = !source && !preview && protocolFailure(captureMeta?.reason, captureMeta?.code);
+    const coverage = [...new Set([sampleCoverage, captureFailure,
+      protocolFailure(value?.capture?.protocol_status, value?.capture?.protocol_code)].filter(Boolean))].join(' ');
     const labelNode = get('report-source'), coverageMessage = get('report-coverage');
-    const hideSource = ['waiting', 'phase', 'current', 'ended'].includes(mode);
+    const hideSource = ['phase', 'current', 'ended', 'interrupted'].includes(mode);
+    get('report-enable').hidden = mode !== 'disabled';
     if (labelNode.hidden !== hideSource) labelNode.hidden = hideSource;
     if (labelNode.textContent !== label) labelNode.textContent = label;
-    if (coverageMessage.hidden !== !coverage) coverageMessage.hidden = !coverage;
+    const hideCoverage = mode === 'interrupted' || !coverage;
+    if (coverageMessage.hidden !== hideCoverage) coverageMessage.hidden = hideCoverage;
     if (coverageMessage.textContent !== (coverage ?? '')) coverageMessage.textContent = coverage ?? '';
     controls.forEach(button => { button.disabled = !roundEntries(value).length; });
     get('report-live').disabled = !source;
     renderMini(value);
-    if (!workspaceVisible || !host.open) return;
+    if (!host.open) return;
     ({rounds:renderRounds, history:renderHistory})[active](value);
   }
 
@@ -407,15 +414,25 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
     get('report-input').onchange = importReports;
     get('report-live').onclick = () => { ++archiveRequest; source = null; message(''); select('rounds'); };
     get('shop-history').onclick = () => showShop(report(), !preview && (!source || openedArchive?.id === source));
-    get('report-export').onclick = async () => {
+    const exportButton = get('report-export');
+    exportButton.onclick = async () => {
+      exportButton.disabled = true;
       try {
-        const value = await exportShopReport(report(), !preview && (!source || openedArchive?.id === source));
-        download(doc,reportBlob(value),'微风的工具包-卫戍战报.json');
+        const value = report();
+        const local = !preview && (!source || openedArchive?.id === source);
+        if (local && /^[0-9a-f]{32}$/.test(value?.captureSessionId ?? '') && !value.shopHistory) {
+          if (await downloadArchive(doc,value)) message('已导出卫戍战报');
+          return;
+        }
+        const blob = await exportArchiveBlob(value,false);
+        download(doc,blob,'微风的工具包-卫戍战报.json');
         if (value.shopHistoryStatus === 'unavailable') message('已导出战报，商店明细不可读', true);
       } catch (error) {
-        void reportDiagnostic('ui.export_failed', error);
-        message('导出失败，请重新读取当前记录', true);
-      }
+        void reportDiagnostic('ui.export_failed', error, 'garrison');
+        const detail = error instanceof RequestFailure ? failureText(error,'导出失败，请重新读取当前记录')
+          : '导出失败，请重新读取当前记录';
+        message(detail, true);
+      } finally {exportButton.disabled = false;}
     };
     get('report-image').onclick = async () => {
       try {
@@ -430,26 +447,28 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
   }
 
   return {
+    setActive(visible) { workspaceVisible = visible; },
     miniOpen: () => miniShown,
     closeMini() { miniChannel?.close(); removeMiniListener?.(); },
     update(snapshot, scene = null, visible = true) {
       workspaceVisible = visible;
       bind();
+      captureMeta = snapshot?.meta;
       const next = adaptLiveReport(snapshot);
       const sameRound = liveSession && snapshot?.captureSessionId === liveSession
         && live?.capture?.round === snapshot.round;
       if (!next && sameRound && snapshot.status === 'old') {
         liveState = 'old';
       } else {
-        const battle = snapshot?.status === 'waiting' ? snapshot.lastBattle : snapshot;
+        const battle = reportBattle(snapshot);
         const forecast = next ? lastRoundNumber(battle?.enemyPlan?.rounds) : 0;
         liveRoundLimit = next?.captureSessionId && next.captureSessionId === live?.captureSessionId
           ? Math.max(liveRoundLimit, forecast) : forecast;
-        liveSession = snapshot?.captureSessionId;
+        liveSession = next?.captureSessionId;
         live = next;
         const stale = snapshot?.status === 'old' || snapshot?.fieldStates?.betaReport?.collectionState === 'last_known';
-        liveState = !live ? 'waiting'
-          : snapshot.status === 'waiting' ? (snapshot.lastBattle?.finished === false ? 'interrupted' : 'ended')
+        liveState = !live ? (['disabled', 'unavailable'].includes(snapshot?.status) ? snapshot.status : 'waiting')
+          : battle !== snapshot ? (battle.finished === false ? 'interrupted' : 'ended')
           : live !== snapshot.betaReport || !hasLiveStatistics(live) ? 'phase'
           : stale ? 'old' : 'current';
       }

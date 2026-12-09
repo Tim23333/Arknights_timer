@@ -76,9 +76,13 @@ export function openReport(source) {
   return segmented ? {...root, shopHistory:history} : root;
 }
 
+export function reportBattle(snapshot) {
+  return ['waiting', 'unavailable'].includes(snapshot?.status) ? snapshot.lastBattle : snapshot;
+}
+
 export function adaptLiveReport(snapshot) {
-  if (snapshot?.status === 'waiting') {
-    const battle = snapshot.lastBattle;
+  const battle = reportBattle(snapshot);
+  if (battle !== snapshot) {
     return ownsReport(battle, battle?.betaReport) ? battle.betaReport : null;
   }
   if (!['active', 'old'].includes(snapshot?.status) || !snapshot.captureSessionId
@@ -202,7 +206,9 @@ export function roundMatrix(report, forecastLimit = 0) {
     const source = evidence.get(round);
     const boss = bosses.includes(round);
     const skipped = boss && !source && report?.settlement?.terminal === true && report.settlement.round < round;
-    const hiddenBossEntry = round === 14 && source?.phase === 'boss' && evidence.has(15)
+    // The archived phase can already be settlement. Progression to the hidden
+    // Boss is confirmed by its recorded round, independently of the last phase.
+    const hiddenBossEntry = round === bossRounds[0] && boss && evidence.has(round) && evidence.has(bossRounds[1])
       && !hasBossResult(source) && !seats.some(seat => count(source.boss_totals?.[seat]) !== null);
     return {id:round, round, boss, skipped, hiddenBossEntry, phase:phaseLabel(source?.phase) + (source?.all_players_leaked === true ? ' · 全员漏怪' : '')};
   });
@@ -230,7 +236,7 @@ export function roundMatrix(report, forecastLimit = 0) {
       row[key] = {items:matrixItems(values ?? emptyMatrixValues), stateLabel:state?.label};
       if (row.boss && !state?.terminalBefore) {
         const data = evidence.get(row.round);
-        row[key].damage = count((data?.boss_settlement ?? data?.boss_damage ?? data?.boss_totals)?.[seat]);
+        row[key].damage = count(data?.boss_settlement?.[seat] ?? data?.boss_damage?.[seat] ?? data?.boss_totals?.[seat]);
         row[key].percent = count(data?.boss_percent?.[seat]);
       }
     });

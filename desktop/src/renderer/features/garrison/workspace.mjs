@@ -6,14 +6,19 @@ import {operatorVisual} from '../../shared/map/operators.mjs';
 import {createPager} from '../../shared/components/pagination.mjs';
 import {createSourceMeta} from '../../shared/data/sourceMeta.mjs';
 import {createTableRenderer} from '../../shared/components/tableRenderer.mjs';
+import {createSearchIndex, normalizeSearchText} from '../../shared/search/index.mjs';
 import {enemyExample, previewDetail, previewMap, previewScene} from './previewData.mjs';
 import {loadImagePack} from './imagePack.mjs';
 import {lineupEquipment, operatorEquipment, protocolBoardPresentation, protocolHandPresentation} from './inventory.mjs';
-import {battlePlacementSnapshot, combatPhases, garrisonPieceDisplay, hasGarrisonBoard, layoutKey, lineupSnapshot,
+import {createEquipmentStrip, renderEquipmentCell} from './equipmentStrip.mjs';
+import {battlePlacementSnapshot, combatPhases, garrisonPieceDisplay, hasGarrisonBoard, lineupSnapshot,
+  battleForDisplay, combatEnemySample, enemyPatchForBattle, garrisonBoardForDisplay, handForScene,
   retainPreparation, shopForScene, stagedPhases} from './preparation.mjs';
 import {createOperationLog, legacyOperations} from './operationLog.mjs';
-import {exportShopReport, showShopHistory} from './shopHistory.mjs';
+import {showShopHistory} from './shopHistory.mjs';
+import {createArchiveOperationSource} from './archiveQueries.mjs';
 import {createGarrisonAnalytics} from './analytics/panel.mjs';
+import {reportBattle} from './analytics/report.mjs';
 
 const column = (key, label, width) => ({key, label, width});
 const lineupColumns = [column('name', '干员', 138), column('position', '格位（列, 行）', 114),
@@ -33,6 +38,11 @@ const liveEnemyColumns = new Set(['row', 'name', 'eid', 'hp', 'pos', 'attr_1', '
 const position = item => item.x == null || item.y == null ? '—' : `(${formatValue(item.x)}, ${formatValue(item.y)})`;
 const bossLabels = new Map([['boss', '普通 Boss'], ['hidden', '隐藏 Boss 候选']]);
 const syncTimeFormat = new Intl.DateTimeFormat('zh-CN', {hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23'});
+
+function maxFrame(...frames) {
+  const known = frames.filter(Number.isInteger);
+  return known.length ? Math.max(...known) : undefined;
+}
 
 function inventoryTime(value) {
   const time = Date.parse(value);
@@ -82,6 +92,7 @@ function pagedTable(table, label, options) {
   table.parentElement.before(pager.element);
   return {
     firstPage: pager.first,
+    destroy: renderer.destroy,
     update(columns, items, cell) {
       pager.element.hidden = !items.length;
       view = {columns, items, cell};
@@ -114,7 +125,7 @@ function restorePanelState(page) {
   }, true);
 }
 
-export function createGarrisonWorkspace(document, {openContent, openDetail, notifyPreparation, notifyWarning, preview = false}) {
+export function createGarrisonWorkspace(document, {openContent, openDetail, notifyPreparation, notifyWarning, visible = () => true, preview = false}) {
   restorePanelState(document.getElementById('page-garrison'));
   const find = name => document.getElementById('garrison-' + name);
   const scenario = find('scenario');
@@ -125,11 +136,15 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     if (text !== undefined) item.textContent = text;
     return item;
   };
-  const set = (name, text) => { find(name).textContent = text; };
+  const set = (name, text) => {
+    const element = find(name);
+    if (element.textContent !== text) element.textContent = text;
+  };
   const show = (name, visible) => { find(name).hidden = !visible; };
   let map, lineupTable, previewTable, enemyTable, operationLog, enemyMeta, analytics;
-  let renderedShop, renderedShopImagePack;
-  let renderedPreviewRounds, previewScope;
+  let renderedShop, renderedShopMetrics, renderedShopImagePack;
+  let renderedPreviewRounds, renderedPreviewRows, previewScope;
+  let previewDataKey, previewItems = [], previewSearchIndex;
   let visibleForecast = new Map();
   const search = find('preview-search');
   const reminder = find('prep-reminder');
@@ -152,9 +167,9 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
   const selectedColumns = new Map();
   const hiddenPreviewColumns = new Set();
   let imagePack = {image: () => '', definition: () => null};
-  let live, retained, selectedReport, historyScene;
+  let live, displayedBattle, retained, enemySample, enemyPatch, renderedScene, selectedReport, historyScene;
   const columnVisible = col => selectedColumns.get(col.key) ?? (preview ? col.default !== false : liveEnemyColumns.has(col.key));
-  const getScene = () => preview ? previewScene(scenario.value) : liveScene(live);
+  const getScene = () => preview ? previewScene(scenario.value) : liveScene(displayedBattle);
 
   function describeLineup(items, stageId, modeId) {
     return items?.map(item => {
@@ -174,12 +189,42 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     return {selfSeat:seat, records:battle.records ?? archived ?? []};
   }
 
+  function acceptEnemySample(patch) {
+    enemyPatch = enemyPatchForBattle(live, patch);
+    const data = enemyPatch ? {...displayedBattle, battleEnemies:enemyPatch.battleEnemies,
+      battleClock:{sourceFrame:enemyPatch.latestKnownFrame}, fieldStates:enemyPatch.fieldStates} : displayedBattle;
+    enemySample = combatEnemySample(enemySample, data, Boolean(enemyPatch));
+  }
+
+  function enemyView(data) {
+    const sample = enemySample?.sample;
+    const fieldStates = enemyPatch?.fieldStates ?? data.fieldStates;
+    return {
+      enemies: sample?.items.map(item => ({
+        ...item, name: item.name || item.enemyId,
+        x: item.position?.x, y: item.position?.y,
+        attributes: {0: item.maxHp, 1: item.attack, 2: item.defense, 3: item.resistance},
+        columns: {
+          eid: item.enemyId,
+          hp: item.maxHp == null ? formatValue(item.hp) : `${formatValue(item.hp)} / ${formatValue(item.maxHp)}`,
+          pos: position(item.position || {}),
+        },
+      })),
+      fieldStates: {...data.fieldStates, battleEnemies:enemySample?.record ?? fieldStates?.battleEnemies},
+      enemyReadFailed: combatPhases.includes(data.phase) && fieldStates?.battleEnemies?.collectionState === 'unavailable',
+      frame: sample?.sourceFrame,
+      latestFrame: maxFrame(enemyPatch?.latestKnownFrame, sample?.sourceFrame, data.battleClock?.sourceFrame),
+    };
+  }
+
   function liveScene(data) {
     if (data?.status !== 'active' && data?.status !== 'old') {
       const finished = data?.lastBattle;
       if (!finished?.captureSessionId) return {ready: false, players: [], records: []};
       const interrupted = finished.finished === false;
-      return {...finished, shop: undefined, ready: true, settlement: interrupted ? '采集已中断' : '本局已结束',
+      const presentation = garrisonBoardForDisplay(retained, finished);
+      return {...finished, map:presentation.map, mapOld:true, shop:undefined, ready:true,
+        settlement: interrupted ? '采集已中断' : '本局已结束',
         squadNames:finished.betaReport?.capture?.protocol_squad_names,
         phase: interrupted ? '采集已中断' : '已结束', session: finished.captureSessionId, ...localOperations(finished),
         players: (finished.players ?? []).map(player => ({...player, id: player.seat}))};
@@ -198,38 +243,32 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     const ownBoard = Number.isInteger(data.selfSeat)
       && (singleView || data.selfSeat === data.observedSeatCode);
     const memoryHand = data.chessState?.hand;
-    const previousHand = localCommerce?.hand;
+    const saved = combat && data.lastPreparation?.round === data.round && data.lastPreparation.seat === data.selfSeat
+      ? data.lastPreparation : null;
+    const previousHand = localCommerce?.hand ?? saved?.hand?.items;
     const hasCurrentHand = Array.isArray(memoryHand) && data.fieldStates?.chessState?.collectionState === 'current';
     const deployedNow = combat && ownBoard ? battlePlacementSnapshot(data) : null;
     const deployment = combat && ownBoard ? deployedNow ?? layout?.deployment : null;
-    const tableLineup = preparing ? prepared : deployment ?? localCommerce?.lineup;
+    const tableLineup = preparing ? prepared : deployment ?? localCommerce?.lineup ?? saved?.lineup;
     const squadNames = data.betaReport?.captureSessionId === data.captureSessionId
       ? data.betaReport?.capture?.protocol_squad_names : undefined;
-    const board = protocolBoardPresentation(inventory, data.stageId, data.modeId, imagePack, squadNames);
+    const storedInventory = inventory ?? saved?.preparationInventory;
+    const board = protocolBoardPresentation(storedInventory, data.stageId, data.modeId, imagePack, squadNames);
     const lineup = lineupEquipment(describeLineup(tableLineup?.items, data.stageId, data.modeId),
       board, data.stageId, data.modeId, imagePack);
     const lineupOld = preparing && Boolean(prepared)
       && (!lineupNow || data.status === 'old' || lineupNow.state === 'last_known');
     const deploymentOld = Boolean(deployment)
       && (!deployedNow || data.status === 'old' || deployedNow.state === 'last_known');
-    const mapNow = hasGarrisonBoard(data.map) ? data.map : null;
-    const battleEnemies = data.battleEnemies?.items.map(item => ({
-      ...item, name: item.name || item.enemyId,
-      x: item.position?.x, y: item.position?.y,
-      attributes: {0: item.maxHp, 1: item.attack, 2: item.defense, 3: item.resistance},
-      columns: {
-        eid: item.enemyId,
-        hp: item.maxHp == null ? formatValue(item.hp) : `${formatValue(item.hp)} / ${formatValue(item.maxHp)}`,
-        pos: position(item.position || {}),
-      },
-    }));
-    const shop = shopForScene(data);
+    const {map: displayMap, old: mapOld} = garrisonBoardForDisplay(retained, data);
+    const currentShop = shopForScene(data);
+    const shop = currentShop ?? (preparing || combat ? localCommerce?.shop : undefined) ?? (combat ? saved : undefined);
     return {
-      ready: true,
+      ready: true, settlement: data !== live ? '采集已中断' : undefined,
       players, ...localOperations(data), recordsVersion:data.recordsVersion,
       phase: data.phaseLabel, round: data.round,
       stageId: data.stageId, modeId: data.modeId, session: data.captureSessionId, state: data.meta.collectionState,
-      lineup, enemies: battleEnemies, combat,
+      lineup, combat, ...enemyView(data),
       mapLineup: combat ? describeLineup(deployment?.items, data.stageId, data.modeId)
         : ownBoard && preparing && lineup ? lineup.filter(item => item.onBoard !== false) : [],
       allyLayout: combat ? {state: deploymentOld ? 'last_known' : deployment?.state, sourceFrame: deployment?.sourceFrame}
@@ -238,14 +277,15 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
       deployedLineup: Boolean(deployment),
       lineupOld: (deployment ? deploymentOld : !preparing || lineupOld) || data.status === 'old',
       handOld: !hasCurrentHand || !preparing || data.status === 'old',
-      hand: inventory && !hasCurrentHand ? undefined : Number.isInteger(data.selfSeat) ? memoryHand ?? previousHand : undefined,
-      preparationInventory: inventory, inventoryHistorical: !preparing || data.status === 'old',
+      hand: handForScene(data, previousHand, storedInventory),
+      preparationInventory: storedInventory, inventoryHistorical: !preparing || data.status === 'old',
       squadNames,
       previewEnemies: planned, enemyPlan: data.enemyPlan,
-      fieldStates: data.fieldStates, observer: data.observer, map: mapNow ?? layout?.map,
-      mapOld: !mapNow || data.status === 'old' || data.fieldStates?.map?.collectionState === 'last_known',
-      mapKey: layoutKey(data),
-      frame: data.battleEnemies?.sourceFrame, latestFrame: data.battleClock?.sourceFrame,
+      shopOld: Boolean(shop && (!currentShop || data.status === 'old' || data.fieldStates?.shop?.collectionState === 'last_known')),
+      observer: data.observer, map: displayMap,
+      mapOld,
+      mapKey: JSON.stringify([data.captureSessionId, data.stageId, data.selfSeat, data.observedSeatCode,
+        data.meta?.captureMode, displayMap?.originX, displayMap?.originY, displayMap?.rows, displayMap?.cols]),
       battleClock: data.battleClock,
       shop: shop && {...shop, items: shop.items.map(item => {
         const identity = shop.characterIdentities?.[item.chessId];
@@ -263,14 +303,14 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     if (!hasGarrisonBoard(board)) return {key, available: false};
     const marker = (item, kind) => ({...item, kind,
       x: item.x - board.originX, y: item.y - board.originY});
-    const markers = [
+    const markers = !map.realTimeEnabled ? [] : [
       ...(scene.mapLineup ?? []).map(item => marker(item, 'ally')),
       ...(scene.combat ? scene.enemies ?? [] : []).map(item => marker(item, 'enemy')),
     ];
     return {...board, key, available: true, markers, sources: {
-      allyLayout: scene.allyLayout ?? {},
+      allyLayout: {...scene.allyLayout, state:scene.mapOld ? 'last_known' : scene.allyLayout?.state},
       enemyLayout: {
-        state: scene.state === 'last_known' ? 'last_known' : scene.fieldStates?.battleEnemies?.collectionState,
+        state: scene.mapOld || scene.state === 'last_known' ? 'last_known' : scene.fieldStates?.battleEnemies?.collectionState,
         sourceFrame: scene.frame,
       },
     }};
@@ -291,14 +331,14 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     return scene.fieldStates?.[key] ?? {collectionState:scene.state};
   }
 
-  function drawShop(scene) {
-    const shop = scene.shop;
-    const signature = JSON.stringify(shop);
-    if (signature === renderedShop && imagePack === renderedShopImagePack) return;
-    renderedShop = signature;
-    renderedShopImagePack = imagePack;
+  function drawShopMetrics(shop) {
     const {coin, level, paidRefreshCount, freeRefreshUsedCount, frozen,
       paidRefreshTotal, freeRefreshUsedTotal} = shop ?? {};
+    const signature = JSON.stringify([coin, level, paidRefreshCount, freeRefreshUsedCount, frozen,
+      paidRefreshTotal, freeRefreshUsedTotal, shop?.refreshCountsBasis, shop?.observedRefreshCount,
+      shop?.observedRefreshTotal, shop?.unclassifiedRefreshCount]);
+    if (renderedShopMetrics === signature) return;
+    renderedShopMetrics = signature;
     set('coin', formatValue(coin));
     set('shop-level', level == null ? '—' : `Lv.${level}`);
     set('paid-refresh', formatValue(paidRefreshCount));
@@ -320,6 +360,16 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     freeze.textContent = symbol;
     freeze.setAttribute('aria-label', label);
     freeze.title = label;
+  }
+
+  function drawShop(scene) {
+    const shop = scene.shop;
+    set('shop-title', scene.shopOld ? '本席商店 · 战备记录' : '本席商店');
+    drawShopMetrics(shop);
+    const signature = JSON.stringify([shop?.slotCount, shop?.items]);
+    if (signature === renderedShop && imagePack === renderedShopImagePack) return;
+    renderedShop = signature;
+    renderedShopImagePack = imagePack;
     const panel = find('shop');
     const coinImage = imagePack.image('coin');
     panel.toggleAttribute('data-coin', Boolean(coinImage));
@@ -346,8 +396,8 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
       const priceLabel = make('b', '');
       const token = make('span', 'garrison-coin garrison-coin-small');
       token.setAttribute('aria-hidden', 'true');
-      priceLabel.append(token, make('span', '', String(price)));
-      priceLabel.setAttribute('aria-label', `${price} 金币`);
+      priceLabel.append(token, make('span', '', price == null ? '—' : String(price)));
+      priceLabel.setAttribute('aria-label', price == null ? '价格未知' : `${price} 金币`);
       const portrait = paintImage(imageId, 'garrison-portrait', 64, 64, fallback);
       const name = make('strong', '', label);
       name.title = backup ? `${label} · 临时替代` : label;
@@ -364,36 +414,54 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
   let renderedHand, renderedHandPack;
   function drawHand(scene) {
     const inventory = scene.preparationInventory;
-    const signature = JSON.stringify([scene.hand, scene.stageId, scene.modeId, inventory?.hand, inventory?.seat,
+    const signature = JSON.stringify([scene.session, scene.hand, scene.stageId, scene.modeId, inventory?.hand, inventory?.seat,
       inventory?.observedAt, scene.inventoryHistorical, scene.handOld, inventory ? scene.squadNames : null]);
     if (signature === renderedHand && imagePack === renderedHandPack) return;
     renderedHand = signature;
     renderedHandPack = imagePack;
+    const hand = find('hand-cards');
+    const offsets = new Map([...hand.querySelectorAll('[data-equipment-key]')].map(strip =>
+      [strip.dataset.equipmentKey, strip.scrollLeft]));
+    const activeKey = hand.contains(document.activeElement) ? document.activeElement.dataset.equipmentKey : null;
+    const restore = [];
+    let focusStrip;
     const sync = protocolHandPresentation(inventory, scene.stageId, scene.modeId, imagePack, scene.squadNames);
     const observed = sync && inventoryTime(sync.observedAt);
     const remaining = new Set(sync?.items ?? []);
     const syncOperators = new Map([...remaining].filter(item => item.kind === 'operator').map(item => [item.id, item]));
-    function drawCard({label, portrait, fallback}, equipment, substitute, fromSync) {
+    function drawCard({label, portrait, fallback}, piece, equipment, substitute, fromSync) {
       const card = make('li', 'garrison-good garrison-hand-card');
       const img = paintImage(portrait, 'garrison-portrait', 64, 64, fallback);
       const name = make('strong', '', label);
-      name.title = label;
-      card.append(img.hidden ? make('span', '', label[0]) : img, name);
-      if (substitute) card.append(make('small', '', '临时替代'));
-      if (equipment) card.append(make('small', 'garrison-hand-equipment', equipment));
       const historical = fromSync ? scene.inventoryHistorical : scene.handOld;
-      if (fromSync || historical) card.append(make('small', '', historical ? '战备记录' : observed));
+      const source = historical ? '战备记录' : fromSync ? observed : null;
+      name.title = [label, substitute ? '临时替代' : null, source].filter(Boolean).join(' · ');
+      card.append(img.hidden ? make('span', '', label[0]) : img, name);
+      const items = equipment.items ?? [];
+      if (items.length || equipment.text === '未装备') {
+        const strip = createEquipmentStrip(document, items);
+        if (strip.tabIndex === 0) {
+          const key = JSON.stringify([scene.session, scene.selfSeat, piece.id, piece.chessId, items]);
+          strip.dataset.equipmentKey = key;
+          if (offsets.get(key)) restore.push([strip, offsets.get(key)]);
+          if (activeKey === key) focusStrip = strip;
+        }
+        card.append(strip);
+      } else if (equipment.text) card.append(make('small', '', equipment.text));
       return card;
     }
     const cards = (scene.hand ?? []).map(piece => {
       const recorded = syncOperators.get(piece.id);
       if (recorded) remaining.delete(recorded);
       const equipment = operatorEquipment(piece, recorded, scene.stageId, scene.modeId, imagePack);
-      return drawCard(chessDisplay(scene, piece), equipment.text, piece.squadType === 1, equipment.synced);
+      return drawCard(chessDisplay(scene, piece), piece, equipment, piece.squadType === 1, equipment.synced);
     });
     // Independent observations can arrive between two shop reads. Mark their own time.
-    for (const item of remaining) cards.push(drawCard(item, item.equipmentText, false, true));
-    find('hand-cards').replaceChildren(...cards);
+    for (const item of remaining) cards.push(drawCard(item, item,
+      {text:item.equipmentText, items:item.equipmentItems}, false, true));
+    hand.replaceChildren(...cards);
+    for (const [strip, offset] of restore) strip.scrollLeft = offset;
+    focusStrip?.focus({preventScroll:true});
   }
 
   function drawPreview(scene) {
@@ -403,6 +471,7 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     const scope = preview ? scenario.value : scene.session;
     if (previewScope !== scope) {
       previewScope = scope;
+      renderedPreviewRows = undefined;
       previewRound.value = '';
       previewTable.firstPage();
     }
@@ -420,26 +489,37 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     const all = previewRound.value === 'all';
     const selected = previewRound.value ? Number(previewRound.value) : follow;
     const fallback = preview && scene.frame == null ? scene.enemies : scene.previewEnemies;
-    const query = search.value.trim().toLowerCase();
-    const items = [];
-    for (const round of all ? rounds : [selected]) {
-      const rows = plan?.byRound?.[round] ?? (round === follow ? fallback : undefined);
-      for (const row of previewRows(rows, plan?.bosses, round)) {
-        if (query && ![row.name,row.enemyId].some(value => String(value ?? '').toLowerCase().includes(query))) continue;
-        items.push({...row, originalId:row.id, id:round + '/' + row.id, round});
-      }
+    const query = normalizeSearchText(search.value);
+    const entries = (all ? rounds : [selected]).map(round =>
+      [round, plan?.byRound?.[round] ?? (round === follow ? fallback : undefined)]);
+    const record = groupRecord(scene, 'enemyPreview');
+    // These forecast columns have no logic-frame freshness budget.
+    const dataKey = JSON.stringify([all, entries, plan?.bosses]);
+    const rowsSignature = JSON.stringify([record.collectionState ?? record.state,
+      record.code, record.reason, query, [...hiddenPreviewColumns]]);
+    if (dataKey === previewDataKey && rowsSignature === renderedPreviewRows) return;
+    renderedPreviewRows = rowsSignature;
+    if (dataKey !== previewDataKey) {
+      previewDataKey = dataKey;
+      previewItems = entries.flatMap(([round, rows]) => previewRows(rows, plan?.bosses, round)
+        .map(row => ({...row, originalId:row.id, id:round + '/' + row.id, round})));
+      previewSearchIndex = undefined;
     }
+    if (query) previewSearchIndex ??= createSearchIndex(previewItems, {
+      name:{values:row => row.name, weight:0.75, pinyin:true},
+      id:{values:row => row.enemyId, weight:0.25, priority:true},
+    });
+    const items = query ? previewSearchIndex.search(query, {preserveOrder:true}) : previewItems;
     visibleForecast = new Map(items.map(row => [row.id, row]));
     const columns = all ? [column('round', '回合', 85), ...previewDetailColumns] : previewDetailColumns;
     previewTable.update(columns.filter(col => !hiddenPreviewColumns.has(col.key)), items,
-      (item, col) => col.key === 'round' ? item.round : observedAttribute(previewCell(item, col.key), groupRecord(scene, 'enemyPreview')));
+      (item, col) => col.key === 'round' ? item.round : observedAttribute(previewCell(item, col.key), record));
   }
 
   function render() {
+    if (!visible()) return;
     const scene = getScene();
-    const ready = preview ? scene.players.length > 0 : scene.ready;
-    const inSession = ready && !scene.settlement;
-    const old = scene.state === 'last_known';
+    renderedScene = scene;
     const combat = preview ? scene.frame != null : scene.combat;
     drawShop(scene);
     drawHand(scene);
@@ -451,15 +531,11 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     if (find('lineup').open) drawLineup(scene);
     drawPreview(scene);
 
-    const enemyOld = old || scene.fieldStates?.battleEnemies?.collectionState === 'last_known';
-    const battleItems = combat ? scene.enemies : undefined;
-    const battleStatus = !inSession ? '等待对局' : combat ? '等待有效样本' : '尚未作战';
-    enemyMeta.update({sourceFrame: scene.frame, latestKnownFrame: scene.latestFrame ?? scene.frame},
-      Array.isArray(battleItems) ? enemyOld ? '最后有效样本 · 旧' : '本次读取成功' : battleStatus);
+    enemyMeta.update({sourceFrame: scene.frame, latestKnownFrame: scene.latestFrame ?? scene.frame});
     show('table-actions', Boolean(enemyColumns?.length));
-    find('enemy-table').parentElement.hidden = !combat || !Array.isArray(battleItems);
-    show('battle-message', !combat || !Array.isArray(battleItems));
-    set('battle-message', combat ? '正在等待当前战斗的场上敌人数据。' : '进入作战后显示场上敌人。');
+    find('enemy-table').parentElement.hidden = !combat;
+    show('battle-message', !combat);
+    show('enemy-read-failure', Boolean(scene.enemyReadFailed));
     drawEnemies(scene);
 
     set('map-title', combat ? '战区地图' : '战备布局');
@@ -472,8 +548,9 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
       if (col.key === 'equipmentText') {
         const equipment = item.equipmentText ?? '装备未采集';
         if (['装备未采集','—'].includes(equipment)) return equipment;
-        if (scene.inventoryHistorical && (item.equipmentFromPreparation || !scene.deployedLineup)) return equipment + '（战备记录）';
-        return scene.lineupOld ? equipment + '（上次采集）' : equipment;
+        const historical = scene.inventoryHistorical && (item.equipmentFromPreparation || !scene.deployedLineup);
+        const text = equipment + (historical ? '（战备记录）' : scene.lineupOld ? '（上次采集）' : '');
+        return item.equipmentItems?.length ? {text, content:{items:item.equipmentItems, session:scene.session}} : text;
       }
       return observedAttribute(col.key === 'position' ? position(item) : item[col.key] ?? '—',
         {collectionState:scene.lineupState ?? scene.allyLayout?.state ?? scene.state}, scene.lineupOld || scene.state === 'last_known' || !!scene.settlement);
@@ -483,6 +560,16 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
   function drawMap(scene) {
     const view = getMap(scene);
     map.update(view, view.key);
+  }
+
+  function redrawEnemyPanels(visible) {
+    if (!visible || !renderedScene?.combat || !map
+        || (!find('battle-panel').open && !find('map-panel').open)) return;
+    const scene = {...renderedScene, ...enemyView(displayedBattle)};
+    enemyMeta.update({sourceFrame:scene.frame, latestKnownFrame:scene.latestFrame});
+    show('enemy-read-failure', Boolean(scene.enemyReadFailed));
+    drawEnemies(scene);
+    if (find('map-panel').open) drawMap(scene);
   }
 
   function drawEnemies(scene) {
@@ -543,17 +630,8 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     const redraw = () => { if (find('record').open) drawRecords(getScene()); };
     redraw();
     if (!report || !local || report.records || report.shopHistory || !report.shopHistoryRef) return;
-    historyScene.message = '正在读取本局商店记录…';
+    historyScene.operationSource = createArchiveOperationSource(report);
     redraw();
-    void exportShopReport(report,true).then(full => {
-      if (selectedReport !== report) return;
-      historyScene.records = legacyOperations(full);
-      historyScene.message = full.shopHistoryStatus === 'unavailable' ? '本局商店记录不可读。' : '';
-      redraw();
-    }).catch(error => {
-      void reportDiagnostic('ui.request_failed',error);
-      if (selectedReport === report) { historyScene.message = '本局商店记录读取失败。'; redraw(); }
-    });
   }
 
   const currentReportCatalog = key => imagePack.catalogKey && imagePack.catalogKey === key;
@@ -589,23 +667,29 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
   function initialize() {
     scenario.closest('label').hidden = !preview;
     find('shop-history').onclick = () => {
-      const snapshot = live?.status === 'waiting' ? live.lastBattle : live;
+      const snapshot = reportBattle(live);
       showHistory(snapshot?.betaReport ?? snapshot, !preview);
     };
     initReport();
     map = createMapRenderer(find('map'), {
+      deferOffscreen: true,
+      adaptiveDepth: !preview,
       emptyGrid: {rows: 6, cols: 10},
       portrait: (item, visual) => imagePack.image(item.characterId) || visual?.icon,
+      preferPortrait: true,
+      onRealTimeChange: preview ? undefined : () => {
+        if (visible() && find('map-panel').open) drawMap(getScene());
+      },
     });
     loadImagePack().then(source => {
       imagePack = source;
-      if (document.getElementById('page-garrison').classList.contains('active')) render();
+      if (visible()) render();
     }).catch(error => {
       void reportDiagnostic('ui.asset_unavailable', error);
       // 资源缺失会让名称/图标静默回退，必须让用户知道一次，而不是只留在控制台。
       notifyWarning?.('卫戍图标未载入，已用备用图标');
     });
-    lineupTable = pagedTable(find('lineup-table'), '战备阵容', {emptyMessage: ''});
+    lineupTable = pagedTable(find('lineup-table'), '战备阵容', {emptyMessage:'', renderContent:renderEquipmentCell});
     previewTable = pagedTable(find('preview-table'), '卫戍战备预告', {
       showFit: true,
       enemyPortraits: true,
@@ -644,7 +728,7 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     enemyTable = pagedTable(find('enemy-table'), '卫戍战时敌人', {
       showFit: true,
       enemyPortraits: true,
-      emptyMessage: '当前有效样本中没有场上敌人。',
+      emptyMessage: '暂无场上敌人数据。',
       onDetail: id => {
         if (!preview) return;
         const scene = getScene();
@@ -659,7 +743,7 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     for (const [key, draw] of [['lineup',drawLineup], ['record',drawRecords], ['map-panel',drawMap]]) {
       find(key).ontoggle = event => { if (event.currentTarget.open) draw(getScene()); };
     }
-    enemyMeta = createSourceMeta(find('enemy-meta'));
+    enemyMeta = createSourceMeta(find('enemy-meta'), {showStatus:false});
     scenario.onchange = () => {
       find('operation-filter').value = '';
       render();
@@ -667,12 +751,23 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
 
   }
 
+  const observedBattle = (snapshot, current) => !current && snapshot?.status === 'active'
+    ? {...snapshot, status:'old', meta:{...snapshot.meta, collectionState:'last_known'}}
+    : snapshot;
+
   return {
-    show(columns, snapshot, current = true, visible = true) {
-      live = !current && snapshot?.status === 'active'
-        ? {...snapshot, status:'old', meta:{...snapshot.meta, collectionState:'last_known'}}
-        : snapshot;
-      retained = retainPreparation(retained, live);
+    setActive(active) { map?.setActive(active); analytics?.setActive(active); },
+    updateMini(snapshot, current) {
+      if (analytics?.miniOpen()) analytics.update(observedBattle(snapshot, current), null, false);
+    },
+    show(columns, snapshot, current = true, visible = true, patch = null) {
+      live = observedBattle(snapshot, current);
+      displayedBattle = battleForDisplay(live);
+      const lastBattle = displayedBattle?.lastBattle;
+      const boardSnapshot = !displayedBattle?.captureSessionId && lastBattle?.captureSessionId
+        ? {...lastBattle, status:'old'} : displayedBattle;
+      retained = retainPreparation(retained, boardSnapshot);
+      acceptEnemySample(patch);
       if (current && live?.status === 'active' && live.captureSessionId && Number.isInteger(live.round)
           && stagedPhases.includes(live.phase)) {
         resumeReminders(live.captureSessionId);
@@ -690,6 +785,24 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
       setEnemyColumns(columns);
       render();
     },
-    destroy() { analytics?.closeMini(); map?.destroy(); },
+    updateEnemies(patch, visible) {
+      if (preview) return;
+      if (!patch) {
+        enemyPatch = null;
+        enemySample = undefined;
+        redrawEnemyPanels(visible);
+        return;
+      }
+      if (!enemyPatchForBattle(live, patch)) return;
+      acceptEnemySample(patch);
+      redrawEnemyPanels(visible);
+    },
+    disconnectEnemies(visible) {
+      if (!enemyPatch) return;
+      enemyPatch = null;
+      if (enemySample) enemySample = {...enemySample, record:{...enemySample.record, collectionState:'last_known'}};
+      redrawEnemyPanels(visible);
+    },
+    destroy() { analytics?.closeMini(); operationLog?.destroy(); enemyTable?.destroy(); previewTable?.destroy(); lineupTable?.destroy(); map?.destroy(); },
   };
 }

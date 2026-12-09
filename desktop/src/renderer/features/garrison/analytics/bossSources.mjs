@@ -13,7 +13,8 @@ function operatorName(characterId) {
 }
 
 export function bossIdentities(report, round) {
-  const entries = (Array.isArray(report.shopHistory?.rows) ? report.shopHistory.rows : []).filter(row =>
+  const evidence = report.shopIdentityEvidence ?? report.shopHistory?.rows;
+  const entries = (Array.isArray(evidence) ? evidence : []).filter(row =>
     Number.isInteger(row?.round) && row.round > 0 && row.round <= round &&
     (!row.stageId || !report.capture?.stageId || row.stageId === report.capture.stageId) &&
     (!row.modeId || !report.capture?.modeId || row.modeId === report.capture.modeId));

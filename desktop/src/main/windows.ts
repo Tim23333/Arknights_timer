@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, session, shell, globalShortcut, Me
 import path = require('node:path');
 import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import { registerDataTools } from './dataTools';
+import {bindGarrisonDownloads,isGarrisonDownload} from './garrisonDownload';
 import type {HostDiagnostics} from './diagnostics';
 import type {Connection} from './backend';
 import {installWorkspaceClosing} from './workspaceClosing';
@@ -188,10 +189,21 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
     answer(trusted(contents) && details.isMainFrame &&
       URL.parse(details.requestingUrl)?.origin === origin && allowed.has(permission));
   });
+  const garrisonDownloads = bindGarrisonDownloads(ses,origin);
+  ipcMain.handle('breeze:garrison-export', (event, route:unknown) => {
+    const win = windows.get('workbench');
+    if (disposed || !win || win.isDestroyed() || event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame || pageAt(URL.parse(event.senderFrame.url), origin) !== 'workbench') {
+      throw new Error('请从工作台导出卫戍战报。');
+    }
+    return garrisonDownloads.start(event.sender,route);
+  });
   ses.on('will-download', (event, item, contents) => {
     const target = URL.parse(item.getURL());
+    const garrisonExport = target && isGarrisonDownload(target);
     if (!trusted(contents) || !target || target.origin !== origin ||
-        !(target.protocol === 'blob:' || target.pathname === '/api/logs/download')) {
+        !(target.protocol === 'blob:' || target.pathname === '/api/logs/download' || garrisonExport) ||
+        (garrisonExport && !garrisonDownloads.observe(item,contents))) {
       event.preventDefault();
       return;
     }
@@ -362,7 +374,7 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
     if (disposePromise) return disposePromise;
     disposed = true;
     disposePromise = Promise.resolve().then(async () => {
-      for (const release of [() => configureEnemyInput(false), () => stopMiniInput?.(),
+      for (const release of [() => configureEnemyInput(false), () => stopMiniInput?.(), () => garrisonDownloads.dispose(),
         () => globalShortcut.unregister('Alt+K'), () => {enemyTray?.destroy();enemyTray=undefined;}]) {
         try {release();} catch (error) {void diagnostics.report('mini',error);}
       }

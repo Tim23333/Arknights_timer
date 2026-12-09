@@ -24,27 +24,6 @@ async function fetchPage(session, offset, limit, round, version) {
   }
 }
 
-export async function exportShopReport(report, local) {
-  const session = report?.captureSessionId;
-  if (!local || !/^[0-9a-f]{32}$/.test(session ?? '') || report.shopHistory) return report;
-  const version = report.shopHistoryRef?.token;
-  const rows = await readShopRows(session,version);
-  return rows === null ? {...report,shopHistoryStatus:'unavailable'} : {...report,shopHistory:{schema:1,rows}};
-}
-
-export async function readShopRows(session,version,round = null) {
-  const first = await fetchPage(session,0,200,round,version);
-  if (first.unavailable) return null;
-  const rows = [...first.rows];
-  while (rows.length < first.total) {
-    const page = await fetchPage(session,rows.length,Math.min(first.total-rows.length,200),round,version);
-    if (page.unavailable) return null;
-    if (!page.rows.length) throw new Error('商店归档已变化，请重新导出');
-    rows.push(...page.rows);
-  }
-  return rows;
-}
-
 export function showShopHistory(doc, openContent, report, local, itemName = id => id, inventoryLabel = () => null) {
   const host = element(doc,'section'), bar = element(doc,'div'), select = element(doc,'select');
   const status = element(doc,'span'), tableHost = element(doc,'div');
@@ -76,7 +55,8 @@ export function showShopHistory(doc, openContent, report, local, itemName = id =
   const empty = createEmptyState(doc,'暂无已观测的商店记录');
   empty.hidden = true;
   tableHost.after(empty);
-  let offset = 0, revision = 0;
+  let offset = 0, revision = 0, token = report?.shopHistoryRef?.token, nextOffset = 0;
+  const previousOffsets = [];
   const size = 25;
   async function draw() {
     const request = ++revision;
@@ -91,12 +71,13 @@ export function showShopHistory(doc, openContent, report, local, itemName = id =
       }
       let page;
       if (local && /^[0-9a-f]{32}$/.test(report?.captureSessionId ?? '') && !report.shopHistory) {
-        page = await fetchPage(report.captureSessionId, offset, size, select.value, report.shopHistoryRef?.token);
+        page = await fetchPage(report.captureSessionId, offset, size, select.value, token);
       } else {
         const rows = (report?.shopHistory?.rows ?? []).filter(row => !select.value || row.round === Number(select.value));
         page = {total:rows.length,rows:rows.slice(offset,offset+size)};
       }
       if (request !== revision || !host.isConnected) return;
+      token ??= page.token;
       if (page.unavailable) {
         table([]);
         status.textContent = '商店明细不可读，仍可查看本局战报。';
@@ -117,9 +98,11 @@ export function showShopHistory(doc, openContent, report, local, itemName = id =
         boardLabel:holding(row.lineup,row,true) ?? '—',
         slots:row.items.map(item => (item.slotId + 1) + ' · ' + itemName(item.chessId,row,item) + '（' + item.price + '）').join('、') || '空槽'})));
       previous.disabled = offset === 0;
-      next.disabled = offset+size >= page.total;
+      nextOffset = page.nextOffset ?? offset + page.rows.length;
+      next.disabled = nextOffset >= page.total;
       empty.hidden = page.total > 0;
-      status.textContent = page.total ? '第 ' + (1+Math.floor(offset/size)) + ' / ' + Math.ceil(page.total/size) + ' 页 · 共 ' + page.total + ' 条' : '';
+      status.textContent = page.total ? '第 ' + (offset+1) + '–' + (offset+page.rows.length) + ' 条 / 共 ' + page.total + ' 条' : '';
+      if (page.coverage?.state === 'partial') status.textContent += '　部分记录未能归档，详见日志。';
     } catch (error) {
       if (request !== revision) return;
       void reportDiagnostic('ui.request_failed', error);
@@ -127,10 +110,10 @@ export function showShopHistory(doc, openContent, report, local, itemName = id =
       status.textContent = '商店记录读取失败，请重新打开或刷新。';
     }
   }
-  select.onchange = () => { offset = 0; void draw(); };
-  previous.onclick = () => { offset = Math.max(0,offset-size); void draw(); };
-  next.onclick = () => { offset += size; void draw(); };
-  reload.onclick = () => void draw();
+  select.onchange = () => {offset=0;previousOffsets.length=0;void draw();};
+  previous.onclick = () => {offset=previousOffsets.pop() ?? 0;void draw();};
+  next.onclick = () => {previousOffsets.push(offset);offset=nextOffset;void draw();};
+  reload.onclick = () => {token=undefined;offset=0;previousOffsets.length=0;void draw();};
   void draw();
 }
 

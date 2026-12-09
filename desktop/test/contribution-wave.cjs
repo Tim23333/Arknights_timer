@@ -47,6 +47,7 @@ test('the Boss contribution wave keeps its profile and speed across the loop and
       const pathname = new URL(route.request().url()).pathname;
       if (pathname === '/') return route.fulfill({contentType:'text/html',
         headers:{'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:"}, body:
+        '<link rel="stylesheet" href="/shared/components/colorFlow.css">' +
         '<link rel="stylesheet" href="/features/garrison/analytics/report.css"><div id="rounds-host"></div>'});
       return route.fulfill({path:pathname.startsWith('/resources/') ? path.resolve(__dirname, '../..', pathname.slice(1)) : path.join(__dirname, '../src/renderer', pathname),
         contentType:pathname.endsWith('.mjs') ? 'text/javascript' : pathname.endsWith('.svg') ? 'image/svg+xml' : 'text/css'});

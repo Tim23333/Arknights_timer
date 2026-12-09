@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('breezeDesktop', {
   },
   pickAdbExecutable: (): Promise<string | null> => ipcRenderer.invoke('breeze:pick-adb'),
   dataTools: (action: string, structuredErrors?: boolean) => ipcRenderer.invoke('breeze:data-tools', action, structuredErrors === true),
+  exportGarrisonArchive: (route: string) => ipcRenderer.invoke('breeze:garrison-export',route),
   onWorkspaceClose: (callback:() => Promise<{saved:boolean;recoverable:boolean}>) => {
     const listener = (event:Electron.IpcRendererEvent) => {
       const [port] = event.ports;

@@ -425,7 +425,10 @@
                   <div class="garrison-balance"><dt>金币</dt><dd><span class="garrison-coin" aria-hidden="true"></span><strong id="garrison-coin"></strong></dd></div>
                   <div><dt>商店等级</dt><dd id="garrison-shop-level"></dd></div>
                   <div class="garrison-refresh-field">
-                    <dt id="garrison-refresh-title">已刷新次数</dt>
+                    <dt class="garrison-refresh-heading">
+                      <span id="garrison-refresh-title">已刷新次数</span>
+                      <button type="button" class="button quiet garrison-refresh-history" id="garrison-shop-history" aria-haspopup="dialog">刷新记录</button>
+                    </dt>
                     <dd class="garrison-refresh-counts">
                       <div class="garrison-refresh-group">
                         <em class="garrison-refresh-group-label">回合内</em>
@@ -444,7 +447,6 @@
                   <div><dt>冻结状态</dt><dd><span class="garrison-freeze-icon" id="garrison-freeze" role="img"></span></dd></div>
                 </dl>
               </div>
-              <div class="module-toolbar"><button type="button" class="button" id="garrison-shop-history" aria-haspopup="dialog">刷新记录</button></div>
               <ul class="garrison-goods" id="garrison-goods" aria-label="商店商品"></ul>
             </details>
             <details class="index-note" id="garrison-hand">
@@ -477,21 +479,22 @@
           </details>
           <details class="index-note garrison-enemy-section" id="garrison-battle-panel" data-attribute-lamps>
             <summary><strong id="garrison-enemies-title">战时敌人信息</strong></summary>
-            <div class="module-subbar"><span id="garrison-enemy-meta"></span></div>
+            <div class="module-subbar"><span id="garrison-enemy-meta"></span><span class="enemy-read-indicator"><span id="garrison-enemy-read-failure" class="enemy-read-failure" role="img" aria-label="战时敌人本次读取不可用" title="战时敌人本次读取不可用" hidden></span></span></div>
             <div id="garrison-table-actions" class="module-toolbar garrison-table-actions" hidden>
               <details id="garrison-column-picker" class="garrison-column-picker">
                 <summary class="button quiet">可选显示字段设置</summary>
                 <div class="garrison-column-options" id="garrison-column-options"></div>
               </details>
             </div>
-            <div class="table-scroll"><table id="garrison-enemy-table" class="data-table" aria-labelledby="garrison-enemies-title"><thead></thead><tbody></tbody></table></div>
-            <p class="empty-state" id="garrison-battle-message"></p>
+            <div class="table-scroll"><table id="garrison-enemy-table" class="data-table" data-viewport-lamps aria-labelledby="garrison-enemies-title"><thead></thead><tbody></tbody></table></div>
+            <p class="empty-state" id="garrison-battle-message">进入作战后显示场上敌人。</p>
           </details>
           <details class="index-note garrison-enemy-section" id="garrison-analytics">
             <summary><strong>卫戍战报</strong></summary>
             <div class="beta-report">
               <div class="module-toolbar beta-toolbar">
                 <span id="beta-report-source" hidden></span>
+                <button type="button" class="button" id="beta-report-enable" data-action="garrison-enable" hidden>启用卫戍引擎</button>
                 <label class="button" for="beta-report-input">导入 JSON</label>
                 <input id="beta-report-input" class="beta-file" type="file" accept="application/json,.json" multiple aria-label="导入对局 JSON">
                 <button type="button" class="button" id="beta-report-live" disabled>回到实时</button>

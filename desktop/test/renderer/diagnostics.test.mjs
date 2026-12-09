@@ -61,6 +61,16 @@ test('preview worker failure preserves the newest calculation and ignores replie
   assert.deepEqual(reports,['ui.action_failed']);
 });
 
+test('archived enhanced scenes expose partial fields independently of the protocol', () => {
+  const fields = Object.fromEntries(captureDetails({capture:{source:'host_protocol',target:'pc',captureMode:'enhanced',
+    sceneStatus:'partial',sceneCode:'CAPTURE.SOURCE_UNAVAILABLE',sceneIssues:{previewSkills:'CAPTURE.READ_FAILED'},
+    protocol_code:'CAPTURE.NPCAP_PERMISSION'}}));
+  assert.equal(fields['最近场景状态'],'部分场景可用');
+  assert.equal(fields['场景状态码'],'CAPTURE.SOURCE_UNAVAILABLE');
+  assert.equal(fields['预览敌人技能'],'CAPTURE.READ_FAILED');
+  assert.equal(fields['协议错误码'],'CAPTURE.NPCAP_PERMISSION');
+});
+
 test('successful resource installation survives a failed version-list refresh without suggesting a repeat', async t => {
   const nodes = new Map();
   const section = new EventTarget();
@@ -207,6 +217,21 @@ test('host statuses distinguish discovery, waiting for a match, capture and driv
   assert.equal(deviceFallbackSource({...pc,protocol_tool:'auto',protocol_status:'capture_unavailable'}),null);
   assert.equal(deviceFallbackSource({...pc,source:'emulator',protocol_tool:'auto',protocol_status:'capture_unavailable'}),'auto');
   assert.equal(Object.fromEntries(captureDetails({capture:{source:'host_protocol'}}))['采集来源'],'本机网卡协议采集');
+  const enhanced = Object.fromEntries(captureDetails({capture:{source:'host_protocol',target:'pc',
+    captureMode:'enhanced',sceneStatus:'scope_mismatch'}}));
+  assert.equal(enhanced['卫戍采集方式'],'增强模式');
+  assert.equal(enhanced['最近场景状态'],'等待场景与对局匹配');
+});
+
+test('PC enhanced status and diagnostics describe read-only scene capture', async () => {
+  const {protocolStateText} = await import('../../src/renderer/features/garrison/protocol.mjs');
+  const engines = {source:'pc', garrison_enabled:true, protocol_tool:'enhanced', protocol_status:'capturing'};
+  assert.equal(protocolStateText(engines), '正在读取本局 PC 客户端状态');
+  const fields = Object.fromEntries(captureDetails({capture:{source:'timeline_memory', transport:'pc_memory',
+    target:'pc', captureMode:'enhanced', sceneStatus:'current'}}));
+  assert.equal(fields['采集来源'], '微风的工具包内存采样');
+  assert.equal(fields['最近场景状态'], '场景已同步');
+  assert.equal(fields['数据包'], undefined);
 });
 
 test('field-table projection preserves a code-only failure while a stopped producer clears the hold', () => {

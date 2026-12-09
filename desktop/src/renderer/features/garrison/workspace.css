@@ -37,7 +37,10 @@
   font-size: 18px; line-height: 24px; font-weight: 800; font-variant-numeric: tabular-nums;
 }
 .garrison-shop-metrics .garrison-balance dd { color: #875514; }
-.garrison-shop-metrics .garrison-refresh-counts { gap: 5px; }
+.garrison-shop-metrics > .garrison-refresh-field { grid-template-rows: auto auto; min-width: 0; max-width: 100%; }
+.garrison-refresh-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.garrison-refresh-history { min-height: 24px; padding-block: 2px; padding-inline: 8px; }
+.garrison-shop-metrics .garrison-refresh-counts { flex-wrap: wrap; gap: 5px; }
 .garrison-refresh-field:not([data-sequence-only]) .garrison-observed-count,
 .garrison-refresh-field[data-sequence-only] .garrison-refresh-group > span:not(.garrison-observed-count) { display:none; }
 .garrison-refresh-group > span {
@@ -46,7 +49,6 @@
   white-space: nowrap;
 }
 .garrison-refresh-group > span > span { color: var(--muted); font-size: 11px; font-weight: 600; }
-/* 已刷新次数：大框内并排两个中框（回合内 / 总计），大框高度保持不变。 */
 .garrison-refresh-group {
   display: flex; align-items: center; gap: 4px; padding: 2px 6px;
   border-radius: 5px; white-space: nowrap;
@@ -74,7 +76,35 @@
 .garrison-good b { display: flex; align-items: center; gap: 4px; color: #875514; font-size: 13px; }
 .garrison-good .garrison-portrait { display: block; min-height: 0; width: 100%; height: 100%; object-fit: contain; }
 .garrison-good.garrison-hand-card { aspect-ratio: auto; grid-template-rows: 46px auto; align-content: start; }
-.garrison-hand-equipment { overflow-wrap: anywhere; }
+.garrison-equipment-strip {
+  --equipment-size: 24px;
+  --equipment-gap: 4px;
+  display: inline-flex;
+  gap: var(--equipment-gap);
+  max-inline-size: min(100%, calc(2 * var(--equipment-size) + var(--equipment-gap)));
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: thin;
+  vertical-align: middle;
+}
+.garrison-equipment-strip-cell { max-inline-size: 100%; }
+.garrison-equipment-tile {
+  box-sizing: border-box;
+  flex: 0 0 var(--equipment-size);
+  inline-size: var(--equipment-size);
+  block-size: var(--equipment-size);
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--control-rule, var(--line));
+  border-radius: 4px;
+  background: var(--control-paper);
+  scroll-snap-align: start;
+}
+.garrison-equipment-tile img { inline-size: 100%; block-size: 100%; object-fit: contain; }
+.garrison-equipment-tile:empty:not(.garrison-equipment-tile-empty)::before { content: '◇'; color: var(--muted); }
+.garrison-equipment-tile-empty { background: transparent; border-style: dashed; }
+.garrison-equipment-strip:focus-visible { outline: 2px solid var(--control-ink); outline-offset: 2px; }
 .garrison-good-empty { place-items: center; grid-template-rows: 1fr; color: var(--muted); background: transparent; }
 .garrison-coin {
   display: inline-block; width: 20px; aspect-ratio: 32 / 26; flex: none;
@@ -109,7 +139,7 @@
 .garrison-engine-row .setting-line { padding: 2px 0; }
 .garrison-engine-row > strong { font-size: 13px; }
 .garrison-engine-sub #protocol-tool-label { font-size: 11px; color: var(--muted); }
-.garrison-engine-sub .setting-line[hidden] { display: none; }
+.garrison-engine-sub[hidden], .garrison-engine-sub .setting-line[hidden] { display: none; }
 @media (max-width: 880px) {
   .garrison-columns {
     grid-template-columns: minmax(0, 1fr); grid-template-areas: "shop" "hand" "map" "lineup";
@@ -124,6 +154,7 @@
 }
 @media (max-width: 420px) {
   .garrison-shop-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .garrison-refresh-field { grid-column: 1 / -1; }
 }
 
 .forecast-details { display: grid; grid-template-columns: max-content 1fr; gap: .6rem 1.25rem; }
