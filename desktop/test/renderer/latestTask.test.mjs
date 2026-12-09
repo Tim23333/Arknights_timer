@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createLatestTask} from '../../src/renderer/shared/data/latestTask.mjs';
+import {createPreviewCalculation} from '../../src/renderer/shared/enemy-preview/calculation.mjs';
 
 test('one running task and the latest of 240 successors are executed', async () => {
   const jobs = [];
@@ -17,6 +18,35 @@ test('one running task and the latest of 240 successors are executed', async () 
   jobs[1].resolve('latest');
   assert.deepEqual(await submissions.at(-1),{status:'completed',value:'latest'});
   await queue.destroy();
+});
+
+test('enemy preview only transfers running input and can retire a failing worker', async () => {
+  const workers = [], published = [], diagnostics = [];
+  const calculation = createPreviewCalculation(value => published.push(value),{
+    createWorker() {
+      const worker = {inputs:[],postMessage(value) {this.inputs.push(structuredClone(value));},
+        terminate() {this.closed = true;}};
+      workers.push(worker);
+      return worker;
+    },
+    calculate:value => value,
+    report:event => diagnostics.push(event),
+  });
+  const run = revision => calculation.submit({revision,input:{payload:revision}});
+  const active = run(1);
+  await Promise.resolve();
+  const pending = Array.from({length:240},(_,index) => run(index+2));
+  const worker = workers[0];
+  assert.deepEqual(worker.inputs.map(item => item.revision),[1]);
+  worker.onmessage({data:{revision:1,result:'first'}});
+  await active;
+  assert.deepEqual(worker.inputs.map(item => item.revision),[1,241]);
+  worker.onerror({preventDefault() {},error:Error('stalled')});
+  await Promise.all(pending);
+  assert.deepEqual(published,[{revision:241,result:{payload:241}}]);
+  assert.equal(worker.closed,true);
+  assert.deepEqual(diagnostics,['ui.action_failed']);
+  calculation.destroy();
 });
 
 test('cancel keeps the running lease until it really settles, and destroy releases the pending task', async () => {

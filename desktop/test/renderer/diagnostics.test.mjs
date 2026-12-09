@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createActionFeedback, createReporter, failureText, RequestFailure, requestJson, stackFrames} from '../../src/renderer/shared/api/diagnostics.mjs';
+import {createPreviewCalculation} from '../../src/renderer/shared/enemy-preview/calculation.mjs';
 import {bindResourceVersionSettings} from '../../src/renderer/shared/components/resourceVersionSettings.mjs';
 import {createFieldDisplay} from '../../src/renderer/shared/data/fieldDisplay.mjs';
 import {createColumnPreferences} from '../../src/renderer/shared/components/columnPreferences.mjs';
@@ -38,6 +39,26 @@ test('identical failures and recovery remain independent across feature scopes',
   fail('overview');
   fail('roguelike');
   assert.deepEqual(seen, ['overview','roguelike','overview']);
+});
+
+test('preview worker failure preserves the newest calculation and ignores replies from the retired worker', async () => {
+  const reports = [], results = [];
+  let stopped = false;
+  const worker = {postMessage() {},terminate() {stopped = true;}};
+  const run = createPreviewCalculation(item => results.push(item),{
+    createWorker:() => worker, calculate:input => input * 2, report:event => reports.push(event),
+  });
+  const old = run.submit({revision:1,input:1});
+  await Promise.resolve();
+  const newest = run.submit({revision:2,input:5});
+  const late = worker.onmessage;
+  worker.onerror({error:new Error('worker failed'),preventDefault() {}});
+  await Promise.all([old,newest]);
+  late({data:{revision:1,result:0}});
+  await run.submit({revision:3,input:2});
+  assert.equal(stopped,true);
+  assert.deepEqual(results,[{revision:2,result:10},{revision:3,result:4}]);
+  assert.deepEqual(reports,['ui.action_failed']);
 });
 
 test('successful resource installation survives a failed version-list refresh without suggesting a repeat', async t => {
