@@ -1,0 +1,85 @@
+.stage-picker {
+  position: relative;
+  flex: 1 1 15rem;
+  min-width: min(100%,12rem);
+}
+.stage-picker-control {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: center;
+  min-height: 32px;
+  border: 1px solid var(--control-rule,var(--line));
+  border-radius: 5px;
+  color: var(--control-ink,var(--ink));
+  background: var(--control-paper);
+}
+.stage-picker-control > input[type=search] {
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 7px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.stage-picker-control > button {
+  display: grid;
+  place-items: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  margin-inline-end: 2px;
+  padding: 0;
+  border: 1px solid var(--control-rule,var(--line));
+  border-radius: 3px;
+  color: inherit;
+  background: var(--control-paper);
+  cursor: pointer;
+}
+.stage-picker-control > button::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.stage-picker-control > button[aria-expanded=true]::before {
+  transform: translateY(2px) rotate(225deg);
+}
+.stage-picker-control > button:enabled:is(:hover,[aria-expanded=true]) { background: var(--control-hover); }
+.stage-picker-control > button:disabled { opacity: .48; cursor: default; }
+.stage-picker-control:focus-within {
+  outline: 2px solid var(--control-ink,var(--ink));
+  outline-offset: 1px;
+}
+.stage-picker-control > input[type=search]:focus-visible { outline: none; }
+.stage-picker-control > button:focus-visible {
+  outline: 1px solid var(--control-ink,var(--ink));
+  outline-offset: -2px;
+}
+.stage-picker [hidden] { display: none !important; }
+.stage-picker-results {
+  position: absolute;
+  z-index: 6;
+  inset: calc(100% + 3px) 0 auto;
+  overflow: auto;
+  max-height: min(280px,40vh);
+  padding: 3px;
+  border: 1px solid var(--control-rule,var(--line));
+  border-radius: 5px;
+  color: var(--control-ink,var(--ink));
+  background: var(--control-paper);
+  overscroll-behavior: contain;
+}
+.stage-picker-results [role=option] {
+  padding: 5px 7px;
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.stage-picker-results [role=option]:is(:hover,[data-active]) {
+  background: var(--control-hover);
+}
+.stage-picker-results [role=option][aria-selected=true] { font-weight: 600; }
+.stage-picker-results [role=option][aria-disabled=true] { opacity: .6; cursor: default; }

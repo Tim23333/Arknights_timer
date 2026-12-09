@@ -28,6 +28,7 @@ import {clockChannelName, createClockPublisher} from '../shared/api/clockRelay.m
 import {createEnemyMiniPublisher} from '../shared/api/enemyMiniRelay.mjs';
 import {createDetailSelection} from '../shared/components/detailSelection.mjs';
 import {createStageGlobalRenderer} from '../features/general/stageGlobal.mjs';
+import {battleTopic, createRoguelikeWorkspace, roguelikeBattlePayload} from '../features/roguelike/workspace.mjs';
 import {createEntityDetails} from '../shared/components/entityDetails.mjs';
 import {initializeColumnPreferences} from '../shared/components/columnPreferences.mjs';
 import {waitForPresentation, getPresentationClient} from '../shared/api/presentation.mjs';
@@ -114,8 +115,18 @@ if (window.breezeDesktop) {
 }
 let entityDetails = null;
 const detailSelection = createDetailSelection(
-  target => command('detail', {...target, clientId:presentationClient}), error => toast(error.message, 'error'));
-const stageGlobal = createStageGlobalRenderer(byId('module-global'), {table:updateTable, policy:() => ui.policy, retained:() => staleAttributeTopics.has('stage_global')});
+  target => command('detail', {...target, clientId:presentationClient}, battleScope()),
+  error => toast(error.message, 'error', null, null, null, error.scope ?? battleScope()));
+const battleScope = () => ui.page === "roguelike" ? "roguelike" : "overview";
+const actionFeedback = createActionFeedback((label,code) => toast(label,"error"));
+const battleFeedback = createActionFeedback((label,code,scope) =>
+  toast(label,'error',null,null,'battle-feature-' + code, scope ?? "overview"));
+battleFeedback.scope = battleScope;
+const stageGlobal = createStageGlobalRenderer(byId('module-global'), {table:updateTable, policy:() => ui.policy, actionFeedback:battleFeedback,
+  retained:() => staleAttributeTopics.has('stage_global'), previewMode:() => ui.page === 'roguelike',
+  summaryData:data => ui.page === 'roguelike' ? {stage_global:battleModuleTopic('stage_global',data),clock:battleModuleClock(data)} : data,
+  online:() => modulesOnline, clockOnline:() => currentClockSample != null, request:api, openContent});
+const roguelike = createRoguelikeWorkspace(byId('page-roguelike'), {request:api});
 const garrison = createGarrisonWorkspace(document, {
   openContent,
   preview: new URLSearchParams(location.search).get('preview') === '1',
@@ -128,6 +139,11 @@ const garrison = createGarrisonWorkspace(document, {
   },
 });
 
+const battleWorkspaceVisible = () => ui.page === 'overview' || ui.page === 'roguelike';
+const workspaceScroll = new Map();
+
+const battleModuleTopic = key => ui.data[key];
+const battleModuleClock = () => ui.data.clock;
 function node(tag, className, text) {
   const element = document.createElement(tag);
   if (className) element.className = className;
@@ -285,6 +301,14 @@ function offerPacketToolFallback(data) {
 
 function showPage(page) {
   ui.page = byId("page-" + page) ? page : "overview";
+  if (battleWorkspaceVisible()) {
+    const battlePage = byId('page-' + ui.page);
+    const modules = byId('modules');
+    if (modules.parentElement !== battlePage) battlePage.append(modules);
+    set('overview-global-title', ui.page === 'roguelike' ? '局内状态' : '关卡全局状态');
+  }
+  roguelike.setActive(ui.page === 'roguelike');
+  stageGlobal.setActive(battleWorkspaceVisible());
   if (ui.page !== 'overview') resetEnemyRefresh();
   for (const element of document.querySelectorAll(".content > .page")) element.classList.toggle("active", element.id === "page-" + ui.page);
   for (const button of document.querySelectorAll('#pet-menu [data-page]')) {
@@ -322,7 +346,6 @@ function renderSettings(data) {
 
 bindReportDirectory(document, msg => toast(msg, 'error'));
 const detectDependencies = bindDependencySettings(document, window.breezeDesktop);
-const actionFeedback = createActionFeedback((label,code) => toast(label,"error",null,null,"feature-" + code));
 const refreshResourceVersions = bindResourceVersionSettings(byId('resource-versions'),actionFeedback);
 const refreshStorage = bindStorageSettings(byId('settings-storage'),{feedback:actionFeedback,onVersionRemoved:refreshResourceVersions,
   desktop:window.breezeDesktop?.dataTools ? window.breezeDesktop : undefined});
@@ -395,7 +418,7 @@ function renderEntityDetails() {
   if (!ui.detail || !entityDetails) return;
   const target = ui.detail;
   const basicTopic = entitySnapshot(target.kind) || {};
-  const detailTopic = ui.data[target.kind + '_detail'] || {};
+  const detailTopic = battleModuleTopic(target.kind + '_detail') || {};
   if (target.sessionId !== basicTopic.meta?.sessionId || target.generation !== ui.policy.generation) {
     detailModal.close();
     toast('战局或字段策略已更新，请重新打开详情', 'info');
@@ -687,7 +710,7 @@ function openCharacterOverview() {
 
 function renderCharacterOverview() {
   if (!detailDialog.open || !byId('character-overview-charts')) return;
-  const overview = ui.data.characterOverview || {};
+  const overview = battleModuleTopic('characterOverview') || {};
   const freshness = ui.connected ? metaLabel(overview.meta) : '后端连接中断 · 以下为最后已知累计';
   set('character-overview-status', `${freshness} · 全局总伤 ${formatValue(overview.globalTotal)}`);
   for (const metric of ['damage', 'healing']) {
@@ -707,7 +730,7 @@ function renderCharacterOverview() {
 }
 
 function renderRng() {
-  const rng = ui.data.rng || {};
+  const rng = battleModuleTopic('rng') || {};
   const roles = rng.by_role || {};
   const container = byId("rng-panels");
   for (const role of ["imp", "trivial"]) {
@@ -867,8 +890,23 @@ function render(changed = null) {
   if (has('columns') || has('garrison')) {
     garrison.show(data.columns?.enemy, data.garrison, ui.garrisonCurrent, ui.page === 'garrison');
   }
-  if (ui.page === "overview") {
-    if ((has('stage_global') || has('stage_map') || has('stage_units') || has('policyGeneration')) && byId('overview-global').open) stageGlobal.draw(data, has('policyGeneration'));
+  if (ui.page === 'roguelike' && (has('roguelike') || has('stage') || has('captureEngines') || has('policyGeneration'))) {
+    const modules = byId('modules');
+    modules.hidden = false;
+    modules.toggleAttribute('data-rogue-offline', !modulesOnline || !battleTopic(data.captureEngines?.source, data.stage));
+    roguelike.draw(data, modulesOnline, ui.policy.generation);
+  }
+  if (battleWorkspaceVisible()) {
+    if (ui.page === 'overview') byId('modules').removeAttribute('data-rogue-offline');
+    if ((has('stage_global') || has('stage_map') || has('stage_units') || has('stage_enemy_preview') ||
+        ui.page === 'roguelike' && has('roguelike') ||
+        has('stage') || has('captureEngines') || has('policyGeneration')) && byId('overview-global').open) {
+      stageGlobal.draw(data, has('policyGeneration'));
+    } else if (ui.page === 'roguelike' && (has('clock') || has('stage') || has('stage_map') ||
+        has('stage_units') || has('stage_enemy_preview') || has('stage_global') || has('roguelike') ||
+        has('captureEngines') || has('policyGeneration'))) {
+      stageGlobal.updateFollowers(data);
+    }
     if ((has('enemies') || has('columns') || has('policyGeneration')) && byId("overview-enemies").open) renderEntities("enemy",!!changed);
     if ((has('characters') || has('columns') || has('policyGeneration')) && byId("overview-characters").open) renderEntities("character",!!changed);
     if ((has('deploy') || has('stage')) && byId("overview-deploy").open) renderDeploy();
@@ -1299,6 +1337,7 @@ async function startLive() {
     if (keys.has('garrison')) ui.garrisonCurrent = connected.has('modules');
     if (keys.size === 1 && keys.has('clock')) {
       renderClock();
+      if (ui.page === 'roguelike') stageGlobal.updateFollowers(ui.data);
       return;
     }
     render(keys);
@@ -1536,6 +1575,7 @@ const logs = createLogs({command, toast,
   visible: operations.logsVisible,
 });
 const initialView = new URLSearchParams(location.search).get('view');
+window.breezeDesktop?.onWorkspaceClose?.(() => stageGlobal.prepareClose());
 if (initialView === 'logs') {
   // Keep old bookmarked log links, but do not start the full worktable streams.
   location.replace(new URL('/logs.html', location.href).href);
@@ -1544,5 +1584,5 @@ if (initialView === 'logs') {
     void reportDiagnostic('ui.action_failed', error);
     toast('工作台连接失败，请刷新重试', 'error');
   });
-  if (initialView === 'garrison') showPage('garrison');
+  if (initialView === 'garrison' || initialView === 'roguelike') showPage(initialView);
 }

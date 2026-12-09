@@ -164,6 +164,17 @@ def run(directory):
                                               "operationsRevision": operations["revision"]})
                 for topic, value in metrics_state.items():
                     streams["modules"].publish(topic, value)
+            elif action.startswith("roguelike-replay "):
+                streams['modules'].publish('roguelike', json.loads(action.split(" ", 1)[1]))
+            elif action.startswith("table-replay "):
+                updates = json.loads(action.split(" ", 1)[1])
+                metrics_state["enemyFastStream"] = True
+                for topic, value in updates.items():
+                    if topic in ("captureEngines", "columns"):
+                        metrics_state[topic] = value
+                    if topic in ("captureEngines", "columns", "enemy_fast", "enemies", "characters"):
+                        channel = "enemy-fast" if topic == "enemy_fast" else "modules"
+                        streams[channel].publish(topic, value)
             elif action == "close":
                 break
     finally:
