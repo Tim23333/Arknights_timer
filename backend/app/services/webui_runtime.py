@@ -138,7 +138,8 @@ class WebUiRuntime(QObject):
             download=self.diagnostics.download,
             streams=self._streams, stream_allowed=window._presentation.stream_allowed,
             report_store=getattr(getattr(window, '_garrison', None), 'report_store', None),
-            health=self.health, operations=window._operations_history.snapshot)
+            health=self.health, operations=window._operations_history.snapshot,
+            workspace_sources=self._workspace_sources)
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self.refresh)
@@ -147,6 +148,14 @@ class WebUiRuntime(QObject):
     def _detail_context(self):
         api = self.window._websocket_api
         return (getattr(self.window, '_source_epoch', 0), api.session_id if api is not None else None)
+
+    def _workspace_sources(self):
+        window = self.window
+        with window._pc_source_lock:
+            api = window._websocket_api
+            snapshots = api.accepted_sources(
+                ('roguelike', 'stage', 'stage_global', 'stage_enemy_preview')) if api is not None else {}
+            return window._capture_source, window._field_policy.snapshot().generation, snapshots
 
     @property
     def pc_enemy_fast_context(self):

@@ -20,5 +20,19 @@ contextBridge.exposeInMainWorld('breezeDesktop', {
     return () => ipcRenderer.removeListener('breeze:mini-state', listener);
   },
   pickAdbExecutable: (): Promise<string | null> => ipcRenderer.invoke('breeze:pick-adb'),
-  dataTools: (action: string) => ipcRenderer.invoke('breeze:data-tools', action),
+  dataTools: (action: string, structuredErrors?: boolean) => ipcRenderer.invoke('breeze:data-tools', action, structuredErrors === true),
+  onWorkspaceClose: (callback:() => Promise<{saved:boolean;recoverable:boolean}>) => {
+    const listener = (event:Electron.IpcRendererEvent) => {
+      const [port] = event.ports;
+      if (!port) return;
+      const send = (result?:{saved:boolean;recoverable:boolean}) => {
+        try {port.postMessage({saved:result?.saved === true,recoverable:result?.recoverable === true});}
+        catch { /* The host may already have closed the port after its deadline. */ }
+        finally {port.close();}
+      };
+      void Promise.resolve().then(callback).then(send,() => send());
+    };
+    ipcRenderer.on('breeze:workspace-close',listener);
+    return () => ipcRenderer.removeListener('breeze:workspace-close',listener);
+  },
 });

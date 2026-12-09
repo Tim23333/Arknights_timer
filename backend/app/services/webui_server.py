@@ -35,8 +35,10 @@ from .garrison_report_store import ArchiveVersionChanged, ShopHistoryUnavailable
 from .background_library import MAX_UPLOAD as BACKGROUND_MAX_UPLOAD, BackgroundLibrary
 from .pet_resources import LIMITS as PET_BODY_LIMITS, PetResources
 from .webui_preferences import WebUiPreferences
+from .workspace_scope import resolve_workspace_run
 from ..resource_control.budget import BudgetExceeded, ByteBudget
 from .http_resources import HttpResources, RequestMemory, error_json
+from .storage_health import storage_status
 
 _LOG = logging.getLogger(__name__)
 _WORKSPACE_LIMIT = 16 * 1024 * 1024  # Allows migration of existing whole browser workspaces.
@@ -186,7 +188,7 @@ class WebUiServer:
     def __init__(self, state_provider, policy_provider, policy_commit, command,
                  docs, asset_dir=None, port=0, download=None, streams=None, preferences=None,
                  stream_allowed=None, report_store=None, health=None, pet_root=None, background_root=None,
-                 operations=None):
+                 operations=None, workspace_sources=None):
         self._state = state_provider
         self._health = health or (lambda: {'status': 'ok'})
         self._operations = operations
@@ -204,6 +206,7 @@ class WebUiServer:
         self._resources = ResourceVersions(self._builtin.root, bundle_root() / 'game_data',
                                            data_root() / 'resource_versions')
         self._workspaces = WorkspaceStorage()
+        self._workspace_sources = workspace_sources
         self._resource_upload = threading.BoundedSemaphore(1)
         self._transport = HttpResources()
         self._clock_transport = ByteBudget(1024 * 1024, name='实时钟传输')
@@ -244,6 +247,12 @@ class WebUiServer:
         if self._server:
             return self.url
         owner = self
+        for library in (self._pet, self._background):
+            try:
+                library.initialize()
+            except (OSError, sqlite3.Error, TimelineError, ValueError):
+                _LOG.exception('媒体初始化受阻，读取将保留明确失败状态',
+                               extra={'evt': 'webui.media.initialize', 'code': 'STORAGE.READ_FAILED'})
 
         class Handler(BaseHTTPRequestHandler):
             def setup(self):
@@ -731,6 +740,8 @@ class WebUiServer:
                         self._send(200, owner._state())
                     elif path == "/api/health":
                         self._send(200, owner._health())
+                    elif path == '/api/storage/status':
+                        self._send(200, storage_status(owner._resources, owner._report_store))
                     elif path == "/api/operations/metrics" and owner._operations is not None:
                         self._send(200, owner._operations())
                     elif path == "/api/policy":
@@ -838,6 +849,47 @@ class WebUiServer:
                 except Exception as error:
                     self._exception(error)
 
+            def _workspace_request(self, kind, length):
+                if kind not in _WORKSPACE_KINDS:
+                    self._send(404, {'error': '未知工作区类型'})
+                    return
+                if not 0 < length <= _WORKSPACE_LIMIT:
+                    self._send(413, {'error': '工作区数据超过请求大小限制'})
+                    return
+                body = json.loads(self._read_body(length).decode('utf-8'), parse_constant=self._invalid_json_number)
+                if not isinstance(body, dict):
+                    raise ValueError('请求内容必须为对象')
+                run_scope = None
+                revalidate_run = None
+                try:
+                    if kind == 'roguelike':
+                        if owner._workspace_sources is None:
+                            raise WorkspaceConflict('当前肉鸽探索不可用')
+                        def verify_run():
+                            return resolve_workspace_run(body, *owner._workspace_sources())
+                        run_scope = verify_run()
+                        revalidate_run = verify_run
+                    with owner._resources.workspace_guard():
+                        result = owner._workspaces.handle(
+                            kind, body, run_scope=run_scope, revalidate_run=revalidate_run,
+                            retain_resource=self._retain_workspace_resource)
+                except WorkspaceConflict as error:
+                    self._send(409, {'error': str(error)}, code='UI.REQUEST_REJECTED')
+                    return
+                self._send(200, result)
+
+            def _retain_workspace_resource(self, snapshot_id):
+                try:
+                    owner._resources.retain(snapshot_id)
+                except FileNotFoundError as error:
+                    raise DataError('DATA.RESOURCE_MISSING', '布置引用的资源快照不可用') from error
+                except ResourceVersionIncompatible as error:
+                    raise DataError('DATA.RESOURCE_INCOMPATIBLE', '布置引用的资源快照版本不兼容') from error
+                except BudgetExceeded:
+                    raise
+                except RESOURCE_FORMAT_ERRORS as error:
+                    raise DataError('DATA.RESOURCE_INVALID', '布置引用的资源快照校验失败') from error
+
             @staticmethod
             def _invalid_json_number(_value):
                 raise ValueError('JSON 数字无效')
@@ -864,6 +916,9 @@ class WebUiServer:
                         return
                     if content_type != "application/json":
                         raise ValueError("请求必须使用 application/json")
+                    if path.startswith('/api/workspaces/'):
+                        self._workspace_request(path.removeprefix('/api/workspaces/'), length)
+                        return
                     if path.startswith("/api/pet/"):
                         route = path.removeprefix("/api/pet/")
                         limit = PET_BODY_LIMITS.get(route)
@@ -896,6 +951,11 @@ class WebUiServer:
                     if path == "/api/diagnostics/event":
                         record_client_event(body)
                         self._send(200, {"ok": True})
+                    elif path == '/api/storage/maintain':
+                        if body:
+                            raise ValueError('安全回收不接受自定义路径')
+                        result = owner._resources.maintain()
+                        self._send(200, {**result, 'reclaimedBytes': result['freed']})
                     elif path == '/api/resources/remove':
                         if set(body) != {'id'} or not isinstance(body['id'], str):
                             raise ValueError('需要指定唯一资源版本')

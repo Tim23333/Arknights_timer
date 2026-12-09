@@ -69,15 +69,28 @@ class BackgroundLibrary:
         self._file = (Path(root) if root is not None else data_root() / "backgrounds") / "library.sqlite3"
         self.art = ArtLibrary(art_root if art_root is not None else (Path(root) / "art" if root is not None else None))
         self._lock = threading.Lock()
+        self._ready = False
 
-    @contextmanager
-    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+    def initialize(self) -> None:
+        with self._lock:
+            if self._file.is_file() or self.art.file.is_file():
+                self._initialize()
+
+    def _initialize(self) -> None:
+        if self._ready:
+            return
         with self.art.transaction() as db:
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
                     db.execute(statement)
             self._migrate(db)
             db.execute("INSERT OR IGNORE INTO background_appearance VALUES (1, NULL, ?)", (DEFAULT_OPACITY,))
+        self._ready = True
+
+    @contextmanager
+    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        self._initialize()
+        with (self.art.transaction() if write else self.art.reader()) as db:
             yield db
 
     def _migrate(self, db: sqlite3.Connection) -> None:

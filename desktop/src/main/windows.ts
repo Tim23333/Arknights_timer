@@ -4,6 +4,7 @@ import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import { registerDataTools } from './dataTools';
 import type {HostDiagnostics} from './diagnostics';
 import type {Connection} from './backend';
+import {installWorkspaceClosing} from './workspaceClosing';
 
 type Page = 'workbench' | 'logs' | 'tool' | 'mini' | 'enemyMini' | 'addressing';
 const routes: Record<Page, string> = {workbench: '/', logs: '/logs.html', tool: '/timeline-tool/',
@@ -24,6 +25,7 @@ function pageAt(url: URL | null, origin: string): Page | undefined {
 
 export function createWindows(origin: string, onMainClosed: () => void, data: import('./dataDirectory').DataDirectory, diagnostics: HostDiagnostics, connection?:Connection) {
   const windows = new Map<Page, BrowserWindow>();
+  let prepareWorkspaceClose:(() => Promise<boolean>)|undefined;
   const trusted = (contents: WebContents | null) =>
     !!contents && [...windows.values()].some(w => !w.isDestroyed() && w.webContents === contents);
   registerDataTools(origin, () => windows.get('workbench'), data, diagnostics);
@@ -224,6 +226,8 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
       },
     });
     windows.set(page, win);
+    if (page === 'workbench') prepareWorkspaceClose = installWorkspaceClosing(win,origin,
+      error => {void diagnostics.report('shutdown',error);});
     if (page === 'enemyMini') {
       enemyShortcutAvailable = false;
       win.on('move', () => configureEnemyInput());
@@ -354,7 +358,7 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
       dialog.showErrorBox('桌面窗口打开失败', '请关闭后重新打开工具包。');
     }
   }
-  return {openMain: () => open('workbench'), dispose:() => {
+  return {openMain: () => open('workbench'), prepareWorkspaceClose:() => prepareWorkspaceClose?.() ?? Promise.resolve(true), dispose:() => {
     if (disposePromise) return disposePromise;
     disposed = true;
     disposePromise = Promise.resolve().then(async () => {

@@ -5,6 +5,8 @@ import { connectBackend, ensureFreePort, type Connection } from './backend';
 import { createWindows } from './windows';
 import { DataDirectory } from './dataDirectory';
 import { HostDiagnostics } from './diagnostics';
+import {createMigrationBackend} from './storage/storageProcess';
+import {STORAGE_STORES} from './storage/registry.generated';
 
 app.commandLine.appendSwitch('lang', 'zh-CN');
 
@@ -23,21 +25,21 @@ const diagnostics = new HostDiagnostics(() => process.env.TIMELINE_LOG_DIR || pa
 
 async function start() {
   await app.whenReady();
+  const location = {appPath:app.getAppPath(),packaged:app.isPackaged,
+    resources:process.resourcesPath,executable:process.execPath};
   const data = new DataDirectory(defaultData, path.join(app.getPath('userData'), 'data-location.json'),
-    app.isPackaged || !process.env.BREEZE_BACKEND_URL);
+    app.isPackaged || !process.env.BREEZE_BACKEND_URL,createMigrationBackend(location));
   let warning: Error | undefined;
   try {
-    warning = await data.init(ensureFreePort);
+    warning = await data.init(ensureFreePort,startup.signal);
   } catch (error) {
     await startupFailed('数据目录配置读取失败', 'migrate', error);
     return;
   }
   dataPath = data.current;
   try {
-    connection = await connectBackend({
-      dataPath, appPath: app.getAppPath(), packaged: app.isPackaged,
-      resources: process.resourcesPath, executable: process.execPath,
-    }, startup.signal, (action, error) => diagnostics.report(action, error));
+    connection = await connectBackend({...location,dataPath},startup.signal,
+      (action,error) => diagnostics.report(action,error));
   } catch (error) {
     if (warning) await diagnostics.report('migrate', warning);
     await startupFailed('微风的工具包启动失败', 'start', error);
@@ -73,7 +75,8 @@ async function startupFailed(title: string, action: 'migrate' | 'start' | 'load'
 
 function prepareProfile(): boolean {
   if (!app.isPackaged) return true;
-  const profile = path.join(base, 'data', 'desktop-profile');
+  const portableProfile = STORAGE_STORES.find(store => store.storeId === 'desktop_profile')!;
+  const profile = path.join(base,'data',portableProfile.relativePath);
   try {
     mkdirSync(profile, {recursive: true});
     // Creating an entry verifies the directory ACL even for an existing profile.
@@ -104,9 +107,13 @@ if (!prepareProfile()) {
     quitting = true;
     startup.abort();
     void (async () => {
-      try { await startTask; await windows?.dispose(); await diagnostics.flush(); await connection?.stop(); }
+      try {
+        await startTask;
+        if (await windows?.prepareWorkspaceClose() === false) {quitting = false;return;}
+        await windows?.dispose(); await diagnostics.flush(); await connection?.stop();
+      }
       catch (error) { await diagnostics.report('shutdown', error); }
-      finally { await diagnostics.flush(); cleaned = true; app.quit(); }
+      finally { if (quitting) {await diagnostics.flush();cleaned = true;app.quit();} }
     })();
   });
   startTask = start().catch(error => startupFailed('微风的工具包窗口启动失败', 'load', error));

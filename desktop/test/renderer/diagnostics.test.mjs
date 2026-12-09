@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createActionFeedback, createReporter, failureText, RequestFailure, requestJson, stackFrames} from '../../src/renderer/shared/api/diagnostics.mjs';
+import {bindResourceVersionSettings} from '../../src/renderer/shared/components/resourceVersionSettings.mjs';
 import {createFieldDisplay} from '../../src/renderer/shared/data/fieldDisplay.mjs';
 import {createColumnPreferences} from '../../src/renderer/shared/components/columnPreferences.mjs';
 import {protocolFailure} from '../../src/renderer/features/garrison/protocol.mjs';
@@ -37,6 +38,51 @@ test('identical failures and recovery remain independent across feature scopes',
   fail('overview');
   fail('roguelike');
   assert.deepEqual(seen, ['overview','roguelike','overview']);
+});
+
+test('successful resource installation survives a failed version-list refresh without suggesting a repeat', async t => {
+  const nodes = new Map();
+  const section = new EventTarget();
+  section.querySelector = key => {
+    if (!nodes.has(key)) nodes.set(key,Object.assign(new EventTarget(),{options:[],value:''}));
+    return nodes.get(key);
+  };
+  const calls = [], notices = [];
+  t.mock.method(globalThis,'fetch',async url => {
+    calls.push(url);
+    return url.endsWith('/install') ? Response.json({id:'new'}) :
+      Response.json({error:'目录读取失败',code:'STORAGE.READ_FAILED'},{status:503});
+  });
+  const feedback = createActionFeedback(label => notices.push(label));
+  bindResourceVersionSettings(section,feedback);
+  const file = section.querySelector('[data-resource-file]');
+  file.files = [new Blob(['offline sample'])];
+  file.dispatchEvent(new Event('change'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls,['/api/resources/install','/api/resources/versions']);
+  assert.match(section.querySelector('[data-resource-status]').textContent,/已安装.*STORAGE\.READ_FAILED/);
+  assert.deepEqual(notices,[]);
+});
+
+test('resource directory status preserves codes delivered alongside a usable catalog', async t => {
+  const nodes = new Map();
+  const section = new EventTarget();
+  section.querySelector = key => {
+    if (!nodes.has(key)) nodes.set(key,{addEventListener() {},replaceChildren() {},options:[],value:''});
+    return nodes.get(key);
+  };
+  const catalog = {installed:[],problem:'资源激活状态不可读',problemCode:'STORAGE.READ_FAILED'};
+  t.mock.method(globalThis,'fetch',async () => Response.json(catalog));
+  const refresh = bindResourceVersionSettings(section);
+  const status = section.querySelector('[data-resource-status]');
+  await refresh();
+  assert.equal(status.textContent,'资源激活状态不可读 · STORAGE.READ_FAILED');
+  delete catalog.problemCode;
+  await refresh();
+  assert.equal(status.textContent,'资源激活状态不可读');
+  delete catalog.problem;
+  await refresh();
+  assert.equal(status.textContent,'');
 });
 
 test('the report exposes both the specific PC reset cause and legacy source resets', () => {

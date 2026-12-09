@@ -1,9 +1,7 @@
 """Shared, content-addressed media files with transactional owner references.
 
-Files are atomically published before SQLite references commit. Rollbacks and
-interrupted publication may leave unreferenced files; the next transaction's
-collection removes those while holding SQLite's writer lock. Referenced files
-are never removed until the last owner reference has committed its deletion.
+Files publish atomically before their SQLite references commit. Reclamation
+runs on one background worker and coordinates with reader and writer locks.
 """
 from __future__ import annotations
 
@@ -13,6 +11,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing, contextmanager
+from threading import Lock, Thread
 from pathlib import Path
 from typing import Iterator
 from uuid import uuid4
@@ -25,6 +24,12 @@ _EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
                "image/webp": ".webp", "image/bmp": ".bmp", "audio/wav": ".wav",
                "audio/mpeg": ".mp3"}
 _MANAGED = re.compile(r"[a-f0-9]{64}\.(?:png|jpg|gif|webp|bmp|wav|mp3|bin)")
+_TEMPORARY = re.compile(_MANAGED.pattern + r"\.[a-f0-9]{32}\.tmp")
+_COLLECT_BATCH = 64
+_MAX_READ_BYTES = 64 * 1024 * 1024
+_COLLECTION_LOCK = Lock()
+_COLLECTION_PENDING: dict[Path, ArtLibrary] = {}
+_COLLECTION_RUNNING = False
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS {prefix}objects (
     hash TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE,
@@ -35,6 +40,7 @@ CREATE TABLE IF NOT EXISTS {prefix}refs (
     hash TEXT NOT NULL REFERENCES objects(hash),
     PRIMARY KEY(namespace,key,variant)
 );
+CREATE INDEX IF NOT EXISTS {prefix}refs_by_hash ON refs(hash);
 CREATE TABLE IF NOT EXISTS {prefix}migrations (
     namespace TEXT NOT NULL, source TEXT NOT NULL,
     PRIMARY KEY(namespace,source)
@@ -46,10 +52,52 @@ def _prefix(db: sqlite3.Connection) -> str:
     return "art." if any(row[1] == "art" for row in db.execute("PRAGMA database_list")) else ""
 
 
+def _collect_pending() -> None:
+    global _COLLECTION_RUNNING
+    while True:
+        with _COLLECTION_LOCK:
+            if not _COLLECTION_PENDING:
+                _COLLECTION_RUNNING = False
+                return
+            art = _COLLECTION_PENDING.pop(next(iter(_COLLECTION_PENDING)))
+        art.collect()
+
+
 class ArtLibrary:
     def __init__(self, root: Path | None = None) -> None:
         self.root = Path(root) if root is not None else data_root() / "art"
         self.file = self.root / "library.sqlite3"
+        self._schema_ready = False
+
+    def _schedule_collection(self) -> None:
+        global _COLLECTION_RUNNING
+        with _COLLECTION_LOCK:
+            key = self.root.resolve()
+            if len(_COLLECTION_PENDING) >= 32 and key not in _COLLECTION_PENDING:
+                _LOG.warning("媒体库回收等待下次提交", extra={"evt": "art.collect"})
+                return
+            _COLLECTION_PENDING[key] = self
+            if not _COLLECTION_RUNNING:
+                worker = Thread(target=_collect_pending, name="art-collection", daemon=True)
+                try:
+                    worker.start()
+                except RuntimeError:
+                    _COLLECTION_PENDING.pop(key, None)
+                    _LOG.exception("媒体回收线程无法启动", extra={"evt": "art.collect"})
+                    return
+                _COLLECTION_RUNNING = True
+
+    @contextmanager
+    def reader(self, metadata_file: Path | None = None) -> Iterator[sqlite3.Connection]:
+        """Keep a read transaction open until the caller has read its media files."""
+        target = metadata_file or self.file
+        with closing(sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            if metadata_file is not None:
+                db.execute("ATTACH DATABASE ? AS art", (self.file.resolve().as_uri() + "?mode=ro",))
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            with db:
+                yield db
 
     @contextmanager
     def transaction(self, metadata_file: Path | None = None) -> Iterator[sqlite3.Connection]:
@@ -66,7 +114,9 @@ class ArtLibrary:
                 if metadata_file:
                     db.execute("ATTACH DATABASE ? AS art", (str(self.file),))
                     db.execute("PRAGMA art.journal_mode=DELETE")
-                db.executescript(_SCHEMA.format(prefix=_prefix(db)))
+                if not self._schema_ready:
+                    db.executescript(_SCHEMA.format(prefix=_prefix(db)))
+                    self._schema_ready = True
                 db.execute("BEGIN IMMEDIATE")
                 with db:
                     yield db
@@ -74,9 +124,7 @@ class ArtLibrary:
             _LOG.exception("媒体库事务失败", extra={"code": "STORAGE.WRITE_FAILED", "evt": "art.transaction"})
             raise
         finally:
-            # Also runs after rollback: a published file without a committed
-            # object/reference is recoverable garbage, never a visible asset.
-            self.collect()
+            self._schedule_collection()
 
     def _path(self, relative: str) -> Path:
         pieces = relative.split("/")
@@ -127,8 +175,13 @@ class ArtLibrary:
         if not row:
             raise LookupError("资源不存在")
         mime, relative, digest, size = row
+        if type(size) is not int or not 0 < size <= _MAX_READ_BYTES:
+            raise StorageError("STORAGE.READ_FAILED", "媒体库文件大小超出读取范围")
         try:
-            raw = self._path(relative).read_bytes()
+            with self._path(relative).open("rb") as stream:
+                if os.fstat(stream.fileno()).st_size != size:
+                    raise StorageError("STORAGE.READ_FAILED", "媒体库文件大小校验失败")
+                raw = stream.read(size + 1)
         except OSError as error:
             _LOG.exception("媒体库文件读取失败", extra={"code": "STORAGE.READ_FAILED", "evt": "art.read"})
             raise StorageError("STORAGE.READ_FAILED", "媒体库文件不可读") from error
@@ -165,27 +218,42 @@ class ArtLibrary:
         db.execute(f"INSERT INTO {_prefix(db)}migrations VALUES (?,?)", (namespace, "legacy/" + source.name))
 
     def collect(self) -> None:
-        """Serialize GC with every publisher, including separate service instances."""
+        """Recheck each small batch under an exclusive SQLite lock before unlink."""
         if not self.file.is_file():
             return
         try:
-            with closing(sqlite3.connect(self.file, timeout=5)) as db, db:
-                db.execute("BEGIN IMMEDIATE")
-                known = set()
-                for digest, relative in db.execute("SELECT hash,path FROM objects").fetchall():
-                    if db.execute("SELECT 1 FROM refs WHERE hash=? LIMIT 1", (digest,)).fetchone():
-                        known.add(relative)
-                    else:
-                        self._path(relative).unlink(missing_ok=True)
-                        db.execute("DELETE FROM objects WHERE hash=?", (digest,))
+            with closing(sqlite3.connect(self.file, timeout=5)) as db:
+                db.execute("PRAGMA foreign_keys=ON")
+                last = ""
+                while True:
+                    rows = db.execute("SELECT hash,path FROM objects o WHERE hash>? "
+                                      "AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.hash=o.hash) "
+                                      "ORDER BY hash LIMIT ?", (last, _COLLECT_BATCH)).fetchall()
+                    if not rows:
+                        break
+                    last = rows[-1][0]
+                    with db:
+                        db.execute("BEGIN EXCLUSIVE")
+                        for digest, relative in rows:
+                            deleted = db.execute(
+                                "DELETE FROM objects WHERE hash=? AND NOT EXISTS "
+                                "(SELECT 1 FROM refs WHERE hash=?)", (digest, digest))
+                            if deleted.rowcount:
+                                self._path(relative).unlink(missing_ok=True)
                 for directory in ("files", "thumbnails"):
-                    for path in (self.root / directory).iterdir():
-                        relative = directory + "/" + path.name
-                        if path.is_file() and ((_MANAGED.fullmatch(path.name) and relative not in known) or
-                                               re.fullmatch(_MANAGED.pattern + r"\.[a-f0-9]{32}\.tmp", path.name)):
-                            if not path.resolve().is_relative_to(self.root.resolve()):
-                                raise StorageError("STORAGE.READ_FAILED", "媒体库回收路径越界")
-                            path.unlink()
+                    with os.scandir(self.root / directory) as entries:
+                        for entry in entries:
+                            relative = directory + "/" + entry.name
+                            if (entry.is_file(follow_symlinks=False)
+                                    and (_MANAGED.fullmatch(entry.name) or _TEMPORARY.fullmatch(entry.name))
+                                    and not db.execute("SELECT 1 FROM objects WHERE path=?", (relative,)).fetchone()):
+                                with db:
+                                    db.execute("BEGIN EXCLUSIVE")
+                                    if not db.execute("SELECT 1 FROM objects WHERE path=?", (relative,)).fetchone():
+                                        path = Path(entry.path)
+                                        if not path.resolve().is_relative_to(self.root.resolve()):
+                                            raise StorageError("STORAGE.READ_FAILED", "媒体库回收路径越界")
+                                        path.unlink(missing_ok=True)
         except (sqlite3.Error, OSError, StorageError):
             # The committed references remain authoritative. A locked file or
             # interrupted cleanup is retried by the next transaction.

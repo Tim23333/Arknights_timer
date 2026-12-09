@@ -58,6 +58,7 @@ def test_pet_migration_failure_retry_preserves_ids_bindings_and_original(tmp_pat
     with pytest.raises(Exception) as raised:
         pet.handle("roles.json", {}, None)
     assert raised.value.code == "STORAGE.MIGRATION_FAILED"
+    pet.art.collect()
     assert not list((pet.art.root / "files").iterdir())
     with closing(sqlite3.connect(pet.art.file)) as db:
         assert db.execute("SELECT count(*) FROM refs").fetchone()[0] == 0
@@ -89,17 +90,32 @@ def test_same_bytes_survive_until_last_reference_and_recover_orphans(tmp_path):
     with art.transaction() as db:
         assert art.read(db, "second", "image")[1] == raw
         art.remove(db, "second", "image")
+    art.collect()
     assert not paths[0].exists()
     with pytest.raises(ValueError):
         with art.transaction() as db:
             art.put(db, "failed", "image", raw, "image/png")
             raise ValueError("rollback")
+    art.collect()
     assert not list((art.root / "files").iterdir())
     orphan = art.root / "files" / ("f" * 64 + ".png")
     orphan.write_bytes(raw)
-    with ArtLibrary(art.root).transaction():
-        pass
+    ArtLibrary(art.root).collect()
     assert not orphan.exists()
+
+
+def test_media_get_reuses_committed_schema_without_starting_write_transaction(tmp_path, monkeypatch):
+    library = BackgroundLibrary(tmp_path)
+    ident = library.upload('wallpaper.png', picture())['current']['id']
+
+    def forbid(*_args, **_kwargs):
+        pytest.fail('Existing media GET entered a write transaction')
+
+    monkeypatch.setattr(library.art, 'transaction', forbid)
+    assert library.image(ident)
+    with closing(sqlite3.connect(library.art.file)) as db:
+        plan = db.execute('EXPLAIN QUERY PLAN SELECT 1 FROM refs WHERE hash=?', (ident,)).fetchone()[3]
+    assert 'INDEX' in plan and 'SCAN' not in plan
 
 
 @pytest.mark.parametrize("fmt", ["PNG", "JPEG", "GIF", "WEBP", "BMP"])
@@ -187,6 +203,7 @@ def test_failed_garbage_collection_retries_without_restoring_deleted_reference(t
     with art.transaction() as db:
         with pytest.raises(LookupError):
             art.read(db, "owner", "image")
+    art.collect()
     assert not path.exists()
 
 

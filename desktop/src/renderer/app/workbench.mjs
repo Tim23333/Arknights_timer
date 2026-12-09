@@ -1,11 +1,13 @@
 import {deviceFallbackSource, protocolTools} from '../features/garrison/protocol.mjs';
-import {observePageErrors, preference, reportDiagnostic, requestJson} from '../shared/api/diagnostics.mjs';
+import {createActionFeedback, observePageErrors, preference, reportDiagnostic, requestJson} from '../shared/api/diagnostics.mjs';
 import {sourceStopped, observedAttribute} from '../shared/components/attributeValue.mjs';
 import {formatValue, formatClock, fieldTopic, assessField, metaLabel, policyFields, deployView, pieData, departedView, isDepartedEnemy, enemyMonitorSnapshot, createEnemyRosterProjection, monitorStatus, entityColumnValue} from "../shared/data/model.mjs";
 import {createEnemyLiveFieldProjection, enemyLiveDetail, enemyLiveFieldTopics} from '../shared/data/model.mjs';
 import {bindGoldFoil} from '../shared/components/goldFoil.mjs';
 import {bindReportDirectory} from '../shared/components/desktopDataTools.mjs';
 import {bindDependencySettings} from '../shared/components/dependencySettings.mjs';
+import {bindResourceVersionSettings} from '../shared/components/resourceVersionSettings.mjs';
+import {bindStorageSettings} from '../shared/components/storageSettings.mjs';
 import {createWorkspaceBackground} from '../shared/components/workspaceBackground.mjs';
 import {renderPie} from '../shared/components/pieChart.mjs';
 import {policyChanges} from '../shared/data/policyChanges.mjs';
@@ -301,6 +303,10 @@ function renderSettings(data) {
 
 bindReportDirectory(document, msg => toast(msg, 'error'));
 const detectDependencies = bindDependencySettings(document, window.breezeDesktop);
+const actionFeedback = createActionFeedback((label,code) => toast(label,"error",null,null,"feature-" + code));
+const refreshResourceVersions = bindResourceVersionSettings(byId('resource-versions'),actionFeedback);
+const refreshStorage = bindStorageSettings(byId('settings-storage'),{feedback:actionFeedback,onVersionRemoved:refreshResourceVersions,
+  desktop:window.breezeDesktop?.dataTools ? window.breezeDesktop : undefined});
 function selectSettingsView(view) {
   for (const button of settingsDialog.querySelectorAll('[data-settings-view]')) {
     const selected = button.dataset.settingsView === view;
@@ -310,12 +316,14 @@ function selectSettingsView(view) {
   }
   operations.render();
   if (view === 'general') void detectDependencies();
+  if (view === 'storage') void refreshStorage();
 }
 
 function openSettings(view = "general") {
   settingsModal.open();
   selectSettingsView(view);
   renderSettings(ui.data);
+  if (view === 'general' && byId('resource-versions')?.open) void refreshResourceVersions();
 }
 
 function releaseDetail() {

@@ -249,6 +249,7 @@
       <header class="settings-header"><h2 id="settings-title">运行设置</h2><button class="close-button" type="button" data-dialog-dismiss data-dismiss-settings aria-label="关闭运行设置" autofocus>×</button></header>
       <div class="operations-switch settings-nav" role="group" aria-label="设置分类">
         <button type="button" class="button primary" data-settings-view="general" aria-controls="settings-general" aria-pressed="true">常规设置</button>
+        <button type="button" class="button" data-settings-view="storage" aria-controls="settings-storage" aria-pressed="false">存储与资源</button>
         <button type="button" class="button" data-settings-view="metrics" aria-controls="operations-metrics" aria-pressed="false">运维指标</button>
         <button type="button" class="button" data-settings-view="logs" aria-controls="operations-logs" aria-pressed="false">实时日志</button>
       </div>
@@ -265,6 +266,23 @@
               <a class="button" href="https://github.com/Tim23333/Arknights_timer/releases" target="_blank" rel="noopener noreferrer">版本发布</a>
             </div>
           </div>
+          <details class="resource-version-settings" id="resource-versions">
+            <summary>资源版本</summary>
+            <dl class="status-facts">
+              <div><dt>对应版本</dt><dd data-resource-game>等待读取</dd></div>
+              <div><dt>资源快照</dt><dd data-resource-active>—</dd></div>
+              <div><dt>待启用</dt><dd data-resource-pending>—</dd></div>
+            </dl>
+            <ul class="resource-pack-list" data-resource-packs></ul>
+            <div class="project-links">
+              <button class="button" type="button" data-resource-import>导入资源包</button>
+              <input type="file" accept=".zip" data-resource-file hidden>
+              <label class="setting-line"><span>已安装版本</span><select data-resource-select aria-label="已安装资源版本"></select></label>
+              <button class="button" type="button" data-resource-enable>下次启动启用</button>
+              <button class="button" type="button" data-resource-rollback>恢复上一版本</button>
+            </div>
+            <p class="dependency-status" role="status" data-resource-status></p>
+          </details>
         </section>
         <section class="settings-module" id="settings-dependencies" aria-labelledby="settings-dependencies-title">
           <h2 class="settings-module-title" id="settings-dependencies-title">依赖管理</h2>
@@ -338,6 +356,38 @@
           </section>
         </section>
         </div>
+      <div class="settings-column settings-view" id="settings-storage" hidden>
+        <section class="settings-module" aria-labelledby="storage-overview-title">
+          <h2 class="settings-module-title" id="storage-overview-title">存储用量</h2>
+          <dl class="status-facts storage-facts">
+            <div data-storage-root-row hidden><dt>数据目录</dt><dd data-storage-root>—</dd></div>
+            <div data-storage-pending-row hidden><dt>待迁移到</dt><dd data-storage-pending>—</dd></div>
+            <div><dt>可用空间</dt><dd data-storage-free>—</dd></div>
+            <div><dt>预留空间</dt><dd data-storage-reserved>—</dd></div>
+            <div><dt>待删除失败</dt><dd data-storage-failures>—</dd></div>
+            <div><dt>归档状态</dt><dd data-storage-health>—</dd></div>
+            <div data-storage-desktop-row hidden><dt>桌面资料</dt><dd data-storage-desktop>—</dd></div>
+            <div data-storage-retained-row hidden><dt>迁移保留</dt><dd data-storage-retained>—</dd></div>
+          </dl>
+          <div class="storage-table-wrap">
+            <table class="storage-usage-table">
+              <thead><tr><th scope="col">分类</th><th scope="col">实际占用</th><th scope="col">可安全回收</th><th scope="col">引用保护</th></tr></thead>
+              <tbody data-storage-categories></tbody>
+            </table>
+          </div>
+          <div class="project-links">
+            <button class="button" type="button" data-storage-refresh>刷新</button>
+            <button class="button primary" type="button" data-storage-maintain disabled>安全回收</button>
+            <button class="button" type="button" data-storage-open-directory hidden>打开数据目录</button>
+            <button class="button" type="button" data-storage-migrate hidden>迁移数据目录</button>
+          </div>
+          <p class="dependency-status" role="status" data-storage-status></p>
+        </section>
+        <section class="settings-module" aria-labelledby="storage-versions-title">
+          <h2 class="settings-module-title" id="storage-versions-title">已安装资源版本</h2>
+          <ul class="storage-version-list" data-storage-versions></ul>
+        </section>
+      </div>
       <section class="operations-content settings-view" hidden id="operations-metrics" aria-label="采集指标">
         <p class="operations-empty" id="operations-empty">等待引擎状态</p>
         <div id="operations-dashboard" hidden>

@@ -3,6 +3,7 @@ import json
 import logging
 import platform
 import sqlite3
+from threading import Lock
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -109,6 +110,19 @@ class PetResources:
         self.root = Path(root) / "plugins" / "breeze" if root is not None else data_root() / "plugins" / "breeze"
         self._legacy = (Path(root) if root is not None else data_root() / "pet") / "resources.sqlite3"
         self.art = ArtLibrary(art_root if art_root is not None else (Path(root) / "art" if root is not None else None))
+        self._initialize_lock = Lock()
+        self._metadata_file = self.root / "resources.sqlite3"
+        self._ready = False
+
+    def initialize(self) -> None:
+        with self._initialize_lock:
+            if self._ready:
+                return
+            with self.art.transaction(self._metadata_file) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS docs(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+                db.execute("CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,kind TEXT,meta TEXT,mime TEXT)")
+                self._migrate(db)
+            self._ready = True
 
     def _migrate(self, db: sqlite3.Connection) -> None:
         if not self._legacy.is_file() or self.art.migrated(db, NAMESPACE, self._legacy):
@@ -155,10 +169,9 @@ class PetResources:
             raise LookupError("未知桌宠接口")
         if body is not None and route not in LIMITS:
             raise ValueError("此接口只支持读取")
-        with self.art.transaction(self.root / "resources.sqlite3") as db:
-            db.execute("CREATE TABLE IF NOT EXISTS docs(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,kind TEXT,meta TEXT,mime TEXT)")
-            self._migrate(db)
+        self.initialize()
+        connection = self.art.reader if body is None else self.art.transaction
+        with connection(self._metadata_file) as db:
             if route == "status.json":
                 used = self._configured(db)
                 return json_result(dict(ok=True, configured=bool(used)))
