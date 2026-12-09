@@ -49,6 +49,24 @@ def test_safe_capture_announces_only_a_verified_protocol_session(notices):
     assert '本机网卡' in linked and '内存' not in linked
 
 
+def test_pc_enhanced_lifecycle_uses_the_memory_source_and_keeps_frame_jitter_quiet(notices):
+    def enhanced(status, reason=None, **meta):
+        return sample(status, reason, source='pc_scene', target='pc', captureMode='enhanced', **meta)
+
+    waiting = enhanced('waiting', 'waiting_match')
+    assert update(notices, waiting, protocol='waiting_match') == '卫戍引擎已就绪\n进入卫戍对局后会自动采集。'
+    active = enhanced('active', state='current', session='a')
+    assert update(notices, active, 1, 'capturing', 'a') == '已连通本局\nPC 只读内存采集已接入。'
+    jitter = enhanced('waiting', 'waiting_match', sceneCode='CAPTURE.FRAME_INCONSISTENT')
+    assert not update(notices, jitter, 2, 'waiting_match')
+    assert notices.deadline is None
+    assert not update(notices, jitter, 6, 'waiting_match')
+    assert not update(notices, active, 7, 'capturing', 'a')
+    assert not update(notices, {**active, 'phase': 8, 'finished': True}, 8, 'finished', 'a')
+    finished = {**waiting, 'lastBattle': {'captureSessionId': 'a', 'finished': True}}
+    assert not update(notices, finished, 9, 'waiting_match')
+
+
 @pytest.mark.parametrize('saw_final_packet', [True, False])
 def test_safe_settlement_is_quiet_even_when_final_and_disconnect_arrive_together(notices, saw_final_packet):
     active = sample('active', session='a', state='current', source='host_protocol')

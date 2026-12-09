@@ -17,17 +17,20 @@ class CombatFrames:
         self.scope = None
         self.latest = None
         self.epoch = 0
+        self.branch_frames = {}
 
     def update(self, session: str, value: dict) -> None:
         scope = (session, value['round'], value['phase'], value.get('observedSeatCode'))
         if scope != self.scope:
             self.scope, self.latest = scope, None
+            self.branch_frames.clear()
             self.epoch += 1
 
         # The clock is guarded and read after the entity branches. It can
         # enter the new clock domain while those branches still use the old one.
         clock = source_frame(value.get('battleClock'))
         if clock is not None and self.latest is not None and clock < self.latest:
+            self.branch_frames.clear()
             self.epoch += 1
         if clock is not None:
             self.latest = clock
@@ -35,9 +38,15 @@ class CombatFrames:
         if value['phase'] not in COMBAT_PHASES:
             return
         for key in ('battleEnemies', 'chessState'):
+            if value.get(key) is None:
+                continue
             frame = source_frame(value.get(key))
-            if value.get(key) is not None and (frame is None or (clock is not None and frame > clock)):
+            # An absent sample leaves its branch watermark intact. A delayed empty
+            # roster must not erase a later observation in the same battle.
+            if frame is None or frame < self.branch_frames.get(key, 0) or (clock is not None and frame > clock):
                 value[key] = None
+            else:
+                self.branch_frames[key] = frame
 
 
 class DeploymentHistory:

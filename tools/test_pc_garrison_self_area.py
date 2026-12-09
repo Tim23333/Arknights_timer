@@ -163,6 +163,21 @@ def test_overlap_and_duplicate_living_id_cannot_be_published(scene):
     assert 'battleEnemies_seatArea' in issues
 
 
+def test_observing_another_seat_publishes_local_rows_and_source_frame(scene):
+    from backend.app.services.garrison_scene_contract import project_garrison_game_topic
+    from backend.test_garrison_pc_fusion import native, trace_for
+
+    mem, domain = scene
+    build_boards(mem, 12)
+    trace = trace_for(4)
+    enemies = sample(domain, 4, 2)['battleEnemies']
+    assert trace.session.apply_pc_scene(native(4, observedSeatCode=3, battleEnemies=enemies,
+                                               battleClock={'sourceFrame': 42, 'seconds': 1.4}))
+    topic = project_garrison_game_topic(trace.session.snapshot())
+    assert [item['id'] for item in topic['battleEnemies']['items']] == ['1002', '1006', '1010']
+    assert topic['fieldStates']['battleEnemies']['sourceFrame'] == 42
+
+
 def test_seat_mapping_or_unit_crossing_mid_sample_rejects_frame(monkeypatch, scene):
     mem, domain = scene
     units = build_boards(mem, 8)

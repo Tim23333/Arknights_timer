@@ -1,14 +1,23 @@
 """Own the host capture lifetime, desktop snapshot and existing report archive."""
 import logging
+from contextlib import nullcontext
 from dataclasses import asdict
-from itertools import count
+from datetime import datetime, timezone
 from threading import Event, RLock, Thread
 from time import monotonic
+from uuid import uuid4
 
 from .garrison_archive_writer import ArchiveWriter
+from .garrison_clock import PcGarrisonClock
+from .garrison_enemy_lane import PcEnemyLane
 from .garrison_host_session import HostSession
 from .garrison_host_source import HostSource, SourceLoss
 from .garrison_message_rate import HostMessageRate
+from .garrison_pc_poll import PcScenePoll
+from .garrison_pc_protocol import PcProtocolLane
+from .garrison_pc_session import PcMemorySession
+from .garrison_evidence import EvidenceWorkBudget
+from ..errors import StorageError
 
 
 _LOG = logging.getLogger(__name__)
@@ -16,27 +25,68 @@ _CODES = {'npcap_missing': 'CAPTURE.NPCAP_MISSING', 'npcap_permission': 'CAPTURE
           'discovery_unavailable': 'CAPTURE.SOURCE_UNAVAILABLE', 'host_capture_unavailable': 'CAPTURE.SOURCE_UNAVAILABLE',
           'worker_failed': 'ENGINE.WORKER_CRASH_LOOP'}
 _INTENTIONAL_STOPS = {'capture_reconfigured', 'capture_disabled', 'application_closed'}
+_PC_PHASE_SWITCH_GRACE = 2.5
+_PC_PHASE_TRANSIENT_CODES = frozenset({
+    'CAPTURE.FRAME_INCONSISTENT', 'CAPTURE.READ_FAILED', 'CAPTURE.READ_TIMEOUT', 'CAPTURE.SOURCE_UNAVAILABLE',
+})
+
+
+class _MemoryScene:
+    """Feed completed scene reads through the same timeout and error handling as before."""
+
+    pc_scene_scope = None
+
+    def __init__(self) -> None:
+        self.sample = None
+        self.pc_scene_current = False
+
+    def apply_pc_scene(self, sample: dict | None) -> bool:
+        self.sample = sample
+        current = sample is not None
+        changed = current or self.pc_scene_current
+        self.pc_scene_current = current
+        return changed
 
 
 class HostCapture:
     """One reader at a time, including during mode changes and shutdown."""
 
-    def __init__(self, *, notify, report_store, source=HostSource, diagnostic=None):
+    def __init__(self, *, notify, report_store, source=HostSource, diagnostic=None, read_pc_scene=None,
+                 pc_scene_owner=None, enable_pc_scene=None, pc_protocol_source=None,
+                 read_pc_enemies=None, notify_pc_enemies=None, read_pc_clock=None, publish_pc_clock=None):
         self.report_store = report_store
         self._notify, self._source = notify, source
         self._diagnostic = diagnostic
+        self._scene_poll = PcScenePoll(read_pc_scene) if read_pc_scene is not None else None
+        self._pc_scene_owner = pc_scene_owner
+        self._enemy_lane = (PcEnemyLane(read_pc_enemies, pc_scene_owner, notify_pc_enemies, self._name_enemies)
+                            if read_pc_enemies and notify_pc_enemies and pc_scene_owner else None)
+        self._clock_lane = (PcGarrisonClock(read_pc_clock, pc_scene_owner, publish_pc_clock)
+                            if read_pc_clock and publish_pc_clock and pc_scene_owner else None)
+        self._enable_pc_scene = enable_pc_scene
+        self._pc_protocol_source = pc_protocol_source
+        self._enhanced = False
         self.record_operations = None
         self._message_rate = HostMessageRate(self._record_operations)
+        self._archive_owner = uuid4().hex
         self._writer = ArchiveWriter(report_store) if report_store else None
-        self._revision = count()
+        self._evidence_budget = EvidenceWorkBudget(report_store.work_budget if report_store else None)
+        self._revision = 0
+        self._failed_checkpoint = None
         self._lock = RLock()
         self._thread = self._session = self._stop = self._refresh = self._config = None
         self._closed = self._pending = self._dirty = False
         self._last_battle = None
         self._last_loss = None
         self._parked_pc = None
+        self._pc_memory = None
+        self._parked_memory = None
         self._status = 'disabled'
         self._view = {'status': 'disabled', 'meta': {'collectionState': 'disabled'}}
+        from .garrison_runtime import reliability_build
+        self._build = reliability_build()
+        _LOG.info('卫戍可靠性合同 v1，已加载代码 %s', self._build['fingerprint'],
+                  extra={'evt': 'garrison.runtime.loaded'})
 
     @property
     def protocol(self):
@@ -59,6 +109,12 @@ class HostCapture:
             self._pending = False
             return self._view
 
+    def _name_enemies(self, rows):
+        return self._pc_memory.name_enemy_rows(rows)
+
+    def take_pending_enemies(self):
+        return self._enemy_lane.take_pending() if self._enemy_lane else (False, None)
+
     def operations_metrics(self):
         return None
 
@@ -77,11 +133,19 @@ class HostCapture:
             self._notify()
 
     def _source_meta(self):
-        return {'source': 'host_protocol', 'target': self._config}
+        meta = {'source': 'host_protocol', 'target': self._config, 'reliabilityBuild': self._build}
+        if self._enhanced:
+            meta.update(source='pc_scene', captureMode='enhanced', transport='pc_memory',
+                        sceneStatus=self._scene_poll.status if self._scene_poll else 'unavailable')
+            meta['sceneCode'] = self._scene_poll.code if self._scene_poll else 'CAPTURE.SOURCE_UNAVAILABLE'
+            if self._scene_poll and self._scene_poll.issues:
+                meta['sceneIssues'] = dict(self._scene_poll.issues)
+        return meta
 
     def _waiting(self, status):
         source = self._source_meta()
         if (status == self._status and self._view.get('lastBattle') is self._last_battle
+                and self._view['meta'].get('captureMode') == source.get('captureMode')
                 and all(self._view['meta'].get(k) == v for k, v in source.items())):
             return
         code = _CODES.get(status)
@@ -95,11 +159,42 @@ class HostCapture:
     def _archive(self, view):
         if self._writer and view.get('betaReport'):
             report = view['betaReport']
-            report = {**report, 'capture': {**report['capture'], **self._source_meta()}}
-            self._writer.submit(report, view.get('finished') is True or view.get('phase') == 8, next(self._revision))
+            source = self._source_meta()
+            if self._enhanced:
+                source['source'] = 'timeline_memory'
+                if self._pc_memory is not None:
+                    report = self._pc_memory.archive_report(report)
+            if view.get('meta', {}).get('transport') == 'host_protocol':
+                source.update(source='host_protocol', transport='host_protocol')
+            report = {**report, 'capture': {**report['capture'], **source}}
+            self._revision += 1
+            self._writer.submit(report, view.get('finished') is True or view.get('phase') == 8, self._revision,
+                                owner=self._archive_owner)
+
+    def _resume_report(self, identity, names, number):
+        return self._restore_report(self.report_store.host_history, identity, names, number)
+
+    def _resume_memory_report(self, match_key: str, number: int, server_match_key: str | None = None) -> dict | None:
+        return self._restore_report(self.report_store.pc_memory_history, match_key, number, server_match_key)
+
+    def _restore_report(self, find_report, *args) -> dict | None:
+        try:
+            saved = find_report(*args)
+        except (StorageError, OSError, ValueError):
+            _LOG.warning('卫戍战报续接失败', exc_info=True,
+                         extra={'evt': 'garrison.archive.resume', 'code': 'STORAGE.READ_FAILED'})
+            return None
+        if saved and saved['captureSessionId'] == self._failed_checkpoint:
+            return None
+        if saved:
+            revision = saved['archive'].get('revision')
+            if type(revision) is int:
+                self._revision = max(self._revision, revision)
+        return saved
 
     def _drain_closed(self):
-        for view in self._session.take_closed():
+        views = self._pc_memory.drain_closed() if self._enhanced else self._session.take_closed()
+        for view in views:
             self._archive(view)
             self._last_battle = {**view, 'finished': view.get('finished') is True or view.get('phase') == 8}
 
@@ -142,6 +237,7 @@ class HostCapture:
             self._session = None
             preserve = False
             if active:
+                self._failed_checkpoint = active.get('captureSessionId')
                 self._last_battle = {**active, 'finished': active.get('phase') == 8}
             _LOG.exception('卫戍采集会话无法完成归档，将重新核验战局身份', extra={
                 'evt': 'garrison.host.session_failed', 'code': 'ENGINE.WORKER_CRASH_LOOP'})
@@ -150,36 +246,27 @@ class HostCapture:
         finally:
             self._log_reset(loss, active, preserve)
 
-    def configure(self, config: str | None, *, stop_reason='capture_disabled'):
+    def configure(self, config: str | None, *, stop_reason='capture_disabled', enhanced=False):
         """Use the PC or emulator target, or stop when the source is None."""
         with self._lock:
-            if self._closed or config == self._config:
+            enhanced = config == 'pc' and enhanced
+            if self._closed or (config == self._config and enhanced == self._enhanced):
                 return
             if self._stop:
                 self._stop.set()
                 self._refresh.set()
-            self._reset_session(SourceLoss(stop_reason if config is None else 'capture_reconfigured'))
-            if (self._config == 'pc' and self._session is not None and self._last_battle
-                    and not self._last_battle['finished']):
-                # reset() cleared every decoder. A new owned FULL_STATE must prove the
-                # match and roster before this report can be published as active again.
-                self._parked_pc = self._session, self._last_battle
+            self._stop_route(stop_reason if config is None else 'capture_reconfigured')
+            if enhanced != self._enhanced and self._enable_pc_scene is not None:
+                self._enable_pc_scene(enhanced)
             self._session = None
             self._last_loss = None
             self._config = config
+            self._enhanced = enhanced
             self._last_battle = None
             if config is None:
                 self._publish({'status': 'disabled', 'meta': {'collectionState': 'disabled'}}, 'disabled')
                 return
-            if config == 'pc' and self._parked_pc is not None:
-                self._session, self._last_battle = self._parked_pc
-                self._parked_pc = None
-                last = self._last_battle
-                if self.report_store and self.report_store.shop_history.session != last['captureSessionId']:
-                    # Another capture mode may have used the shared shop history while
-                    # this one was inactive. Restore only this report's own saved rows.
-                    self.report_store.shop_history.resume(last['captureSessionId'], last['betaReport'],
-                                                          last['stageId'], last['stageSeed'], seat=last['selfSeat'])
+            self._restore_route(config, enhanced)
             self._stop = Event()
             self._refresh = Event()
             self._waiting('waiting_game')
@@ -187,11 +274,37 @@ class HostCapture:
                 self._thread = Thread(target=self._run, name='garrison-host', daemon=True)
                 self._thread.start()
 
+    def _stop_route(self, reason: str) -> None:
+        if self._enhanced:
+            self._interrupt_memory(checkpoint=True)
+            self._parked_memory = self._last_battle
+            if self._scene_poll is not None:
+                self._scene_poll.invalidate()
+            return
+        self._reset_session(SourceLoss(reason))
+        if (self._config == 'pc' and self._session is not None and self._last_battle
+                and not self._last_battle['finished']):
+            # Another owned FULL_STATE must confirm the match before the parked decoder can go live.
+            self._parked_pc = self._session, self._last_battle
+
+    def _restore_route(self, config: str, enhanced: bool) -> None:
+        if enhanced:
+            self._last_battle, self._parked_memory = self._parked_memory, None
+        elif config == 'pc' and self._parked_pc is not None:
+            self._session, self._last_battle = self._parked_pc
+            self._parked_pc = None
+            last = self._last_battle
+            if self.report_store and self.report_store.shop_history.session != last['captureSessionId']:
+                self.report_store.shop_history.resume(last['captureSessionId'], last['betaReport'],
+                                                      last['stageId'], last['stageSeed'], seat=last['selfSeat'])
+
     def request_pc_reconnect(self) -> bool:
-        """Wake only the current PC reader; keep its sockets and session if still valid."""
+        """Wake the active PC transport while retaining its verified session."""
         with self._lock:
             if self._closed or self._config != 'pc':
                 return False
+            if self._enhanced and self._scene_poll is not None:
+                self._scene_poll.request_read()
             self._refresh.set()
             return True
 
@@ -203,18 +316,30 @@ class HostCapture:
                     self._thread = None
                     return
                 pc = self._config == 'pc'
+                enhanced = self._enhanced
                 stop, refresh = self._stop, self._refresh
                 refresh.clear()
             started = monotonic()
             try:
-                self._capture(pc, stop, refresh)
+                if enhanced:
+                    lane = PcProtocolLane(self._pc_protocol_source, budget=self._evidence_budget,
+                                          diagnostic=self._diagnostic) if self._pc_protocol_source else nullcontext()
+                    with lane as protocol:
+                        self._capture_memory(stop, refresh, protocol)
+                else:
+                    self._capture(pc, stop, refresh)
             except Exception as exc:
                 if not stop.is_set():
                     _LOG.exception('卫戍主机采集线程异常', extra={
                         'evt': 'garrison.host.worker', 'code': 'ENGINE.WORKER_CRASH_LOOP'})
                     with self._lock:
                         if not stop.is_set():
-                            self._reset_session(SourceLoss('worker_failed', exception_type=type(exc).__name__))
+                            if enhanced:
+                                self._interrupt_memory(checkpoint=True)
+                                if self._scene_poll is not None:
+                                    self._scene_poll.invalidate()
+                            else:
+                                self._reset_session(SourceLoss('worker_failed', exception_type=type(exc).__name__))
                             self._waiting('worker_failed')
                     if pc:
                         if monotonic() - started >= 30.:
@@ -236,10 +361,12 @@ class HostCapture:
                 return
             if self._session is None:
                 self._session = HostSession(shop_history=self.report_store.shop_history if self.report_store else None,
-                                            message_rate=self._message_rate)
+                                            message_rate=self._message_rate,
+                                            resume_report=self._resume_report if pc and self.report_store else None)
             session = self._session
         next_publish = next_archive = 0.
         checkpoint = None
+        source = self._source(pc)
 
         def loss(event=SourceLoss('source_reset')):
             with self._lock:
@@ -290,14 +417,164 @@ class HostCapture:
                 if not stop.is_set():
                     self._message_rate.releasing_buffer = active
 
-        self._source(pc).run(stop, receive, lambda state: self._on_status(stop, state), loss,
+        source.run(stop, receive, lambda state: self._on_status(stop, state), loss,
                              on_tick=tick, on_flow_closed=flow_closed, refresh=refresh if pc else None,
                              on_source_loss=loss, on_buffer_release=buffer_release)
+
+    def _interrupt_memory(self, *, checkpoint: bool = False) -> None:
+        if self._clock_lane:
+            self._clock_lane.bind(None)
+        if self._enemy_lane:
+            self._enemy_lane.bind(None)
+        if self._pc_memory is None:
+            return
+        if view := self._pc_memory.interrupt():
+            self._last_battle = {**view, 'finished': view.get('finished') is True or view.get('phase') == 8}
+        if checkpoint and self._last_battle:
+            self._archive(self._last_battle)
+
+    def _hold_memory_transition(self, view: dict) -> None:
+        if self._clock_lane:
+            self._clock_lane.bind(None)
+        if self._enemy_lane:
+            self._enemy_lane.bind(None)
+        fields = {
+            key: {**state, 'collectionState': 'last_known'} if state['collectionState'] == 'current' else state
+            for key, state in view['fieldStates'].items()
+        }
+        meta = {**view['meta'], **self._source_meta(), 'collectionState': 'last_known', 'reason': 'scene_transition'}
+        self._publish({**view, 'status': 'old', 'fieldStates': fields, 'meta': meta}, 'capturing')
+
+    def _checkpoint_closed_protocol(self, protocol, anchor, applied):
+        if protocol is None or anchor is None:
+            return applied
+        sample, owner = anchor
+        wire = protocol.closed_snapshot(sample, owner)
+        if wire is None:
+            return applied
+        covered = max((number for number in wire.rounds if number <= sample['round']), default=0)
+        if not covered or applied is not None and wire is applied[0] and covered == applied[1]:
+            return applied
+        view = self._pc_memory.refresh_closed_protocol(sample, owner, wire)
+        if view is None:
+            return applied
+        self._archive(view)
+        session, report = view['captureSessionId'], view['betaReport']
+        _LOG.info('卫戍已接收关闭连接的协议战报', extra={
+            'evt': 'garrison.pc.protocol_checkpoint', 'capture_session': session, 'round': covered})
+        if self._last_battle and self._last_battle.get('captureSessionId') == session:
+            self._last_battle = {**self._last_battle, 'betaReport': report}
+        if self._view.get('captureSessionId') == session:
+            self._publish({**self._view, 'betaReport': report}, self._status)
+        elif (self._view.get('lastBattle') or {}).get('captureSessionId') == session:
+            self._publish({**self._view, 'lastBattle': self._last_battle}, self._status)
+        return wire, covered
+
+    def _capture_memory(self, stop: Event, refresh: Event, protocol=None) -> None:
+        with self._lock:
+            if stop.is_set():
+                return
+            if self._scene_poll is None or self._pc_scene_owner is None:
+                self._waiting('host_capture_unavailable')
+                return
+            if self._pc_memory is None:
+                self._pc_memory = PcMemorySession(
+                    shop_history=self.report_store.shop_history if self.report_store else None,
+                    resume_report=self._resume_memory_report if self.report_store else None,
+                    work_budget=self._evidence_budget,
+                    diagnostic=self._diagnostic,
+                )
+        memory_scene = _MemoryScene()
+        checkpoint, next_archive, next_regular_archive = None, 0., 0.
+        verified_owner, transition_until = None, None
+        report_anchor = applied_protocol = None
+        protocol_revision = None
+        while not stop.is_set():
+            with self._lock:
+                if stop.is_set():
+                    return
+                refresh.clear()
+                owner = self._pc_scene_owner()
+                now = monotonic()
+                applied_protocol = self._checkpoint_closed_protocol(protocol, report_anchor, applied_protocol)
+                persisted = self._pc_memory.persistence_view()
+                if persisted:
+                    session_id = persisted['captureSessionId']
+                    if self._view.get('captureSessionId') == session_id:
+                        self._publish({**self._view, 'betaReport': persisted['betaReport']}, self._status)
+                    if self._last_battle and self._last_battle.get('captureSessionId') == session_id:
+                        self._last_battle = {**self._last_battle, 'betaReport': persisted['betaReport']}
+                scene_changed = self._scene_poll.tick(memory_scene, owner, now)
+                wire = protocol.snapshot() if protocol is not None else None
+                wire_revision = (wire.owner, wire.scope.session, wire.version, wire.closed) if wire is not None else None
+                protocol_changed = memory_scene.sample is None and wire_revision is not None and wire_revision != protocol_revision
+                if (scene_changed or protocol_changed) and owner == self._pc_scene_owner():
+                    sample = memory_scene.sample
+                    observed_at = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+                    if protocol is not None:
+                        applied_protocol = self._checkpoint_closed_protocol(protocol, report_anchor, applied_protocol)
+                        protocol.offer_scene(sample, owner[1][:2] if owner else None)
+                    protocol_revision = wire_revision
+                    view = self._pc_memory.update(sample, observed_at, owner[1][:2], wire=wire) if owner and sample else None
+                    protocol_fallback = view is None and owner and wire is not None
+                    if protocol_fallback:
+                        view = self._pc_memory.update_protocol(wire, owner[1][:2])
+                    if owner != self._pc_scene_owner():
+                        verified_owner, transition_until = None, None
+                        self._interrupt_memory()
+                        self._waiting('waiting_game')
+                        continue
+                    self._drain_closed()
+                    if view:
+                        verified_owner, transition_until = owner, None
+                        if protocol is not None and sample:
+                            report_anchor = {**sample, 'round': view['round']}, owner[1][:2]
+                        meta = {**self._source_meta(), **view['meta']}
+                        view = {**view, 'meta': meta}
+                        if self._enemy_lane and not protocol_fallback:
+                            guard = sample.get('_enemyScope')
+                            roster = tuple(sorted((p['seat'], p['_accountDigest']) for p in sample['players']))
+                            view = self._enemy_lane.project(owner, (guard, roster) if guard else None, view)
+                            self._pc_memory.retain_enemy_projection(view)
+                        if self._clock_lane and not protocol_fallback:
+                            view = self._clock_lane.synchronize(owner, sample.get('_clockScope'), view)
+                        status = 'finished' if view.get('finished') is True else 'capturing'
+                        self._publish(view, status)
+                        key = view['captureSessionId'], view['round'], view['phase']
+                        evidence = view.get('betaReport', {}).get('evidenceState', {})
+                        pending_evidence = evidence.get('evidenceWatermark', 0) > evidence.get('committedWatermark', 0)
+                        if checkpoint != key or now >= next_regular_archive or pending_evidence and now >= next_archive:
+                            self._archive(view)
+                            checkpoint, next_archive, next_regular_archive = key, now + (
+                                5. if evidence.get('persistenceState') == 'failed' else .25), now + 15.
+                    else:
+                        previous = self._pc_memory.snapshot()
+                        transient = self._scene_poll.status in ('waiting', 'current', 'partial') or (
+                            self._scene_poll.code in _PC_PHASE_TRANSIENT_CODES)
+                        if previous and verified_owner == owner and owner and self._status == 'capturing' and transient:
+                            if transition_until is None:
+                                transition_until = now + _PC_PHASE_SWITCH_GRACE
+                                self._hold_memory_transition(previous)
+                        else:
+                            verified_owner, transition_until = None, None
+                            if self._status == 'capturing':
+                                self._interrupt_memory(checkpoint=self._scene_poll.status != 'unavailable')
+                            self._waiting('waiting_match' if owner else 'waiting_game')
+                if transition_until is not None and (now >= transition_until or owner != verified_owner):
+                    verified_owner, transition_until = None, None
+                    self._interrupt_memory(checkpoint=self._scene_poll.status != 'unavailable')
+                    self._waiting('waiting_match' if owner else 'waiting_game')
+            refresh.wait(.05)
 
     def close(self):
         with self._lock:
             self.configure(None, stop_reason='application_closed')
             self._parked_pc = None
+            self._pc_memory = self._parked_memory = None
             self._closed = True
             stopped = self._thread is None
-        return stopped and (self._writer is None or self._writer.flush(timeout=0))
+        scene_stopped = self._scene_poll is None or self._scene_poll.close()
+        enemy_stopped = self._enemy_lane is None or self._enemy_lane.close()
+        clock_stopped = self._clock_lane is None or self._clock_lane.close()
+        return stopped and scene_stopped and enemy_stopped and clock_stopped and (
+            self._writer is None or self._writer.flush(timeout=0, owner=self._archive_owner))

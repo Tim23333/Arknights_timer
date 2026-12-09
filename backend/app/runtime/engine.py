@@ -77,7 +77,7 @@ class EngineRuntime:
         self._sync_exploration_mode()
         source = self._capture_source
         tool = self._effective_capture_engines()["protocol_tool"]
-        host = tool == "safe"
+        host = source == "pc" or tool == "safe"
         enabled = self._garrison_enabled and not self._closing
         target = None
         if enabled and not host:
@@ -97,7 +97,9 @@ class EngineRuntime:
             self._garrison.configure(None)
             self._garrison.take_pending_snapshot()
             self._garrison = selected
-        if host:
+        if enabled and tool == "enhanced":
+            selected.configure("pc", enhanced=True)
+        elif host:
             selected.configure(source if enabled else None)
         else:
             selected.enable_protocol(enabled, tool=tool)
@@ -108,9 +110,11 @@ class EngineRuntime:
     def _refresh_garrison_notice(self, snapshot: dict | None = None) -> None:
         if self._closing or not self._garrison_enabled:
             self._garrison_notice_timer.stop()
+            self._scene_notice.observe({})
             return
         if snapshot is None:
             snapshot = self._garrison.snapshot()
+        self._scene_notice.observe(snapshot)
         protocol, owner = self._garrison.protocol.lifecycle_status()
         lifecycle = self._garrison_lifecycle
         now = time.monotonic()
@@ -150,6 +154,16 @@ class EngineRuntime:
         if api is not None:
             api.publish_garrison(self._garrison.snapshot())
 
+    def _on_garrison_enemies_changed(self) -> None:
+        changed, patch = self._host_garrison.take_pending_enemies()
+        if changed and self._webui is not None:
+            self._webui.publish_garrison_enemies(patch if self._garrison is self._host_garrison else None)
+
+    def _publish_garrison_clock(self, sample: dict | None) -> None:
+        webui = self._webui
+        if webui is not None:
+            webui.publish_garrison_clock(sample)
+
     def _on_garrison_snapshot_changed(self) -> None:
         snapshot = self._garrison.take_pending_snapshot()
         api = self._websocket_api
@@ -183,8 +197,13 @@ class EngineRuntime:
 
     def _effective_capture_engines(self) -> dict:
         options = self._custom_options.get("capture_engines") or {}
-        tool = "safe" if self._capture_source == "pc" else options.get("protocol_tool")
-        return {**options, "protocol_tool": tool if tool in ("auto", "builtin", "safe") else "auto"}
+        key = "pc_protocol_tool" if self._capture_source == "pc" else "protocol_tool"
+        choices = GARRISON_TOOL_CHOICES[key]
+        tool = options.get(key)
+        return {**options, "protocol_tool": tool if tool in choices else choices[0]}
+
+    def _general_capture_enabled(self) -> bool:
+        return self._pc_general_enabled if self._capture_source == 'pc' else self._general_enabled
 
     def _require_emulator_source(self) -> None:
         if self._capture_source == "pc":
@@ -526,10 +545,20 @@ class EngineRuntime:
             self._pc_source_lock.release()
 
     def _set_protocol_tool(self, tool: str) -> None:
-        if tool not in ("auto", "builtin", "safe"):
-            raise ValueError("不支持的抓包方式")
-        self._custom_options.set("capture_engines", "protocol_tool", tool)
+        source = self._capture_source
+        key = "pc_protocol_tool" if source == "pc" else "protocol_tool"
+        if tool not in GARRISON_TOOL_CHOICES[key]:
+            if source == "pc":
+                raise ValueError("当前选择 PC 版，可选安全模式或增强模式")
+            raise ValueError("当前模拟器不支持该采集方式")
+        previous = self._effective_capture_engines()["protocol_tool"]
+        if previous == tool:
+            return
+        self._custom_options.set("capture_engines", key, tool)
         self._sync_garrison_device()
+        if self._diagnostic_logger is not None:
+            self._diagnostic_logger.emit("info", "garrison.mode_changed", "卫戍采集方式已切换",
+                                         source=source, previousMode=previous, mode=tool)
 
     def _set_engine_enabled(self, engine, enabled) -> None:
         if engine == "garrison":

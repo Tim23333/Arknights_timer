@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:breeze:garrison-evidence:1",
+  "title": "Garrison independently verified evidence",
+  "type": "object",
+  "required": ["contractVersion", "eventId", "match", "round", "metric", "source", "observedAt", "sourceFrame", "value"],
+  "properties": {
+    "contractVersion": {"const": 1},
+    "eventId": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "match": {"type": "string", "minLength": 1},
+    "round": {"type": "integer", "minimum": 1, "maximum": 99},
+    "metric": {"type": "string", "minLength": 1},
+    "source": {"enum": ["memory", "protocol"]},
+    "observedAt": {"type": "string"},
+    "sourceFrame": {"type": ["integer", "null"], "minimum": 0},
+    "value": {},
+    "revision": {"type": "integer", "minimum": 1}
+  },
+  "additionalProperties": false,
+  "x-policy": {"priority": ["memory", "protocol"], "disagreement": "error-and-keep-memory", "null": "absent", "zero": "value", "empty": "value"},
+  "x-protocol-root-routes": {
+    "session": "identity", "capture": "diagnostic", "rounds": "evidence", "opening": "candidate",
+    "inventoryChanges": "candidate", "preparationInventory": "candidate", "preparationShop": "candidate", "squad_names": "candidate"
+  },
+  "x-protocol-round-routes": {
+    "protocol_phase": "evidence", "protocol_assists": "evidence", "protocol_self_finish": "evidence",
+    "protocol_help_final": "evidence", "protocol_help_skipped": "evidence", "protocol_skip_active_seats": "evidence",
+    "protocol_active_seats": "evidence", "protocol_leak_totals": "evidence", "protocol_hp_costs": "evidence",
+    "protocol_final_conflict": "diagnostic", "protocol_boss_settlement": "evidence", "protocol_boss_hp": "evidence",
+    "protocol_pieces": "evidence", "protocol_piece_mode": "identity", "boss_protocol_rank": "evidence",
+    "boss_milestones": "evidence", "boss_uplink_rows": "evidence", "boss_uplink": "evidence", "boss_uplink_dropped": "diagnostic"
+  },
+  "x-comparable-metrics": {
+    "leaks": "ordinary-final-per-seat", "assists": "ordinary-kills-per-seat", "assists_others": "ordinary-cross-seat-kills",
+    "killer": "ordinary-enemy-outcome", "hp_costs": "round-final-per-seat", "boss_settlement": "final-damage-per-seat",
+    "boss_hp": "boss-starting-hp", "enemyPreview": "local-round-plan", "players": "current-scene"
+  },
+  "x-scene-routes": {
+    "players": "per-seat", "shop": "per-refresh", "enemyPreview": "plan", "lineup": "candidate",
+    "preparationLineup": "candidate", "preparationInventory": "candidate", "lastPreparation": "candidate"
+  }
+}

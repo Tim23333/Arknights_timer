@@ -7,13 +7,14 @@ from time import monotonic
 
 from .garrison_packets import Flow, Segment, StreamOutput, TcpStream
 from .garrison_preparation_observation import PreparationObservation
+from .garrison_report_evidence import BOSS_HIT_LIMIT
 from .garrison_wire import Frame, Framer
 
 
 _BOSS = (6, 104)
 _BOSS_REPORT = (*_BOSS, 7, 8)
 _SEATS = (1, 2, 3, 4)
-_HIT_LIMIT = 4096
+_ASSIST_KILL_LIMIT = 4096
 _PENDING_ROW_LIMIT = 8192
 _PIECE_LIMIT = 4096
 _SQUAD_LIMIT = 4 * 128  # Four seats, up to 128 selected squad entries per seat.
@@ -643,12 +644,14 @@ class ProtocolAnalysis:
         accepted = True
         for row in rows:
             key = row['owner'], row['instance'], row['token']
-            if len(items) >= _HIT_LIMIT and key not in items:
+            if len(items) >= _ASSIST_KILL_LIMIT and key not in items:
                 self._counters['report_dropped'] += 1
                 accepted = False
                 continue
             previous = items.get(key, {})
             merged = {**previous, **{key: value for key, value in row.items() if value is not None}}
+            if previous.get('killerConflict'):
+                merged.pop('killer', None)
             if merged != previous:
                 items[key] = merged
                 self._report_rounds = None
@@ -678,7 +681,18 @@ class ProtocolAnalysis:
         if accepted and not rejected and not event['rejoin'] and active:
             final = tuple(sorted({(row['owner'], row['instance'], row['killer'])
                                   for row in event['kills'] if not row['token']}))
-            self._set_scene_result(number, {'protocol_help_final': final})
+            previous = prior.get('protocol_help_final')
+            if 'protocol_help_final' not in prior:
+                self._set_scene_result(number, {'protocol_help_final': final})
+            elif previous is not None and previous != final:
+                self._counters['report_dropped'] += 1
+                items = self._assists[number]
+                for owner, instance, _ in set(previous).symmetric_difference(final):
+                    key = (owner, instance, False)
+                    disputed = {**items[key], 'killerConflict': True}
+                    disputed.pop('killer', None)
+                    items[key] = disputed
+                self._set_scene_result(number, {'protocol_help_final': None, 'protocol_final_conflict': True})
         return True
 
     def _event(self, event: dict) -> None:
@@ -767,7 +781,7 @@ class ProtocolAnalysis:
             return
         items = self._assist_kills.setdefault(number, {})
         key = event['instance'], event['token']
-        if len(items) >= _HIT_LIMIT and key not in items:
+        if len(items) >= _ASSIST_KILL_LIMIT and key not in items:
             self._counters['report_dropped'] += 1
             return
         player = event['player']
@@ -836,7 +850,7 @@ class ProtocolAnalysis:
                     key = step['sequence'], ordinal, hit
                     if key in hits:
                         self._counters['replayed_hits'] += 1
-                    elif len(hits) >= _HIT_LIMIT:
+                    elif len(hits) >= BOSS_HIT_LIMIT:
                         self._counters['report_dropped'] += 1
                         self._hit_drops[number] += 1
                         self._report_rounds = None
@@ -913,6 +927,7 @@ class ProtocolAnalysis:
             rows = []
             for key, row in items.items():
                 killer = pending.get(key[1:]) if counts[key[1:]] == 1 else None
-                rows.append({**row, 'killer': killer} if 'killer' not in row and killer is not None else row)
+                rows.append({**row, 'killer': killer}
+                            if 'killer' not in row and killer is not None and not row.get('killerConflict') else row)
             rounds.setdefault(number, {})['protocol_assists'] = rows
         return rounds

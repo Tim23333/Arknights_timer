@@ -50,6 +50,21 @@ def run(directory):
     operations = {"sessionId": "offline-qa", "revision": 0, "now": 0,
                   "series": {"general": [], "device": [], "protocol": []}}
     metrics_state = {}
+    archive = None
+    if '--archive' in sys.argv:
+        from backend.app.services.garrison_report_store import GarrisonReportStore
+        from backend.test_shop_history import sample as shop_sample
+
+        archive = GarrisonReportStore()
+        ident = 'a' * 32
+        for sequence in range(1, 61):
+            sample_row = shop_sample(sequence, 0)
+            sample_row['chessState'] = {'sourceFrame': sequence, 'hand': [
+                {'id': 4, 'chessId': 'piece', 'characterId': 'char_test', 'squadType': 1}]}
+            archive.shop_history.observe(ident, sample_row)
+        report = {'captureSessionId': ident, 'rounds': {'3': {}}, 'players': {'1': '甲'},
+                  'capture': {'stageId': 'fixture', 'stageSeed': 5, 'self': 1}}
+        archive.save(archive.with_shop_history(report), finished=True, revision=1)
 
     def command(name, params):
         if name in {'timer', 'mini'}:
@@ -87,6 +102,7 @@ def run(directory):
         pet_root=directory / "pet",
         preferences=WebUiPreferences(directory / "columns.json"),
         streams=streams,
+        report_store=archive,
     )
     package_path = None
     if '--resource-package' in sys.argv:

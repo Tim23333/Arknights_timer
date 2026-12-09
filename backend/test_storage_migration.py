@@ -8,6 +8,7 @@ import pytest
 
 from backend.app.storage.migration_verifier import verify_migration_root
 from backend.app.storage import WorkspaceStorage
+from backend.app.storage.garrison_archive import GarrisonArchive
 
 
 def files(root: Path) -> dict[str, bytes]:
@@ -76,3 +77,14 @@ def test_verify_migration_rejects_a_nonempty_database_journal(tmp_path):
     assert journal.read_bytes() == b'interrupted commit'
 
 
+def test_verify_migration_preserves_current_garrison_evidence_schema(tmp_path):
+    archive = GarrisonArchive(tmp_path / 'garrison' / 'archive.sqlite3')
+    with archive.transaction() as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 3
+    baseline = files(tmp_path)
+    assert verify_migration_root(tmp_path) == {'databases': 1, 'snapshots': 0}
+    assert files(tmp_path) == baseline
+    with closing(sqlite3.connect(archive.path)) as db, db:
+        db.execute('DROP TABLE settlement_evidence')
+    with pytest.raises(ValueError, match='缺少卫戍结算证据结构'):
+        verify_migration_root(tmp_path)

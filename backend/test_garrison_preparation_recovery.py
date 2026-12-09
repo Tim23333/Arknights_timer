@@ -62,6 +62,23 @@ def test_history_can_attach_an_independent_same_refresh_inventory_late():
     assert history.rows == (original_row,)
 
 
+def test_same_shelf_accepts_late_hand_equipment_without_pc_economy():
+    history = ShopHistory()
+    sample = preparation()
+    sample.pop('chessState')
+    history.observe('one', sample)
+    baseline = history.snapshot('one')
+    card = dict(id=9, chessId='chess_char_test', equipment=['chess_item_test'])
+    late = {**sample, 'chessState': {'sourceFrame': 81, 'hand': [card]}}
+    history.observe('one', {**late, 'shop': {**sample['shop'], 'items': [{'slotId':0,'chessId':'different'}]}})
+    assert history.snapshot('one') == baseline
+    history.observe('one', late)
+    card['equipment'].clear()
+    assert 'hand' not in baseline[0]
+    assert history.rows[0]['hand']['sourceFrame'] == 81
+    assert history.rows[0]['hand']['items'][0]['equipment'] == ['chess_item_test']
+
+
 def test_late_inventory_rotates_pinned_segment_without_revising_other_rounds(tmp_path, monkeypatch):
     from backend.app.services import garrison_shop_archive
     from backend.app.services.garrison_report_store import ArchiveVersionChanged, GarrisonReportStore
@@ -102,6 +119,37 @@ def test_seed_verified_late_keeps_independent_inventory_on_existing_refresh():
     assert [row["seq"] for row in current.rows] == [13, 14]
     assert current.rows[1]["kind"] == previous.rows[1]["kind"]
     assert current.rows[1]["preparationInventory"] == inventory()
+
+
+@pytest.mark.parametrize("same_shelf", [True, False])
+def test_restart_keeps_complementary_evidence_only_on_identical_refresh(same_shelf):
+    old = ShopHistory()
+    earlier = preparation()
+    del earlier["chessState"]
+    earlier["shop"]["coin"] = None
+    old.observe("old", earlier)
+    archive = {"captureSessionId": "old", "capture": {"stageId": "stage", "stageSeed": 12},
+               "shopHistory": {"schema": 1, "rows": old.rows}}
+    resumed = ShopHistory()
+    later = preparation()
+    later["chessState"] = {"sourceFrame": 91, "hand": [{"chessId": "A", "equipment": ["gear"]}]}
+    later["preparationLineup"] = {"sourceFrame": 92, "items": []}
+    later["preparationInventory"] = inventory()
+    later["shop"].update(coin=0, refreshPrice=2, economySource="pc_scene", economyObservedAt="captured-at")
+    if not same_shelf:
+        later["shop"]["items"] = [{"slotId": 0, "chessId": "B"}]
+    resumed.observe("one", later)
+    resumed.resume("one", archive, "stage", 12, seat=2)
+    merged, = resumed.snapshot("one")
+    if same_shelf:
+        assert merged["hand"] == {"sourceFrame": 91, "items": later["chessState"]["hand"]}
+        assert merged["lineup"] == {"sourceFrame": 92, "items": []}
+        assert merged["preparationInventory"] == inventory()
+        assert (merged["coin"], merged["price"], merged["economyObservedAt"]) == (0, 2, "captured-at")
+    else:
+        assert "preparationInventory" not in merged
+        assert "hand" not in merged and "lineup" not in merged and merged["coin"] is None
+    assert "hand" not in old.rows[0]
 
 
 def test_resume_rebinds_only_valid_inventory_and_leaves_archived_provenance_intact():

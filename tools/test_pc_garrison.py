@@ -457,3 +457,55 @@ def test_verified_report_survives_forecast_crossing_into_assist(monkeypatch):
     assert '_reportTransitions' not in reader.read()
 
 
+@pytest.mark.parametrize('next_phase,next_round', [(5, 9), (7, 9), (3, 10)])
+def test_self_battle_tail_can_keep_a_peer_finish_at_the_handoff(monkeypatch, next_phase, next_round):
+    from backend.app.services.garrison_pc_session import PcMemorySession
+    from tools import pc_garrison as garrison
+    from tools import pc_garrison_data as dto
+    from tools import pc_garrison_report
+
+    memory = SceneMemory()
+    server_match = memory.string('match-verified')
+    memory.put(memory.server, 0x70, '<Q', server_match)
+    memory.put(memory.server, 0xA0, '<Q', server_match)
+    memory.put(memory.state, 0x10, '<i', 4)
+    reader = memory.capture()
+    clock = SimpleNamespace(identity=(1, 2, 'test'), frame=100, game_time=3.)
+    reader.reader.read = lambda: clock
+    monkeypatch.setattr(garrison, '_manager', lambda *_: (10, 20))
+    monkeypatch.setattr(reader, '_battle_fields', lambda *_: {})
+    monkeypatch.setattr(dto, 'players', lambda *_: [{'seat': 2, '_accountDigest': 'aa' * 32},
+                                                {'seat': 3, '_accountDigest': 'bb' * 32}])
+    monkeypatch.setattr(dto, 'forecast', lambda *_: {})
+    running = [{'seat': 3, 'finished': False, 'escapedIds': []}]
+    final = [{'seat': 3, 'finished': True, 'escaped': 0, 'escapedIds': []}]
+
+    def report(*args, phase, **kwargs):
+        return {'selfBattles': running, '_selfBattleStamp': 123} if phase == 4 else {}
+
+    def tail(view, center, own, started, stamp):
+        assert (center, own, started, stamp) == (20, 2, frozenset({3}), 123)
+        return {'selfBattles': final}
+
+    monkeypatch.setattr(pc_garrison_report, 'read_report', report)
+    monkeypatch.setattr(pc_garrison_report, 'read_self_battle_tail', tail)
+    before = reader.read()
+    assert before['reportEvidence']['selfBattles'] == running
+    session, owner = PcMemorySession(), (1, 2.)
+    initial = session.update(before, '2026-12-06T12:00:00+00:00', owner)
+    assert 3 not in initial['betaReport']['rounds'][9].get('leaks', {})
+    memory.put(memory.state, 0x10, '<ii', next_phase, next_round)
+    after = reader.read()
+    if next_phase in (5, 7):
+        assert after['reportEvidence']['selfBattles'] == final
+    else:
+        prior, = after['_reportTransitions']
+        assert (prior['round'], prior['phase']) == (9, 4)
+        assert prior['_serverMatchDigest'] == after['_serverMatchDigest']
+        assert prior['reportEvidence']['selfBattles'] == final
+    assert reader.read().get('_reportTransitions') is None
+    updated = session.update(after, '2026-12-06T12:00:01+00:00', owner)
+    assert updated['betaReport']['rounds'][9]['phase'] == ('assist' if next_phase == 5 else 'settle')
+    assert updated['betaReport']['rounds'][9]['leaks'] == {3: 0}
+    if next_round != 9:
+        assert 'leaks' not in updated['betaReport']['rounds'][next_round]

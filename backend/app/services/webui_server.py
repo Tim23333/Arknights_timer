@@ -516,6 +516,79 @@ class WebUiServer:
                 else:
                     self._send(200, {'id': snapshot_id})
 
+            def _garrison_query(self, path, query):
+                prefix = next(prefix for prefix in ('operations', 'shop-identities', 'export')
+                              if path.startswith('/api/garrison/' + prefix + '/'))
+                try:
+                    session = path.removeprefix('/api/garrison/' + prefix + '/')
+                    if not re.fullmatch('[0-9a-f]{32}', session):
+                        raise ValueError('无效的战报标识')
+                    number = int(query['round'][0]) if 'round' in query else None
+                    offset, limit = int(query.get('offset', ['0'])[0]), int(query.get('limit', ['25'])[0])
+                    if offset < 0 or not 1 <= limit <= 200 or number is not None and not 1 <= number <= 99:
+                        raise ValueError('无效的战报查询范围')
+                    token = query.get('version', [None])[0]
+                    if prefix == 'export':
+                        self._garrison_export(session, token)
+                        return
+                    result = (owner._report_store.operations_page(session, offset, limit, number, token)
+                              if prefix == 'operations' else owner._report_store.shop_identities(session, number, token))
+                except ArchiveVersionChanged as error:
+                    self._send(409, {'error': str(error)})
+                except ShopHistoryUnavailable as error:
+                    self._send(422, {'error': str(error)}, code='STORAGE.READ_FAILED', exc=error)
+                except LookupError:
+                    self._send(404, {'error': '对局记录不存在'})
+                except BudgetExceeded:
+                    raise
+                except ValueError as error:
+                    self._send(400, {'error': str(error)})
+                else:
+                    self._send(404, {'error': '对局记录不存在'}) if result is None else self._send(200, result)
+
+            def _garrison_export(self, session, token):
+                if self.request_version != 'HTTP/1.1':
+                    self._send(505, {'error': '流式导出需要 HTTP/1.1'})
+                    return
+                chunks = iter(owner._report_store.export_chunks(session, token))
+                started = False
+                try:
+                    first = next(chunks)  # Validate before promising a successful download.
+                    self.protocol_version = 'HTTP/1.1'
+                    self.close_connection = True
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json; charset=utf-8')
+                    name = f'微风的工具包-卫戍战报-{session}.json'
+                    self.send_header('Content-Disposition',
+                        f'attachment; filename="garrison-{session}.json"; filename*=UTF-8\'\'{quote(name, safe="")}')
+                    self.send_header('Transfer-Encoding', 'chunked')
+                    self.send_header('Connection', 'close')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('X-Content-Type-Options', 'nosniff')
+                    self.end_headers()
+                    started = True
+                    from itertools import chain
+                    for chunk in chain((first,), chunks):
+                        if not chunk:
+                            continue
+                        with owner._transport.budget.reserve(len(chunk)):
+                            self.wfile.write(f'{len(chunk):X}\r\n'.encode('ascii'))
+                            self.wfile.write(chunk)
+                            self.wfile.write(b'\r\n')
+                    self.wfile.write(b'0\r\n\r\n')
+                    self.wfile.flush()
+                except Exception as error:
+                    # Missing the terminating chunk makes interrupted exports fail at the client.
+                    self.close_connection = True
+                    if not started:
+                        raise
+                    _LOG.warning('卫戍导出流未完成，连接已关闭',
+                                 extra={'evt': 'webui.garrison.export', 'code': 'STORAGE.READ_FAILED',
+                                        'exception_type': type(error).__name__})
+                finally:
+                    close = getattr(chunks, 'close', None)
+                    if close:
+                        close()
 
             def _upload_background(self, query, length, content_type):
                 if content_type != "application/octet-stream":
@@ -772,6 +845,9 @@ class WebUiServer:
                         self._send(200, owner._health())
                     elif path == '/api/storage/status':
                         self._send(200, storage_status(owner._resources, owner._report_store))
+                    elif path.startswith(('/api/garrison/operations/', '/api/garrison/shop-identities/',
+                                          '/api/garrison/export/')) and owner._report_store is not None:
+                        self._garrison_query(path, parse_qs(urlsplit(self.path).query))
                     elif path == "/api/operations/metrics" and owner._operations is not None:
                         self._send(200, owner._operations())
                     elif path == "/api/policy":

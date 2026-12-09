@@ -28,6 +28,52 @@ def test_roguelike_section_fault_survives_idle_polls_until_an_actual_recovery():
         capture.close()
 
 
+def test_garrison_prepares_its_reader_with_pc_general_sampling_disabled():
+    capture = PcCapture()
+    try:
+        capture.configure(True)
+        capture._seen_revision = capture._revision
+        capture.enable_garrison_scene(True)
+        capture._reader = Mock()
+        capture._garrison_requested = True
+        capture._prepare_garrison = Mock()
+        assert capture.poll(SimpleNamespace(generation=1), 0, general_epoch=None) is None
+        capture._prepare_garrison.assert_called_once_with(capture._revision)
+        capture._reader.read.assert_not_called()
+        capture.enable_garrison_scene(False)
+        assert capture.poll(SimpleNamespace(generation=1), 0, general_epoch=None) is None
+        assert capture._reader is None
+    finally:
+        capture.close()
+
+
+def test_switching_pc_general_does_not_retire_garrison_or_publish_stale_work():
+    from backend.app.runtime.engine import EngineRuntime
+
+    runtime = SimpleNamespace(
+        _closing=False, _capture_source='pc', _pc_source_lock=RLock(), _pc_general_epoch=4,
+        _pc_general_enabled=True, _general_enabled=False, _garrison_enabled=True,
+        _pc_capture=Mock(), _pc_mapped_operations={'events': []}, _webui=Mock(), _provider=Mock(),
+        _websocket_api=Mock(), _pc_notice_timer=Mock(), _pc_error_notices=Mock(),
+        _sync_exploration_mode=Mock(), _field_policy=Mock(),
+    )
+    runtime._set_pc_general_enabled = lambda enabled: EngineRuntime._set_pc_general_enabled(runtime, enabled)
+    EngineRuntime._set_engine_enabled(runtime, 'general', False)
+    assert not EngineRuntime._general_capture_enabled(runtime)
+    runtime._websocket_api.publish_pc_battle.assert_called_once_with(
+        None, reason='general_engine_disabled', publish_stage=True)
+    runtime._webui.bind_pc_enemy_fast.assert_called_once_with(None)
+    runtime._pc_capture.configure.assert_not_called()
+    assert runtime._garrison_enabled
+
+    EngineRuntime._set_engine_enabled(runtime, 'general', True)
+    assert EngineRuntime._general_capture_enabled(runtime)
+    api = runtime._websocket_api
+    api.reset_mock()
+    EngineRuntime._publish_pc_reading(runtime, 1, SimpleNamespace(generation=1), PcCaptureResult('current', ''), 4)
+    assert not api.mock_calls
+
+
 def test_pc_notice_keeps_deadline_when_other_scopes_change_and_resolves_between_battles():
     from backend.app.runtime.engine import EngineRuntime
 

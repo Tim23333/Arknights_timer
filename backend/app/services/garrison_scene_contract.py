@@ -5,6 +5,9 @@ PHASE_LABELS = {
     5: '协防', 6: 'Boss 战', 7: '结算', 8: '已结束', 9: '暂停',
     100: '等待战斗', 101: '等待 Boss 战备', 102: '战备', 103: '特殊战备', 104: 'Boss 战',
 }
+# Alternative phase codes describe the same stage of a round. Pause is unordered.
+PHASE_ORDER = {0: 0, 1: 1, 2: 2, 3: 2, 102: 2, 103: 2, 100: 3, 4: 4,
+               5: 5, 101: 5, 6: 6, 104: 6, 7: 7, 8: 8}
 CONNECTION_LABELS = {1: '在线', 2: '连接丢失', 3: '已退出'}
 FIELD_DOMAINS = ('shop', 'players', 'enemyPreview', 'lineup', 'preparationLineup',
                  'battleClock', 'map', 'battleEnemies', 'chessState', 'betaReport')

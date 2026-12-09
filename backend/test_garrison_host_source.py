@@ -499,7 +499,7 @@ def test_permission_status_and_close_on_setup_failure():
     from backend.app.services.garrison_npcap import Npcap
     lib = Mock()
     lib.pcap_create.return_value = 99
-    for name in ('pcap_set_snaplen', 'pcap_set_promisc', 'pcap_set_timeout', 'pcap_set_immediate_mode'):
+    for name in ('pcap_set_snaplen', 'pcap_set_promisc', 'pcap_set_timeout', 'pcap_set_immediate_mode', 'pcap_set_buffer_size'):
         getattr(lib, name).return_value = 0
     lib.pcap_activate.return_value = -8
     cap = object.__new__(Npcap)
@@ -571,7 +571,7 @@ def test_npcap_local_devices_only_and_native_lifecycle(monkeypatch):
     lib.pcap_freealldevs.assert_called_once()
     lib.pcap_create.return_value = 55
     for name in ('pcap_set_snaplen', 'pcap_set_promisc', 'pcap_set_timeout', 'pcap_set_immediate_mode',
-                 'pcap_activate', 'pcap_datalink', 'pcap_setnonblock'):
+                 'pcap_activate', 'pcap_datalink', 'pcap_setnonblock', 'pcap_set_buffer_size', 'pcap_compile', 'pcap_setfilter'):
         getattr(lib, name).return_value = 0
     handle = api.open(loopback)
     def stats(h, pointer):
@@ -741,6 +741,45 @@ def test_pc_engine_toggle_hard_resets_transport_but_keeps_its_own_report(tmp_pat
     other_report = store.read(other_id, strict=True)
     assert other_report['capture']['target'] == 'emulator'
     assert '14' not in other_report['rounds']
+
+
+@pytest.mark.parametrize('link,prefix', [(101, b''), (0, struct.pack('<I', 2)),
+                                         (1, bytes(12) + bytes.fromhex('0800')),
+                                         (1, bytes(12) + bytes.fromhex('88a8 0001 8100 0002 0800'))])
+def test_npcap_queue_filter_keeps_game_tcp_and_skips_toolkit_traffic(tmp_path, link, prefix):
+    import ctypes as c
+    from backend.app.services import garrison_npcap as native
+    try:
+        api = native.Npcap()
+    except SourceError as exc:
+        if str(exc) == 'npcap_missing':
+            pytest.skip('Npcap not installed')
+        raise
+    ui = Flow(Endpoint('127.0.0.1', 53105), Endpoint('127.0.0.1', 5220))
+    outside = Flow(Endpoint('192.0.2.1', 53105), Endpoint('192.0.2.2', 5220))
+    packets = [prefix + ipv4(flow, data=payload) for flow, payload in
+               ((ui, b'ui'), (FLOW, b'game'), (outside, b'same-port'))]
+    udp = bytearray(ipv4(FLOW, data=b'unrelated'))
+    udp[9] = 17
+    packets.insert(0, prefix + udp)
+    file = tmp_path / 'queue.pcap'
+    file.write_bytes(struct.pack('<IHHIIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, link) +
+                     b''.join(struct.pack('<IIII', 1, 0, len(p), len(p)) + p for p in packets))
+    opening = api._lib.pcap_open_offline
+    opening.argtypes, opening.restype = [c.c_char_p, native._CharBuffer], native._Handle
+    handle = opening(str(file).encode('mbcs'), c.create_string_buffer(256))
+    assert handle
+    reader = native.NativeAdapter(api._lib, handle, link)
+    try:
+        native._filter_capture_queue(api._lib, handle, link, [5220])
+        # Tagged frames go through the full existing decoder, including nested VLANs.
+        if len(prefix) > 14:
+            assert reader.read() is False
+            assert reader.read().segment.payload == b'ui'
+        assert reader.read().segment.payload == b'game'
+        assert reader.read().segment.payload == b'same-port'
+    finally:
+        reader.close()
 
 
 def test_installed_npcap_header_abi_with_offline_capture(tmp_path):

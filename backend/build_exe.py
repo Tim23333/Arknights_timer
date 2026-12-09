@@ -382,7 +382,7 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
     if data_dir.is_dir():
         cmd.extend(["--add-data", _add_data_arg(data_dir, "backend/data")])
     # Immutable provider/consumer contract; exclude Python tests and fixtures.
-    for filename in ('stage_global.schema.json', 'runtime_storage.json'):
+    for filename in ('stage_global.schema.json', 'garrison_evidence.schema.json', 'runtime_storage.json'):
         contract_file = backend_dir / 'app' / 'contracts' / filename
         if contract_file.is_file():
             cmd.extend(['--add-data', _add_data_arg(contract_file, 'backend/app/contracts')])

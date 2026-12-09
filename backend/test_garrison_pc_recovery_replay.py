@@ -72,7 +72,7 @@ def test_pc_r5_interruption_and_boss_results_share_one_archive(tmp_path, fault):
         wait_for(capture.close)
         sink.close()
     assert set(adapter.requests) == {True}
-    assert [path.stem for path in store.root.glob('*.json')] == [original]
+    assert [row['session'] for row in store.archive.catalog()] == [original]
     final = store.read(original, strict=True)
     assert final['archive']['finished'] and final['archive']['revision'] > paused_file['archive']['revision']
     assert set(final['rounds']) == {'5', '6', '9', '14', '15'}

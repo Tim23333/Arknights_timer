@@ -161,6 +161,14 @@ class WebUiRuntime(QObject):
     def pc_enemy_fast_context(self):
         return self._pc_enemy_context if self.window._presentation.web_active else None
 
+    def publish_garrison_enemies(self, patch: dict | None) -> None:
+        # Use the existing PC fast SSE socket so a report or map packet on the
+        # modules socket cannot delay a newly validated enemy sample.
+        self._streams['enemy-fast'].publish('garrison_enemies', patch)
+
+    def publish_garrison_clock(self, sample: dict | None) -> None:
+        self._streams['clock'].publish('garrison_clock', sample)
+
     def bind_pc_enemy_fast(self, context):
         if context == self._pc_enemy_context:
             return

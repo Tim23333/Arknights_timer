@@ -41,6 +41,48 @@ class Replay:
         return self.session.offer(flow, Segment(flow.remote, flow.local, start, flags, data), now)
 
 
+def test_enhanced_rejoin_matches_downstream_scene_and_keeps_same_match():
+    from hashlib import sha256
+    accounts = ('a', 'b')
+    trace = Replay()
+    trace.send(frame(300, full(42, 2, 3, accounts=accounts)))
+    initial = trace.session.snapshot()['captureSessionId']
+    trace.session.reset()
+    body = bytearray(scene(3, 3))
+    body[3:11] = pack('!q', 123456789)
+    trace.send(frame(302, body), OTHER)
+    players = [dict(name=name, seat=i, hp=23, gameStateCode=0, connectionCode=1,
+                    gameFinished=False, _accountDigest=sha256(accounts[i-1].encode()).hexdigest())
+               for i, name in enumerate(NAMES, 1)]
+    sample = dict(stageId='act3autochess_m05', modeId='mode_multi_normal', selfSeat=2,
+                  stageSeed=42, sceneId='scene', observedSeatCode=2, round=3, phase=3,
+                  players=players, forceEndTime=123456789)
+    for wrong in ({'forceEndTime': 5}, {'players': players[:1]}, {'phase': 4}):
+        trace.session.apply_pc_scene({**sample, **wrong})
+        assert trace.session.snapshot() is None
+    trace.session.apply_pc_scene(sample)
+    current = trace.session.snapshot()
+    assert (current['captureSessionId'], current['round']) == (initial, 3)
+    assert set(current['betaReport']['rounds']) == {2, 3}
+    assert current['betaReport']['capture']['protocol_status'] == 'capturing'
+    assert '_accountDigest' not in repr(current)
+    # A cold attachment also works, but cannot invent the unobserved rounds.
+    cold = Replay()
+    cold.send(frame(302, body))
+    cold.session.apply_pc_scene(sample)
+    assert set(cold.session.snapshot()['betaReport']['rounds']) == {3}
+
+    evidence = Replay()
+    evidence.session = HostSession(evidence_only=True)
+    evidence.send(frame(302, body))
+    assert evidence.session.verified_evidence() is None
+    assert evidence.session.apply_pc_scene(sample) is True
+    _, scope, verified_roster, _, _ = evidence.session.verified_evidence()
+    assert scope.round == 3
+    assert verified_roster == tuple((i, sha256(name.encode()).hexdigest()) for i, name in enumerate(accounts, 1))
+    assert evidence.session.snapshot()['betaReport']  # Same complete business provider, independent of publication mode.
+
+
 @pytest.mark.parametrize('number,phase,flags,finished', [
     (15, 7, 1, True), (15, 7, 4, False), (15, 6, 1, False), (14, 7, 1, False),
 ])
@@ -55,6 +97,29 @@ def test_hidden_boss_close_requires_the_final_settlement_and_fin(number, phase, 
         assert final['betaReport']['settlement']['source'] == 'hidden_boss_settlement_tcp_fin'
         trace.send(frame(300, full(42, number, 7)), OTHER)
         assert trace.session.snapshot() is None
+
+
+@pytest.mark.parametrize('phase,round_number,terminal,source,finished', [
+    (7, 14, True, 'synchronized', True),
+    (7, 13, True, 'synchronized', False),
+    (7, 14, False, 'synchronized', False),
+    (7, 14, True, 'pending', False),
+    (5, 14, True, 'synchronized', False),
+])
+def test_disconnect_with_synchronized_terminal_result(monkeypatch, phase, round_number, terminal, source, finished):
+    trace = Replay()
+    trace.send(frame(300, full(42, 14, phase)))
+    history = trace.session._history
+    refresh = history.refresh_protocol
+
+    def with_settlement(*args):
+        report = refresh(*args)
+        return {**report, 'settlement': {'round': round_number, 'terminal': terminal, 'bossesSource': source}}
+
+    monkeypatch.setattr(history, 'refresh_protocol', with_settlement)
+    trace.send(b'', flags=1)
+    final, = trace.session.take_closed()
+    assert bool(final.get('finished')) is finished
 
 
 def test_pc_refresh_counts_share_a_round_sequence_across_goods_types_and_reconnect():

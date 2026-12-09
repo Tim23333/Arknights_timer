@@ -15,9 +15,11 @@ from ..models.enemy import load_visible_columns
 from ..services.departure_history import DepartureHistory
 from ..services.device_watch import EmulatorWatch
 from ..services.error_notice import ErrorNotifier
+from ..services.garrison_scene_notice import SceneNotice
 from ..services.frontend_presentation import FrontendPresentation
 from ..services.garrison_capture import GarrisonCapture
 from ..services.garrison_host_capture import HostCapture
+from ..services.garrison_host_source import HostSource
 from ..services.operations_history import OperationsHistory
 from ..services.garrison_capture import executable_path
 from ..services.garrison_lifecycle import GarrisonLifecycle
@@ -78,6 +80,7 @@ class BackendRuntime(
     guestSamplePublished = Signal(int, object, str)
     websocketServiceStatus = Signal(dict)
     garrisonSnapshotChanged = Signal()
+    garrisonEnemiesChanged = Signal()
     garrisonProtocolChanged = Signal()
     pcCaptureChanged = Signal()
     rngRuntimeStatus = Signal(str)
@@ -171,6 +174,14 @@ class BackendRuntime(
             report_store=store,
         )
         self._host_garrison = HostCapture(notify=self.garrisonSnapshotChanged.emit, report_store=store,
+                                          notify_pc_enemies=self.garrisonEnemiesChanged.emit,
+                                          read_pc_scene=self._pc_capture.read_garrison_scene,
+                                          read_pc_enemies=self._pc_capture.read_garrison_enemies,
+                                          read_pc_clock=self._pc_capture.read_garrison_clock,
+                                          publish_pc_clock=self._publish_garrison_clock,
+                                          pc_scene_owner=self._pc_capture.garrison_owner,
+                                          enable_pc_scene=self._pc_capture.enable_garrison_scene,
+                                          pc_protocol_source=HostSource,
                                           diagnostic=diagnostic_logger.emit if diagnostic_logger is not None else None)
         self._garrison = self._device_garrison
         self._operations_history = OperationsHistory(diagnostic=diagnostic_logger.emit if diagnostic_logger else None)
@@ -178,6 +189,9 @@ class BackendRuntime(
         self._host_garrison.record_operations = self._operations_history.bind('protocol')
         self.garrisonSnapshotChanged.connect(
             self._on_garrison_snapshot_changed, Qt.ConnectionType.QueuedConnection
+        )
+        self.garrisonEnemiesChanged.connect(
+            self._on_garrison_enemies_changed, Qt.ConnectionType.QueuedConnection
         )
         self.garrisonProtocolChanged.connect(
             self._refresh_garrison_notice, Qt.ConnectionType.QueuedConnection
@@ -205,6 +219,13 @@ class BackendRuntime(
         self._garrison_lifecycle = GarrisonLifecycle()
         self._garrison_notice_target = None
         self._last_garrison_state = None
+        self._scene_notice_timer = QTimer(self)
+        self._scene_notice_timer.setSingleShot(True)
+        self._scene_notice = SceneNotice(
+            ErrorNotifier(self._toast, key='garrison-pc-scene', title='卫戍增强采集', modes=GARRISON_TOAST_MODES),
+            self._diagnostic_logger, self._scene_notice_timer,
+        )
+        self._scene_notice_timer.timeout.connect(self._refresh_garrison_notice)
         self._garrison_notice_timer = QTimer(self)
         self._garrison_notice_timer.setSingleShot(True)
         self._garrison_notice_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -212,7 +233,7 @@ class BackendRuntime(
 
         self._field_policy = PolicyStore(self._custom_options)
         self._provider.set_capture_policy(self._field_policy.snapshot())
-        host_only = self._effective_capture_engines()["protocol_tool"] == "safe"
+        host_only = self._capture_source == "pc" or self._effective_capture_engines()["protocol_tool"] == "safe"
         memory = MemCore(defer_adb_discovery=host_only and not self._general_enabled)
         self._enemy_reader = EnemyReader(mc=memory, log=_tlog, diagnostics=TEST_BUILD)
         self._character_reader = CharacterReader(self._enemy_reader)

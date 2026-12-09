@@ -86,6 +86,31 @@ def test_terminal_packet_before_first_publication_is_visible_and_archived(tmp_pa
     assert archived['rounds']['14']['boss_settlement'] == {'1': 72, '2': 28}
 
 
+def test_pc_cold_restart_restores_rounds_and_advances_existing_archive_revision(tmp_path):
+    def collect(number):
+        adapter = ReplayAdapter()
+        host = HostCapture(notify=lambda: None, report_store=GarrisonReportStore(tmp_path), source=adapter.source)
+        try:
+            host.configure('pc')
+            adapter.send(frame(300, full(77, number, 4, accounts=('seat-one', 'seat-two'))))
+            wait_for(lambda: host.snapshot().get('status') == 'active')
+            return host.snapshot()['captureSessionId']
+        finally:
+            wait_for(host.close)
+
+    first = collect(1)
+    store = GarrisonReportStore(tmp_path)
+    revision = store.read(first)['archive']['revision']
+    assert collect(2) == first
+    report = store.read(first)
+    assert report['rounds'].keys() >= {'1', '2'}
+    assert report['archive']['revision'] > revision
+    cap = report['capture']
+    identity = tuple(cap[key] for key in ('modeId', 'stageId', 'stageSeed', 'self'))
+    assert store.host_history(identity, {1: '另一席', 2: '本席'}, 2) is None
+    assert store.host_history(identity, {1: '第一席', 2: '本席'}, 1) is None
+
+
 def test_socket_disappearance_with_another_pc_connection_still_open(tmp_path):
     adapter = ReplayAdapter()
     unrelated = Flow(Endpoint('127.0.0.1', 50100), Endpoint('127.0.0.2', 443))
@@ -127,7 +152,7 @@ def test_pc_socket_replacement_keeps_both_boss_results_in_one_archive(tmp_path):
         wait_for(lambda: (host.snapshot().get('lastBattle') or {}).get('finished'))
     finally:
         wait_for(host.close)
-    assert {path.stem for path in tmp_path.glob('*.json') if len(path.stem) == 32} == {match}
+    assert {entry['session'] for entry in store.archive.catalog()} == {match}
     archive = store.read(match, strict=True)
     assert archive['archive']['finished']
     assert archive['rounds']['14']['boss_settlement'] == {'1': 81, '2': 19}
@@ -184,7 +209,7 @@ def test_manual_pc_retry_rechecks_target_and_adapters_in_place_mid_battle(tmp_pa
         wait_for(lambda: (host.snapshot().get('lastBattle') or {}).get('finished'))
     finally:
         wait_for(host.close)
-    assert {path.stem for path in tmp_path.glob('*.json') if len(path.stem) == 32} == {match}
+    assert {entry['session'] for entry in store.archive.catalog()} == {match}
     archive = store.read(match, strict=True)
     assert archive['rounds']['14']['boss_settlement'] == {'1': 81, '2': 19}
     assert archive['rounds']['15']['boss_settlement'] == {'1': 33, '2': 67}
@@ -270,6 +295,64 @@ def test_http_global_source_switch_keeps_pc_and_emulator_safe_sessions_separate(
         harness.tearDown()
 
 
+def test_http_pc_enhanced_routes_only_enabled_pc_garrison_and_keeps_emulator_preference(monkeypatch):
+    from backend import test_webui_runtime as bridge
+    from backend.app.services import webui_runtime
+
+    monkeypatch.setattr(webui_runtime, 'probe_adb_presence', lambda *_: 'absent')
+    harness = bridge.WebUiRuntimeTests()
+    harness.setUp()
+    window = harness.window
+    configure = Mock()
+    monkeypatch.setattr(window._host_garrison, 'configure', configure)
+    monkeypatch.setattr(window._device_garrison, 'configure', Mock())
+    monkeypatch.setattr(window._device_garrison, 'enable_protocol', Mock())
+    monkeypatch.setattr(window, '_start_auto_addressing_if_checked', Mock())
+    monkeypatch.setattr(window._enemy_reader.mc, 'resume_adb_discovery', Mock())
+
+    def tool(value, source):
+        return harness.adb_command('capture-engine', engine='protocol', key='tool', value=value, source=source)
+
+    try:
+        assert tool('builtin', 'emulator')['accepted']
+        assert harness.adb_command('capture-source', source='pc')['accepted']
+        assert tool('enhanced', 'pc')['accepted']
+        configure.assert_called_with(None)
+        assert harness.adb_command('capture-engine', engine='garrison', key='enabled', value=True)['accepted']
+        configure.assert_called_with('pc', enhanced=True)
+        assert harness.request('api/state')['captureEngines']['protocol_tool'] == 'enhanced'
+        def exploration_enabled():
+            return window._pc_capture.status(include_metrics=False)['explorationEnabled']
+
+        def visit(mode):
+            return harness.adb_command('frontend', target='page-status', clientId='workbench-test', workbenchMode=mode)
+
+        assert not exploration_enabled()
+        visit('roguelike')
+        assert exploration_enabled()
+        visit('garrison')
+        assert not exploration_enabled()
+        harness.adb_command('frontend', target='page-status', clientId='web-observer')
+        assert not exploration_enabled()
+        assert window._custom_options.get('capture_engines', 'protocol_tool') == 'builtin'
+        with pytest.raises(HTTPError) as stale:
+            tool('safe', 'emulator')
+        assert stale.value.code == 400
+        stale.value.close()
+        assert harness.adb_command('capture-source', source='emulator')['accepted']
+        assert harness.request('api/state')['captureEngines']['protocol_tool'] == 'builtin'
+        with pytest.raises(HTTPError) as invalid:
+            tool('enhanced', 'emulator')
+        assert invalid.value.code == 400
+        invalid.value.close()
+        assert harness.adb_command('capture-source', source='pc')['accepted']
+        configure.assert_called_with('pc', enhanced=True)
+        assert tool('safe', 'pc')['accepted']
+        configure.assert_called_with('pc')
+    finally:
+        harness.tearDown()
+
+
 @pytest.mark.parametrize('emulator_tool', ['auto', 'builtin'])
 def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch, emulator_tool):
     from backend import test_webui_runtime as bridge
@@ -311,7 +394,7 @@ def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch
                                      source_session_id=prior)
         state = harness.request('api/state')
         engines = state['captureEngines']
-        assert engines['source'] == 'pc' and not engines['general_enabled']
+        assert engines['source'] == 'pc' and engines['general_enabled']
         assert engines['protocol_tool'] == 'safe'
         assert 'fixedFrame' not in state['clock']
         assert window._provider.peek_frame_count() is None
@@ -319,19 +402,30 @@ def test_main_source_switch_replays_pc_and_rejects_emulator_requests(monkeypatch
             ('full-refresh', {}), ('enemy-scan', {}), ('character-scan', {}), ('deploy-scan', {}),
             ('rng-scan', {}), ('stage-export', {}), ('adb-root', {}),
             ('manual-addressing', {'operation': 'start'}),
-            ('capture-engine', {'engine': 'general', 'key': 'enabled', 'value': True}),
             ('capture-engine', {'engine': 'protocol', 'key': 'tool', 'value': 'auto'}),
         ):
             with pytest.raises(HTTPError) as rejected:
                 harness.adb_command(action, **params)
             assert rejected.value.code == 400
             assert '当前选择 PC 版' in rejected.value.read().decode('utf-8')
+            rejected.value.close()
         assert harness.adb_command('capture-engine', engine='garrison', key='enabled', value=True)['accepted']
         adapter.send(frame(300, full(103, 8, 3)))
-        wait_for(lambda: host.snapshot().get('status') == 'active', pump=harness.app.processEvents)
-        state = harness.request('api/state')
-        assert state['garrison']['meta']['target'] == 'pc'
-        assert state['garrison']['betaReport']['capture']['source'] == 'host_protocol'
+
+        def active_garrison():
+            snapshot = harness.request('api/state')['garrison']
+            if snapshot.get('status') == 'active':
+                return snapshot
+
+        garrison = wait_for(active_garrison)
+        assert garrison['meta']['target'] == 'pc'
+        assert garrison['betaReport']['capture']['source'] == 'host_protocol'
+        home = garrison['captureSessionId']
+        assert harness.adb_command('capture-engine', engine='general', key='enabled', value=False)['accepted']
+        stopped = harness.request('api/state')
+        assert not stopped['captureEngines']['general_enabled']
+        assert stopped['garrison']['captureSessionId'] == home
+        assert stopped['garrison']['status'] == 'active'
         assert set(adapter.requests) == {True}
         assert probe.call_count <= probes_before + 1  # An already submitted emulator probe can finish.
         discover.assert_not_called()

@@ -252,6 +252,7 @@ class HostSource:
                  pcap_factory: Callable[[], Npcap] = Npcap, clock: Callable[[], float] = monotonic):
         self._pc, self.discover = pc, discover
         self.pcap_factory, self.clock = pcap_factory, clock
+        self.verified_owner = None
 
     def run(self, stop: Event, on_segment: Callable[[Flow, Segment, float], None],
             on_status: Callable[[str], None], on_loss: Callable[[], None], *,
@@ -301,6 +302,7 @@ class HostSource:
 
     def _capture(self, stop, adapters, on_segment, status, on_loss, on_tick, on_flow_closed, refresh,
                  on_buffer_release=None):
+        self.verified_owner = None
         target = Target('waiting_game')
         by_tuple = {}
         copies = _RecentCopies()
@@ -350,6 +352,7 @@ class HostSource:
                 target = Target('discovery_unavailable')
                 ownership_paused_at = None
             if self._pc and candidate.state == 'discovery_unavailable' and target.owner:
+                self.verified_owner = None
                 if ownership_paused_at is None:
                     ownership_paused_at = now
                     by_tuple = {}
@@ -417,6 +420,7 @@ class HostSource:
                     by_tuple[(flow.local, flow.remote)] = flow
                     by_tuple[(flow.remote, flow.local)] = flow
             target = candidate
+            self.verified_owner = target.owner if target.flows else None
 
         while not stop.is_set():
             if refresh is not None and refresh.is_set():
