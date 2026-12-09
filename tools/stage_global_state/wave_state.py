@@ -161,16 +161,19 @@ class WaveStateReader:
             "advancedTag": m.string(struct.unpack_from("<Q", raw, 0x18)[0]),
         }
 
-    def _next_enemies(self, wave, first_fragment=0):
+    def _next_enemies(self, wave, first_fragment=0, *, include_route_kind=False):
         """Future hidden/random inputs are conditional, never reroll RNG."""
         fragments = self.memory.array(self.memory.pointer(wave + 0x20), 1024)
         return [action for index, fragment in enumerate(fragments[first_fragment:], start=first_fragment)
-                for action in self.configured_fragment(fragment, index)]
+                for action in self.configured_fragment(fragment, index, include_route_kind=include_route_kind)]
 
-    def configured_fragment(self, fragment, index, kind='FragmentData'):
+    def configured_fragment(self, fragment, index, kind='FragmentData', *, include_route_kind=False,
+                            reserve_actions=None, reserve_fields=None):
         m = self.memory
         m.identity(fragment, kind)
         actions = m.array(m.pointer(fragment + 0x18), 8192)
+        if reserve_actions is not None:
+            reserve_actions(len(actions))
         blocks = m.read_many([(address, gs.SpawnActionFields.READ_SIZE) for address in actions])
         result = []
         for action_index, (address, raw) in enumerate(zip(actions, blocks)):
@@ -185,11 +188,16 @@ class WaveStateReader:
                 raise ReadFailure()
             # isValid is the result of a phase's selection. It does not decide which
             # entries are possible before that phase runs.
-            result.append({'enemyId': m.string(struct.unpack_from('<Q', raw, 0x18)[0]),
+            enemy_id = m.string(struct.unpack_from('<Q', raw, 0x18)[0])
+            if reserve_fields is not None:
+                reserve_fields(enemy_id, hidden, group, pack)
+            result.append({'enemyId': enemy_id,
                 'count': count, 'fragmentIndex': index, 'actionIndex': action_index,
                 'routeIndex': struct.unpack_from('<i', raw, 0x30)[0], 'preDelay': pre, 'interval': interval,
                 'selection': 'conditional' if hidden or group or pack else 'confirmed',
                 'hiddenGroup': hidden, 'randomGroup': group, 'randomPack': pack})
+            if include_route_kind:
+                result[-1]['useExtraRoute'] = bool(raw[gs.SpawnActionFields.USE_EXTRA_ROUTE])
         return result
 
     def sample(self, *, demand=None):

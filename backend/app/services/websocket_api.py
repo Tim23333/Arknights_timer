@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import re
+import sys
 import threading
 import time
 import uuid
@@ -24,6 +25,7 @@ from ..field_policy import (
 )
 from ..contracts import contract_specs, contract_value_paths, public_contract_value, reject_unverified_counter
 from ..errors import code_for_reason
+from ..resource_control.budget import BudgetExceeded, ByteBudget, Reservation
 from .garrison_scene_contract import project_garrison_game_topic
 from .public_json import encode_sanitized
 from tools.stage_global_state.wave_state import WAVE_FIELDS
@@ -32,6 +34,10 @@ from tools.stage_global_state.wave_state import WAVE_FIELDS
 HOST = "127.0.0.1"
 PORT = 8765
 SCHEMA_VERSION = 2
+_MAX_CONNECTIONS = 32
+_MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+_CLIENT_BUFFER_BYTES = 16 * 1024 * 1024
+_SEND_TIMEOUT = 5
 
 # The public protocol must never reveal addresses copied from scanner diagnostics.
 # Four hexadecimal digits keeps semantic labels such as ``0x0`` intact while
@@ -63,6 +69,7 @@ TOPIC_LIMITS: dict[str, tuple[float, float]] = {
 }
 
 STAGE_GLOBAL_TOPICS = ('stage_global', 'stage_map', 'stage_units')
+_STAGE_ENEMY_PREVIEW = 'stage_enemy_preview'
 
 
 def _now() -> str:
@@ -516,6 +523,7 @@ class _Client:
     closing: bool = False
     dropped: int = 0
     sequence: int = 0
+    buffered_bytes: int = 0
 
 
 class WebSocketApi:
@@ -555,7 +563,9 @@ class WebSocketApi:
         self._publication_ticket = 0
         self._committed_tickets: dict[str, int] = {}
         # One encoded immutable payload per topic, never one entry per frame.
-        self._encoded_payloads: dict[str, tuple[Any, str]] = {}
+        self._encoded_payloads: dict[str, tuple[Any, str, int, Reservation]] = {}
+        self._encoded_budget = ByteBudget(16 * 1024 * 1024, name='WS 编码缓存')
+        self._delivery_budget = ByteBudget(64 * 1024 * 1024, name='WS 交付')
         self._scheduled_topics: set[str] = set()
         self._started_at = time.monotonic()
         self._dropped = 0
@@ -659,6 +669,10 @@ class WebSocketApi:
     def _project_topic(topic: str, data: Any, policy: Any, layer: str, *, masked: bool = False) -> Any:
         if not isinstance(data, dict):
             return data
+        if topic == _STAGE_ENEMY_PREVIEW:
+            from tools.pc_enemy_preview import project_preview
+
+            return project_preview(data, policy, layer)
         payload = dict(data)
         domain = {"enemies": "enemy", "enemy_pathing": "enemy",
                   "characters": "character",
@@ -873,7 +887,11 @@ class WebSocketApi:
         self._stop.set()
         loop = self._loop
         if loop and loop.is_running():
-            loop.call_soon_threadsafe(lambda: None)
+            try:
+                loop.call_soon_threadsafe(lambda: None)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
         thread = self._thread
         if thread and thread is not threading.current_thread():
             thread.join(timeout=None if timeout is None else max(0.0, float(timeout)))
@@ -901,13 +919,15 @@ class WebSocketApi:
             self._last_detail_revision = None
             self._pc_readings.clear()
             self._pc_reading_generation = None
+            for _, _, _, reservation in self._encoded_payloads.values():
+                reservation.release()
             self._encoded_payloads.clear()
             self._resyncs += 1
             for client in self._clients:
                 client.last_sent.clear()
             for topic in (
                     "battle", "stage", "enemies", "enemy_pathing", "characters", "enemy_detail",
-                    "character_detail", "deploy", "rng", "quality", *STAGE_GLOBAL_TOPICS):
+                    "character_detail", "deploy", "rng", "quality", *STAGE_GLOBAL_TOPICS, _STAGE_ENEMY_PREVIEW):
                 self._snapshots.pop(topic, None)
                 self._source_snapshots.pop(topic, None)
             # A bootstrap or an independent clock SSE replay must not reuse
@@ -1088,11 +1108,35 @@ class WebSocketApi:
                         self._pc_readings.clear()
                         self.invalidate_domains(('enemies', 'characters', 'enemy_pathing', 'enemy_detail',
                                                  'character_detail', 'deploy', 'rng',
-                                                 'stage_global', 'stage_map', 'stage_units'), reason,
+                                                 'stage_global', 'stage_map', 'stage_units', _STAGE_ENEMY_PREVIEW), reason,
                                                 latest_known_frame=latest)
                         if keep_clock:
                             self._refresh_global_clock(previous, self._policy_provider())
             return published
+
+    def publish_pc_roguelike(self, values: dict, reason: str, *, policy_generation: int | None = None) -> None:
+        """Publish local exploration state independently of individual battles."""
+        with self._lock:
+            generation = self._policy_provider().generation
+            if policy_generation is not None and policy_generation != generation:
+                return
+            current = bool(values) and not reason
+            code = None
+            if not current:
+                reason = reason or 'source_unavailable'
+                code = code_for_reason(reason) or 'CAPTURE.SOURCE_UNAVAILABLE'
+            data = {
+                **(values if current else {}),
+                'meta': {'captureSource': 'pc', 'collectionState': 'current' if current else 'unavailable',
+                         'reason': reason, 'code': code,
+                         'policyGeneration': generation},
+            }
+            previous = self._source_snapshots.get('roguelike', {})
+            if ({key: value for key, value in previous.items() if key != 'meta'}
+                    == {key: value for key, value in data.items() if key != 'meta'}
+                    and all(previous.get('meta', {}).get(key) == value for key, value in data['meta'].items())):
+                return
+            self._publish('roguelike', data, force=not current)
 
     def _publish_pc_domains(self, sample, domains, meta, *, partial=False):
         policy = self._policy_provider()
@@ -1128,6 +1172,10 @@ class WebSocketApi:
             return {**meta, 'collectionState': 'unavailable', 'sourceFrame': None,
                     'frameConsistent': False, 'reason': reason,
                     'code': code_for_reason(reason) or 'CAPTURE.SOURCE_UNAVAILABLE'}
+
+        if _STAGE_ENEMY_PREVIEW in domains:
+            reading = domains[_STAGE_ENEMY_PREVIEW]
+            self._publish(_STAGE_ENEMY_PREVIEW, {**(reading.get('value') or {}), 'meta': domain_meta(reading)})
 
         for topic, domain in (('enemies', 'enemy'), ('characters', 'character')):
             if partial and topic not in domains:
@@ -1710,7 +1758,9 @@ class WebSocketApi:
             self._committed_tickets[topic] = ticket
             self._source_snapshots[topic] = collected
             self._snapshots[topic] = published
-            self._encoded_payloads.pop(topic, None)
+            encoded = self._encoded_payloads.pop(topic, None)
+            if encoded is not None:
+                encoded[3].release()
             if notify_local:
                 self._topic_versions[topic] = self._topic_versions.get(topic, 0) + 1
             if topic != 'battle' and notify_local:
@@ -1727,8 +1777,15 @@ class WebSocketApi:
                     or topic in self._scheduled_topics):
                 return
             self._scheduled_topics.add(topic)
-        loop.call_soon_threadsafe(
-            lambda name=topic: asyncio.create_task(self._broadcast_latest(name)))
+        try:
+            loop.call_soon_threadsafe(
+                lambda name=topic: asyncio.create_task(self._broadcast_latest(name)))
+        except RuntimeError:
+            if not loop.is_closed():
+                raise
+            with self._lock:
+                if self._loop is loop:
+                    self._scheduled_topics.discard(topic)
 
     def _start(self) -> None:
         with self._lock:
@@ -1754,11 +1811,30 @@ class WebSocketApi:
 
     async def _serve(self) -> None:
         import websockets
+        from websockets.asyncio.connection import Connection
+        from websockets.asyncio.server import ServerConnection
+
+        admitted = set()
+
+        class BoundedConnection(ServerConnection):
+            def connection_made(self, transport):
+                if len(admitted) >= _MAX_CONNECTIONS:
+                    # Initialize cleanup without starting a handshake task.
+                    Connection.connection_made(self, transport)
+                    transport.abort()
+                else:
+                    admitted.add(self)
+                    super().connection_made(transport)
+
+            def connection_lost(self, error):
+                admitted.discard(self)
+                super().connection_lost(error)
 
         self._loop = asyncio.get_running_loop()
         heartbeat = asyncio.create_task(self._heartbeat_loop())
         try:
-            async with websockets.serve(self._handler, HOST, self._port) as server:
+            async with websockets.serve(self._handler, HOST, self._port,
+                                        create_connection=BoundedConnection) as server:
                 with self._lock:
                     self._bound_port = server.sockets[0].getsockname()[1]
                 self._notify_status()
@@ -1808,6 +1884,11 @@ class WebSocketApi:
         finally:
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
+            while not client.queue.empty():
+                self._release_delivery(client, client.queue.get_nowait())
+            for message in client.pending.values():
+                self._release_delivery(client, message)
+            client.pending.clear()
             with self._lock:
                 self._clients.discard(client)
 
@@ -1868,7 +1949,7 @@ class WebSocketApi:
                     client.subscriptions[name] = {**options, "rateHz": effective}
                 # A new scope must not receive an old coalesced detail payload
                 # after its reliable acknowledgement has already been sent.
-                client.pending.pop(name if name == "ops.heartbeat" else f"{name}.updated", None)
+                self._discard_pending_topic(client, name)
                 result[name] = {"requestedRateHz": requested, "effectiveRateHz": effective}
                 with self._lock:
                     snapshot = self._snapshots.get(name)
@@ -1887,7 +1968,7 @@ class WebSocketApi:
             for name in topics:
                 with self._lock:
                     client.subscriptions.pop(name, None)
-                client.pending.pop(name if name == "ops.heartbeat" else f"{name}.updated", None)
+                self._discard_pending_topic(client, name)
             return
         if command.get("type") == "deploy.get_history":
             if client.kind != "game":
@@ -1906,15 +1987,20 @@ class WebSocketApi:
             while True:
                 with self._lock:
                     version = self._topic_versions.get(topic, 0)
+                    ticket = self._committed_tickets.get(topic, 0)
                     data = self._snapshots.get(topic)
                     clients = list(self._clients)
                 if data is not None:
                     for client in clients:
                         await self._emit(client, topic, data)
                 with self._lock:
-                    if self._topic_versions.get(topic, 0) == version:
+                    if (self._topic_versions.get(topic, 0) == version
+                            and self._committed_tickets.get(topic, 0) == ticket):
                         self._scheduled_topics.discard(topic)
                         return
+                # Producers run on other threads and may continuously advance
+                # this topic. Let pending sends and commands run before retrying.
+                await asyncio.sleep(0)
         except asyncio.CancelledError:
             with self._lock:
                 self._scheduled_topics.discard(topic)
@@ -1973,32 +2059,84 @@ class WebSocketApi:
             trusted = data is self._snapshots.get(topic) and data is not None
             session = self._session_id
             generation = self._policy_provider().generation
+        if reliable and client.queue.full():
+            await self._close_slow(client, 'reliable reply backlog exceeded')
+            return
         queued_data = data if trusted else _safe(data)
+        try:
+            encoded, size = self._encode_delivery(topic, queued_data, trusted)
+        except BudgetExceeded:
+            await self._close_slow(client, 'outbound message budget exceeded')
+            return
         with self._lock:
             if session != self._session_id or generation != self._policy_provider().generation:
                 return
-            message = {"type": message_type, "schemaVersion": SCHEMA_VERSION,
-                       "sessionId": session, "data": queued_data}
+        if not reliable and (previous := client.pending.pop(message_type, None)):
+            self._release_delivery(client, previous)
+            client.dropped += 1
+            with self._lock:
+                self._dropped += 1
+        try:
+            if client.buffered_bytes + size > _CLIENT_BUFFER_BYTES:
+                raise BudgetExceeded('WS 客户端缓冲预算不足')
+            reservation = self._delivery_budget.reserve(size)
+        except BudgetExceeded:
+            await self._close_slow(client, 'outbound buffer budget exceeded')
+            return
+        client.buffered_bytes += size
+        message = {"type": message_type, "schemaVersion": SCHEMA_VERSION, "sessionId": session,
+                   "generation": generation, "encoded": encoded, "reservation": reservation}
         if reliable:
-            if client.queue.full():
-                # Bounded overload is explicit: close only this slow command
-                # consumer instead of silently losing acknowledgements/history.
-                client.closing = True
-                client.wake.set()
-                try:
-                    await asyncio.wait_for(client.websocket.close(
-                        code=1013, reason="reliable reply backlog exceeded"), timeout=1)
-                except (TimeoutError, OSError):
-                    pass
-                return
             client.queue.put_nowait(message)
         else:
-            if message_type in client.pending:
-                client.dropped += 1
-                with self._lock:
-                    self._dropped += 1
             client.pending[message_type] = message
         client.wake.set()
+
+    def _encode_delivery(self, topic, data, trusted):
+        with self._lock:
+            cached = self._encoded_payloads.get(topic)
+            if cached is not None and cached[0] is data:
+                return cached[1:3]
+        encoded = (encode_sanitized(data) if trusted
+                   else json.dumps(data, ensure_ascii=False, separators=(',', ':')))
+        wire_size = len(encoded) if encoded.isascii() else len(encoded.encode('utf-8', errors='surrogatepass'))
+        if wire_size > _MAX_MESSAGE_BYTES:
+            raise BudgetExceeded('WS 消息超过传输配额')
+        # The envelope text and UTF-8 transport packet coexist on send.
+        size = sys.getsizeof(encoded) * 2 + wire_size + 512
+        if trusted:
+            with self._lock:
+                if self._snapshots.get(topic) is data:
+                    try:
+                        reservation = self._encoded_budget.reserve(sys.getsizeof(encoded))
+                    except BudgetExceeded:
+                        pass
+                    else:
+                        self._encoded_payloads[topic] = (data, encoded, size, reservation)
+        return encoded, size
+
+    @staticmethod
+    def _release_delivery(client, message):
+        reservation = message["reservation"]
+        client.buffered_bytes -= reservation.size
+        reservation.release()
+
+    def _discard_pending_topic(self, client, topic):
+        message = client.pending.pop(topic if topic == 'ops.heartbeat' else f'{topic}.updated', None)
+        if message is not None:
+            self._release_delivery(client, message)
+
+    @staticmethod
+    async def _close_slow(client, reason):
+        if client.closing:
+            return
+        client.closing = True
+        client.wake.set()
+        try:
+            await asyncio.wait_for(client.websocket.close(code=1013, reason=reason), timeout=1)
+        except (TimeoutError, OSError):
+            if transport := getattr(client.websocket, 'transport', None):
+                transport.abort()
 
     async def _sender(self, client: _Client) -> None:
         while True:
@@ -2012,31 +2150,23 @@ class WebSocketApi:
             else:
                 client.wake.clear()
                 continue
-            topic = envelope['type'].removesuffix('.updated')
-            data = envelope.get('data')
-            with self._lock:
-                cached = self._encoded_payloads.get(topic)
-                owned = data is not None and data is self._snapshots.get(topic)
-            encoded = (cached[1] if cached is not None and cached[0] is data
-                       else encode_sanitized(data) if owned
-                       else json.dumps(data, ensure_ascii=False, separators=(',', ':')))
-            with self._lock:
-                meta = data.get("meta", {}) if isinstance(data, dict) else {}
-                if envelope.get("sessionId") != self._session_id:
-                    continue
-                if meta.get("policyGeneration", self._policy_provider().generation) != self._policy_provider().generation:
-                    continue
-                if data is self._snapshots.get(topic) and data is not None:
-                    self._encoded_payloads[topic] = (data, encoded)
-                # Assign sequence at delivery: reliable replies can overtake
-                # coalesced frames without producing decreasing wire sequences.
-                client.sequence += 1
-                header = {key: value for key, value in envelope.items() if key != 'data'}
-                header.update(sequence=client.sequence, emittedAt=_now())
-            # Payload is a complete JSON value; envelope sequence/time remain
-            # per-client. No protocol fields or freshness tags are changed.
-            packet = json.dumps(header, ensure_ascii=False, separators=(',', ':'))[:-1]
-            await client.websocket.send(packet + ',"data":' + encoded + '}')
+            try:
+                with self._lock:
+                    if envelope['sessionId'] != self._session_id:
+                        continue
+                    if envelope['generation'] != self._policy_provider().generation:
+                        continue
+                    client.sequence += 1
+                    header = {key: envelope[key] for key in ('type', 'schemaVersion', 'sessionId')}
+                    header.update(sequence=client.sequence, emittedAt=_now())
+                packet = json.dumps(header, ensure_ascii=False, separators=(',', ':'))[:-1]
+                await asyncio.wait_for(client.websocket.send(packet + ',"data":' + envelope['encoded'] + '}'),
+                                       timeout=_SEND_TIMEOUT)
+            except TimeoutError:
+                await self._close_slow(client, 'outbound write timed out')
+                return
+            finally:
+                self._release_delivery(client, envelope)
 
     def _notify_status(self) -> None:
         """向宿主报告服务生命周期变化；监听方负责切换到自己的线程。"""

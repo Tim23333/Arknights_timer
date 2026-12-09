@@ -18,6 +18,7 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import quote, unquote, urlsplit, parse_qs
 
+from tools.enemy_preview_details import enemy_preview_details
 from tools.roguelike_catalog import roguelike_catalog
 
 from ..errors import DataError, StorageError, TimelineError, scope_of, spec_for, storage_is_full
@@ -584,6 +585,35 @@ class WebUiServer:
                             return
                     if path == '/api/resources/shop-catalog':
                         self._send(200, garrison_display_catalog(current))
+                        return
+                    if path == '/api/resources/enemy-preview':
+                        enemy_id = parse_qs(urlsplit(self.path).query).get('id', [''])[0]
+                        snapshot = self._resource_snapshot(parse_qs(urlsplit(self.path).query))
+                        try:
+                            detail = enemy_preview_details(enemy_id, snapshot.game_catalog if snapshot else None)
+                        except BudgetExceeded:
+                            raise
+                        except RESOURCE_FORMAT_ERRORS as error:
+                            raise DataError('DATA.RESOURCE_INVALID', '敌人图鉴目录无效') from error
+                        intelligence = None
+                        try:
+                            pack = _snapshot_pack(snapshot, PACK_PATH, simulator_pack)
+                            intelligence = pack.intelligence(enemy_id) if pack else None
+                        except BudgetExceeded:
+                            raise
+                        except (StorageError, DataError, OSError, *RESOURCE_FORMAT_ERRORS) as error:
+                            if detail is None:
+                                raise
+                            code = getattr(error, 'code', 'STORAGE.READ_FAILED' if isinstance(error, OSError)
+                                           else 'DATA.RESOURCE_INVALID')
+                            _LOG.warning('Tomimi 情报不可读', extra={'code': code,
+                                                                  'evt': 'webui.resources.intelligence'},
+                                         exc_info=request_trace(error))
+                        if detail is None and intelligence is None:
+                            self._resource_missing('此敌人没有可用的图鉴资料')
+                        else:
+                            self._send(200, {**(detail or {'id': enemy_id}), 'intelligence': intelligence}
+                                       if intelligence is not None else detail)
                         return
                     if path in ('/api/deployment/stages', '/api/deployment/operators', '/api/deployment/stage'):
                         snapshot = self._resource_snapshot(parse_qs(urlsplit(self.path).query))

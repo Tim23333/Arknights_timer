@@ -125,7 +125,7 @@ class WebUiRuntime(QObject):
         # source even before scanning. Otherwise reconnect retains the old map.
         self._source_keys = {'stage', 'enemies', 'enemy_pathing', 'characters',
                              'enemy_detail', 'character_detail', 'deploy', 'rng', 'quality',
-                             'stage_global', 'stage_map', 'stage_units'}
+                             'stage_global', 'stage_map', 'stage_units', 'stage_enemy_preview', 'roguelike'}
         self._module_keys = set(self._source_keys)
         self._columns = {"enemy": self._column_defs("enemy", ENEMY_COLUMN_DEFS),
                          "character": self._column_defs("character", CHARACTER_COLUMN_DEFS)}
@@ -398,7 +398,7 @@ class WebUiRuntime(QObject):
         """
         window = self.window
         meta = (window._garrison.snapshot() or {}).get('meta') or {}
-        pc_active = window._capture_source == 'pc'
+        pc_active = window._capture_source == 'pc' and window._general_capture_enabled()
         pc = self._pc_status() if pc_active else {}
         errors = self.diagnostics.error_counts(10)
         with self._lock:
@@ -422,7 +422,7 @@ class WebUiRuntime(QObject):
                              'code': meta.get('code'), 'reason': meta.get('reason'),
                              'listening': bool(meta.get('listening')),
                              'listenSecondsLeft': meta.get('listenSecondsLeft')},
-                'general': {'enabled': window._general_enabled,
+                'general': {'enabled': window._general_capture_enabled(),
                             'metrics': capture},
                 'pc': {'enabled': pc_active, 'degraded': pc_degraded, **pc},
                 'adb': {'serial': self.window._enemy_reader.mc.adb_serial,
@@ -598,7 +598,7 @@ class WebUiRuntime(QObject):
         # Status values are copied on the Qt owner thread. HTTP only sees these
         # plain dictionaries, including when the WS service is disabled.
         engines = window._effective_capture_engines()
-        host_only = engines["protocol_tool"] == "safe"
+        host_only = window._capture_source == "pc" or engines["protocol_tool"] == "safe"
         result = {**values, "clock": values.get("battle", {}), "version": VERSION,
                   "characterOverview": self._character_overview(values, snapshot, policy)
                       if 'characters' in updated or configuration_changed
@@ -609,7 +609,7 @@ class WebUiRuntime(QObject):
                       **engines,
                       "source": window._capture_source,
                       "pc_capture": self._pc_status(include_metrics=True),
-                      "general_enabled": window._general_enabled,
+                      "general_enabled": window._general_capture_enabled(),
                       "garrison_enabled": window._garrison_enabled,
                       "protocol_enabled": window._garrison_enabled,
                       "protocol_default": engines.get("garrison_default") is True,

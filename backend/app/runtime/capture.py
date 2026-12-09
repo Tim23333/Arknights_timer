@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..models.notifications import OVERVIEW_TOAST_MODES
 from ..services.device_watch import looks_absent
 from .common import TEST_BUILD
 from .common import _tlog
@@ -115,7 +116,7 @@ class CaptureRuntime:
                 self._abort_auto_refresh("上一轮敌人读取仍在停止")
             elif self._toast is not None:
                 self._toast.show(
-                    "上一轮敌人轮询仍在停止，请稍候", level="warn", semantic="error"
+                    "上一轮敌人轮询仍在停止，请稍候", level="warn", semantic="error", modes=OVERVIEW_TOAST_MODES
                 )
             return
         self._character_last.clear()
@@ -169,6 +170,7 @@ class CaptureRuntime:
                 self._toast.show(
                     "未发现模拟器：请手动选择 ADB 连接模拟器",
                     level="warn",
+                    modes=OVERVIEW_TOAST_MODES,
                     semantic="warn",
                 )
             self._on_auto_refresh_step_done("enemy", False)
@@ -191,14 +193,14 @@ class CaptureRuntime:
             self._start_enemy_poll()
             if self._auto_refresh_step is None and self._toast is not None:
                 self._toast.show(
-                    "定位完成，进入实时监控", level="info", semantic="success"
+                    "定位完成，进入实时监控", level="info", semantic="success", modes=OVERVIEW_TOAST_MODES
                 )
         else:
             self._set_progress(message="定位失败")
             self._set_status("character", "共享定位失败")
             if self._auto_refresh_step is None and self._toast is not None:
                 _tlog("定位失败:", msg)
-                self._toast.show("定位失败", level="error", semantic="error")
+                self._toast.show("定位失败", level="error", semantic="error", modes=OVERVIEW_TOAST_MODES)
         self._on_auto_refresh_step_done("enemy", ok)
 
     def _start_emulator_wait(self) -> None:
@@ -275,7 +277,7 @@ class CaptureRuntime:
         self._set_progress(message="未发现模拟器")
         if self._toast is not None:
             self._toast.show(
-                "未发现模拟器：请手动选择 ADB 连接模拟器", level="warn", semantic="warn"
+                "未发现模拟器：请手动选择 ADB 连接模拟器", level="warn", semantic="warn", modes=OVERVIEW_TOAST_MODES
             )
 
     def _cache_stage_export(self) -> None:

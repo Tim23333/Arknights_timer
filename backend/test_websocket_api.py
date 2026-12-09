@@ -4,11 +4,141 @@ import json
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import pytest
 import websockets
 
 from backend.app.services.websocket_api import WebSocketApi
 from tools.pc_battle import PcBattleSample
+
+
+def test_publication_survives_a_loop_closed_during_handoff():
+    from backend.app.services.websocket_api import _Client
+
+    def close_loop(*_args):
+        raise RuntimeError('Event loop is closed')
+
+    api = WebSocketApi(enabled=False, app_version='test')
+    loop = SimpleNamespace(is_running=lambda: True, is_closed=lambda: True, call_soon_threadsafe=close_loop)
+    client = _Client(SimpleNamespace(), 'game')
+    client.subscriptions['garrison'] = {'rateHz': 10}
+    api._loop = loop
+    api._clients.add(client)
+    api.publish_garrison({'status': 'degraded', 'captureSessionId': 'test-capture'})
+    assert api.local_snapshot({'garrison'})['garrison']['captureSessionId'] == 'test-capture'
+    assert 'garrison' not in api._scheduled_topics
+    assert api.stop(timeout=0)
+
+
+def test_busy_topic_yields_to_pending_network_work(monkeypatch):
+    from backend.app.services.websocket_api import _Client
+
+    async def exercise():
+        api = WebSocketApi(enabled=False, app_version='test')
+        topic = 'garrison'
+        api.publish_garrison({'status': 'degraded'})
+        api._clients.add(_Client(SimpleNamespace(), 'game'))
+        ready = asyncio.Event()
+        deliveries = []
+        local_version = api.local_versions()[topic]
+
+        async def emit(_client, _topic, _data):
+            deliveries.append(ready.is_set())
+            if len(deliveries) < 3:
+                api._publish(topic, api._snapshots[topic], notify_local=False)
+
+        async def network_work():
+            ready.set()
+
+        monkeypatch.setattr(api, '_emit', emit)
+        await asyncio.gather(api._broadcast_latest(topic), network_work())
+        assert deliveries == [False, True, True]
+        assert api.local_versions()[topic] == local_version
+
+    asyncio.run(exercise())
+
+
+def test_outbound_latest_topic_replacement_and_unsubscribe_release_budget():
+    from backend.app.services.websocket_api import _Client
+
+    async def exercise():
+        api = WebSocketApi(enabled=False, app_version='test')
+        client = _Client(SimpleNamespace(close=AsyncMock()), 'game')
+        await api._queue(client, 'battle.updated', {'frame': 1}, reliable=False)
+        reserved = api._delivery_budget.stats()['reserved']
+        await api._queue(client, 'battle.updated', {'frame': 2}, reliable=False)
+        assert client.dropped == 1
+        assert api._delivery_budget.stats()['reserved'] == reserved
+        await api._command(client, json.dumps({'type': 'unsubscribe', 'topics': ['battle']}))
+        assert api._delivery_budget.stats()['reserved'] == client.buffered_bytes == 0
+
+    asyncio.run(exercise())
+
+
+def test_outbound_oversized_reliable_value_closes_peer_without_partial_reply(monkeypatch):
+    from backend.app.services import websocket_api
+
+    async def exercise():
+        api = WebSocketApi(enabled=False, app_version='test')
+        client = websocket_api._Client(SimpleNamespace(close=AsyncMock()), 'game')
+        monkeypatch.setattr(websocket_api, '_MAX_MESSAGE_BYTES', 16)
+        await api._queue(client, 'deploy.updated', {'events': [{'message': 'sample data'}]})
+        assert client.queue.empty() and client.closing
+        client.websocket.close.assert_awaited_once_with(code=1013, reason='outbound message budget exceeded')
+        assert api._delivery_budget.stats()['reserved'] == 0
+
+    asyncio.run(exercise())
+
+
+def test_connection_budget_releases_owned_slot_on_disconnect(monkeypatch):
+    from backend.app.services import websocket_api
+    from websockets.exceptions import InvalidHandshake
+
+    monkeypatch.setattr(websocket_api, '_MAX_CONNECTIONS', 1)
+    api = WebSocketApi(enabled=True, app_version='test', port=0)
+    api.start_if_enabled()
+    started = time.monotonic() + 3
+    try:
+        while not (port := api.status_snapshot()['port']):
+            assert time.monotonic() < started
+            time.sleep(.01)
+
+        async def exercise():
+            url = f'ws://127.0.0.1:{port}/v2/game'
+            async with websockets.connect(url, proxy=None) as first:
+                assert json.loads(await first.recv())['type'] == 'game.ready'
+                with pytest.raises((InvalidHandshake, OSError)):
+                    async with websockets.connect(url, proxy=None):
+                        pytest.fail('Handshake budget admitted a second connection')
+            async with websockets.connect(url, proxy=None) as next_client:
+                assert json.loads(await next_client.recv())['type'] == 'game.ready'
+
+        asyncio.run(exercise())
+    finally:
+        api.stop()
+
+
+def test_roguelike_unrecognized_or_empty_failure_has_stable_code():
+    api = WebSocketApi(enabled=False, app_version='test')
+    api.publish_pc_roguelike({'runId': 'old'}, '')
+    for reason in ('', 'new_source_reason'):
+        api.publish_pc_roguelike({}, reason)
+        sample = api.local_snapshot()['roguelike']
+        assert 'runId' not in sample
+        assert sample['meta']['reason'] == (reason or 'source_unavailable')
+        assert sample['meta']['code'] == 'CAPTURE.SOURCE_UNAVAILABLE'
+
+
+def test_roguelike_publication_rejects_samples_from_a_retired_policy_generation():
+    api = WebSocketApi(enabled=False, app_version='test')
+    generation = api._policy_provider().generation
+    api.publish_pc_roguelike({'runId': 'current'}, '', policy_generation=generation)
+    api.publish_pc_roguelike({'runId': 'stale'}, '', policy_generation=generation - 1)
+    api.publish_pc_roguelike({}, 'read_failed', policy_generation=generation - 1)
+    sample = api.local_snapshot()['roguelike']
+    assert sample['runId'] == 'current'
+    assert sample['meta']['policyGeneration'] == generation
 
 
 def test_pc_clock_and_stage_use_existing_topics_and_clear_on_unavailable():

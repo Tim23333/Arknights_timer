@@ -21,11 +21,15 @@ from .toast import LEVELS
 # UI 时长输入框的顺序与键名、运行时查表都以此为唯一来源。
 TOAST_LEVELS: tuple[str, ...] = LEVELS
 
+GARRISON_TOOL_CHOICES = {
+    "protocol_tool": ("auto", "builtin", "safe"),
+    "pc_protocol_tool": ("safe", "enhanced"),
+}
+
 DEFAULTS: dict[str, Any] = {
     "field_policy": {"version": 1, "fields": {}},
-    # 模拟器抓包偏好独立保存，PC 始终使用安全模式。
     "capture_engines": {"general_default": True, "garrison_default": False,
-                        "protocol_tool": "auto"},
+                        "protocol_tool": "auto", "pc_protocol_tool": "safe"},
     "auto_detect_stage_change": {
         "enabled": True,
     },
@@ -72,7 +76,12 @@ def load(path: str | Path | None = None) -> dict[str, Any]:
         invalid = [key for key in DEFAULTS if key in data and not isinstance(data[key], dict)]
         for key in invalid:
             del data[key]
-        data.get("capture_engines", {}).pop("garrison_pc_only", None)
+        engines = data.get("capture_engines", {})
+        engines.pop("garrison_pc_only", None)
+        for key, choices in GARRISON_TOOL_CHOICES.items():
+            if key in engines and engines[key] not in choices:
+                del engines[key]
+                invalid.append(f"capture_engines.{key}")
         toast = data.get("toast", {})
         if "duration_ms" in toast:
             durations = toast["duration_ms"]

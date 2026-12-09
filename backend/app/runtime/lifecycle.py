@@ -3,6 +3,7 @@
 from __future__ import annotations
 from PySide6.QtCore import QThread
 
+from ..models.notifications import OVERVIEW_TOAST_MODES
 from .common import AUTO_REFRESH_MS
 from .common import STAGE_READY_GAME_TIME_THRESHOLD
 from .common import STAGE_READY_POLL_MS
@@ -255,6 +256,9 @@ class LifecycleRuntime:
         next_pc_tick = 0.
         while not self._stop_event.is_set():
             if self._capture_source == 'pc':
+                if not self._pc_general_enabled:
+                    self._stop_event.wait(.1)
+                    continue
                 started = perf_counter()
                 if next_pc_tick <= started - PC_CLOCK_PERIOD:
                     next_pc_tick = started
@@ -292,7 +296,7 @@ class LifecycleRuntime:
     def _pc_enemy_worker(self) -> None:
         failed = False
         while not self._stop_event.is_set():
-            if self._capture_source != 'pc':
+            if self._capture_source != 'pc' or not self._pc_general_enabled:
                 self._stop_event.wait(.1)
                 continue
             started = perf_counter()
@@ -309,7 +313,7 @@ class LifecycleRuntime:
     def _pc_enemy_fields_worker(self, scope) -> None:
         failed = False
         while not self._stop_event.is_set():
-            if self._capture_source != 'pc':
+            if self._capture_source != 'pc' or not self._pc_general_enabled:
                 self._stop_event.wait(.1)
                 continue
             started = perf_counter()
@@ -343,7 +347,10 @@ class LifecycleRuntime:
                         logging.getLogger(__name__).exception("PC 采集刷新失败", extra={
                             "evt": "runtime.pc.refresh", "code": "CAPTURE.READ_FAILED"})
                     failed = True
-                sleep(max(0, PC_CLOCK_PERIOD - (perf_counter() - started)))
+                if self._pc_general_enabled:
+                    sleep(max(0, PC_CLOCK_PERIOD - (perf_counter() - started)))
+                else:
+                    self._stop_event.wait(.05)
                 continue
             self._pc_capture.suspend_worker()
             if not self._general_enabled:
@@ -403,7 +410,7 @@ class LifecycleRuntime:
             self._stop_enemy_poll()
             self._stop_deploy_poll()
             self._on_rng_stop()
-            self._toast.show("本关已结束，已停止实时采集，等待新关卡", semantic="info")
+            self._toast.show("本关已结束，已停止实时采集，等待新关卡", semantic="info", modes=OVERVIEW_TOAST_MODES)
             self._set_auto_refresh_status("waiting_stage", "本关已结束，等待新关卡")
         elif event == "ready":
             if token is None or token != clock.lifecycle_token(require_ack=False):

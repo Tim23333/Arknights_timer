@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..models.notifications import OVERVIEW_TOAST_MODES
 from .common import DEPLOY_DIR_CN
 from .common import DEPLOY_OP_CN
 from .common import _tlog
@@ -109,7 +110,7 @@ class DeployRuntime:
             self._set_status("deploy", msg)
             if self._auto_refresh_step is None and self._toast is not None:
                 _tlog("操作记录扫描失败:", msg)
-                self._toast.show("操作记录扫描失败", level="error", semantic="error")
+                self._toast.show("操作记录扫描失败", level="error", semantic="error", modes=OVERVIEW_TOAST_MODES)
             self._on_auto_refresh_step_done("deploy", False)
             return
         self._deploy_reader = reader
@@ -162,6 +163,7 @@ class DeployRuntime:
                 self._toast.show(
                     f"代理作战序列已就绪（{len(self._deploy_journal)} 条）",
                     level="info",
+                    modes=OVERVIEW_TOAST_MODES,
                     semantic="success",
                 )
         else:
@@ -170,7 +172,7 @@ class DeployRuntime:
                 return
             if self._auto_refresh_step is None and self._toast is not None:
                 self._toast.show(
-                    "实时轮询模式已启动，监控中", level="info", semantic="success"
+                    "实时轮询模式已启动，监控中", level="info", semantic="success", modes=OVERVIEW_TOAST_MODES
                 )
         self._on_auto_refresh_step_done("deploy", True)
 

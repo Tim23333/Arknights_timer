@@ -23,6 +23,7 @@ from ..services.garrison_capture import executable_path
 from ..services.garrison_lifecycle import GarrisonLifecycle
 from ..services.garrison_report_store import GarrisonReportStore
 from ..services.timer_provider import TimerDataProvider
+from ..models.notifications import OVERVIEW_TOAST_MODES, GARRISON_TOAST_MODES
 from ..toast import ToastManager
 from ..version import VERSION
 from .common import RNG_PREDICT_LEN
@@ -78,7 +79,7 @@ class BackendRuntime(
     websocketServiceStatus = Signal(dict)
     garrisonSnapshotChanged = Signal()
     garrisonProtocolChanged = Signal()
-    pcCaptureChanged = Signal(dict)
+    pcCaptureChanged = Signal()
     rngRuntimeStatus = Signal(str)
     closed = Signal()
     desktopActionRequested = Signal(str)
@@ -148,13 +149,19 @@ class BackendRuntime(
         engines = self._custom_options.get("capture_engines")
         self._capture_source = "emulator"
         self._pc_source_lock = threading.RLock()
+        self._pc_pending_status = None
+        self._pc_pending_diagnostics = {}
+        self._pc_status_overflow = 0
         self._pc_capture = PcCapture()
+        self._workbench_mode = None
         self._pc_last_sample = None
         self._pc_main_at = self._pc_clock_at = self._pc_rejected_since = None
         self._pc_timeline_frame = None
         self._pc_stage_key = None
         self._pc_mapped_operations = {}
         self._general_enabled = engines.get("general_default") is not False
+        self._pc_general_enabled = self._general_enabled
+        self._pc_general_epoch = 0
         self._garrison_enabled = engines.get("garrison_default") is True
         store = GarrisonReportStore()
         self._device_garrison = GarrisonCapture(
@@ -179,17 +186,21 @@ class BackendRuntime(
         self._custom_options.add_listener(
             lambda: self._toast.update_options(self._custom_options.get("toast"))
         )
+        self._battle_adb_notices = ErrorNotifier(
+            self._toast, key="battle-adb", title="模拟器采集", modes=OVERVIEW_TOAST_MODES
+        )
         self._error_notices = ErrorNotifier(
-            self._toast, key="garrison-engine", title="卫戍引擎"
+            self._toast, key="garrison-engine", title="卫戍引擎", modes=GARRISON_TOAST_MODES
         )
         self._protocol_errors = ErrorNotifier(
-            self._toast, cooldown=0, key="garrison-engine", title="卫戍协议"
+            self._toast, cooldown=0, key="garrison-engine", title="卫戍协议", modes=GARRISON_TOAST_MODES
         )
         self._pc_error_notices = ErrorNotifier(self._toast, key='pc-capture', title='PC 端采集')
+        self._pc_section_key = None
         self._pc_notice_timer = QTimer(self)
         self._pc_notice_timer.setSingleShot(True)
         self._pc_notice_timer.timeout.connect(self._refresh_pc_notice)
-        self.pcCaptureChanged.connect(self._on_pc_capture_changed, Qt.ConnectionType.QueuedConnection)
+        self.pcCaptureChanged.connect(self._consume_pc_capture_status, Qt.ConnectionType.QueuedConnection)
         self._protocol_crash_visible = False
         self._garrison_lifecycle = GarrisonLifecycle()
         self._garrison_notice_target = None
@@ -345,8 +356,9 @@ class BackendRuntime(
     def _ensure_adb(self) -> bool:
         path = self._enemy_reader.mc.adb_path
         if path and os.path.isfile(path):
+            self._battle_adb_notices.resolve()
             return True
-        self._error_notices.notify("ADB.DEVICE_NOT_SELECTED")
+        self._battle_adb_notices.notify("ADB.DEVICE_NOT_SELECTED")
         return False
 
     def _start_timers(self) -> None:

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from ..custom_options import GARRISON_TOOL_CHOICES
 from ..errors import BY_CODE
+from ..event_scope import current_scope, event_scope, valid_scope
 from ..models.character import CHARACTER_COLUMN_DEFS
 from ..models.enemy import ENEMY_COLUMN_DEFS
+from ..models.notifications import GARRISON_TOAST_MODES
 from ..services.websocket_api import WebSocketApi
+from ..services.error_notice import frame_jitter_only
 from ..version import VERSION
 from .common import _tlog
 from .pc_capture import PcCaptureResult
@@ -14,6 +18,26 @@ import time
 
 
 _PC_FRAME_GRACE = 1.0
+_PC_GLOBAL_NOTICE_STATES = frozenset({
+    'needs_authorization', 'authorization_cancelled', 'authorization_timeout', 'authorization_ipc_failed',
+    'platform_unsupported', 'unsupported_layout',
+})
+
+
+def _pc_section_fault(status):
+    if status.get('state') in ('current', 'waiting_battle'):
+        scopes = status.get('failedScopes') or {}
+        for key in ('roguelike', 'stage_enemy_preview'):
+            if key in scopes and not frame_jitter_only(scopes[key]['code'], scopes[key].get('sections')):
+                return key, scopes[key]['code']
+    return None
+
+
+def _pc_event_scope(status, battle_scope):
+    if status['state'] in _PC_GLOBAL_NOTICE_STATES or status['state'] == 'authorizing':
+        return 'global'
+    fault = _pc_section_fault(status)
+    return 'roguelike' if fault and fault[0] == 'roguelike' else battle_scope
 
 
 class EngineRuntime:
@@ -32,7 +56,25 @@ class EngineRuntime:
         self._publish_garrison()
         self._websocket_api.start_if_enabled()
 
+    def _sync_exploration_mode(self):
+        # Headless consumers keep their existing feed when the garrison engine is off.
+        enabled = self._pc_general_enabled and (
+            self._workbench_mode == 'roguelike' if self._workbench_mode in ('roguelike', 'garrison')
+            else not self._garrison_enabled)
+        with self._pc_source_lock:
+            if not self._pc_capture.enable_exploration(enabled):
+                return
+            if not enabled and self._capture_source == 'pc':
+                if self._websocket_api is not None:
+                    self._websocket_api.publish_pc_roguelike({}, 'not_collected')
+                status = self._pc_capture.status(include_metrics=False)
+                if self._pc_section_key is not None and not _pc_section_fault(status):
+                    self._pc_section_key = None
+                    self._pc_notice_timer.stop()
+                    self._pc_error_notices.reset()
+
     def _sync_garrison_device(self) -> None:
+        self._sync_exploration_mode()
         source = self._capture_source
         tool = self._effective_capture_engines()["protocol_tool"]
         host = tool == "safe"
@@ -87,7 +129,7 @@ class EngineRuntime:
             and (not (catalog_error and catalog_error.severity == "error"))
         )
         if catalog_error and (not protocol_crash):
-            self._error_notices.notify(code, identify=code == "ADB.ROOT_MISSING")
+            self._error_notices.notify(code)
         if notice is not None:
             if notice.semantic == 'success':
                 self._error_notices.reset()
@@ -97,6 +139,7 @@ class EngineRuntime:
                 semantic=notice.semantic,
                 title=notice.title,
                 key="garrison-engine",
+                modes=GARRISON_TOAST_MODES,
             )
         if protocol_crash and (not self._protocol_crash_visible):
             self._protocol_errors.notify("ENGINE.WORKER_CRASH_LOOP")
@@ -170,16 +213,20 @@ class EngineRuntime:
                 self._provider.close_host_reader()
                 self._provider.begin_battle_session()
                 self._pc_capture.configure(True)
+                if not self._pc_general_enabled:
+                    self._pc_capture.reset_status(False)
             else:
                 self._pc_capture.configure(False)
                 self._source_epoch += 1
                 if self._websocket_api is not None:
+                    self._websocket_api.publish_pc_roguelike({}, 'source_stopped')
                     self._websocket_api.begin_session()
                 self._capture_source = source
                 self._set_engine_enabled("general", self._general_before_pc)
         self._sync_garrison_device()
         self._publish_garrison()
         self._pc_notice_timer.stop()
+        self._pc_section_key = None
         self._pc_error_notices.reset()
         label = 'PC端' if source == 'pc' else '模拟器'
         message = '已切换至' + label
@@ -188,25 +235,86 @@ class EngineRuntime:
                                          source=source, sourceEpoch=self._source_epoch)
         self._toast.show(message, level='info', semantic='success', key='capture-source')
 
-    def _on_pc_capture_changed(self, status: dict) -> None:
-        if self._closing or not self._pc_capture.is_current(status['revision']):
+    def _queue_pc_capture_status(self, status: dict) -> None:
+        # Called with the source lock held. Only the presentation wakeup is
+        # replaceable. Retain first and last diagnostic evidence per state.
+        wake = self._pc_pending_status is None
+        self._pc_pending_status = status
+        scopes = tuple(sorted((name, item['code'], tuple(sorted(item.get('sections', {}).items())))
+                              for name, item in status['failedScopes'].items()))
+        key = (status['revision'], status['sessionId'], status['policyGeneration'],
+               status['state'], status['code'], status['battleScope'], scopes)
+        pending = self._pc_pending_diagnostics
+        if key in pending:
+            first, _, count = pending[key]
+            pending[key] = first, status, count + 1
+        elif len(pending) < 64:
+            pending[key] = status, status, 1
+        else:
+            self._pc_status_overflow += 1
+        if wake:
+            self.pcCaptureChanged.emit()
+
+    def _consume_pc_capture_status(self) -> None:
+        with self._pc_source_lock:
+            status, self._pc_pending_status = self._pc_pending_status, None
+            pending, self._pc_pending_diagnostics = self._pc_pending_diagnostics, {}
+            overflow, self._pc_status_overflow = self._pc_status_overflow, 0
+        if status is None or self._closing:
+            return
+        diagnostic = self._diagnostic_logger
+        if diagnostic is not None:
+            for first, last, count in pending.values():
+                self._log_pc_capture_status(first, coalesced=count - 1, last_observed=last)
+                if count > 1:
+                    self._log_pc_capture_status(last)
+            if overflow:
+                diagnostic.emit('warn', 'capture.pc.state', 'PC 采集状态过于频繁，部分诊断已合并',
+                                code='CAPTURE.READ_FAILED', coalesced=overflow)
+        self._on_pc_capture_changed(status, log_status=False)
+
+    def _log_pc_capture_status(self, status, *, coalesced=0, last_observed=None) -> None:
+        if self._closing or not self._pc_general_enabled or not self._pc_capture.is_current(status['revision']):
             return
         code, scopes = status['code'], status['failedScopes']
+        battle_scope = valid_scope(status.get('battleScope')) or 'overview'
+        scope = _pc_event_scope(status, battle_scope)
+        fault = _pc_section_fault(status)
         diagnostic = self._diagnostic_logger
         if diagnostic is not None:
             spec = BY_CODE.get(code)
             level = 'warn' if scopes or (spec and spec.severity != 'info' and status['state'] != 'authorizing') else 'info'
-            diagnostic.emit(level, 'capture.pc.state', status['message'], code=code or (
-                next(iter(scopes.values()))['code'] if scopes else None), state=status['state'],
+            issue = code
+            if scopes and (not spec or spec.severity == 'info'):
+                issue = fault[1] if fault else next(iter(scopes.values()))['code']
+            diagnostic.emit(level, 'capture.pc.state', status['message'], code=issue, scope=scope, state=status['state'],
                 previousState=status['previousState'],
                 revision=status['revision'], sessionId=status['sessionId'], policyGeneration=status['policyGeneration'],
-                lastAcceptedFrame=status['lastAcceptedFrame'], failedScopes=scopes)
-        current = self._pc_capture.status(include_metrics=False)
-        if (current.get('revision'), current.get('state'), current.get('sessionId')) != (
-                status['revision'], status['state'], status['sessionId']):
+                lastAcceptedFrame=status['lastAcceptedFrame'], failedScopes=scopes, coalesced=coalesced,
+                lastCoalescedFrame=(last_observed or {}).get('lastAcceptedFrame') if coalesced else None)
+
+    def _on_pc_capture_changed(self, status: dict, *, log_status=True) -> None:
+        if self._closing or not self._pc_general_enabled or not self._pc_capture.is_current(status['revision']):
             return
+        if log_status:
+            self._log_pc_capture_status(status)
+        scope = _pc_event_scope(status, valid_scope(status.get('battleScope')) or 'overview')
+        fault = _pc_section_fault(status)
+        current = self._pc_capture.status(include_metrics=False)
+        if any(current.get(k) != status.get(k)
+               for k in ('revision', 'state', 'sessionId', 'policyGeneration', 'failedScopes')):
+            return
+        self._pc_notice_scope = scope
+        if fault:
+            key = status['revision'], status['sessionId'], *fault
+            if key != self._pc_section_key:
+                self._pc_section_key = key
+                self._pc_notice_timer.start(1000)
+            return
+        had_section = self._pc_section_key is not None
+        self._pc_section_key = None
         self._pc_notice_timer.stop()
-        if status['state'] == 'current':
+        if status['state'] == 'current' or (had_section and status['state'] == 'waiting_battle'):
             self._pc_error_notices.resolve()
         elif status['state'] == 'read_failed':
             self._pc_notice_timer.start(1000)
@@ -214,11 +322,14 @@ class EngineRuntime:
             self._refresh_pc_notice()
 
     def _refresh_pc_notice(self) -> None:
-        if self._closing or self._capture_source != 'pc':
+        if self._closing or self._capture_source != 'pc' or not self._pc_general_enabled:
             return
         status = self._pc_capture.status(include_metrics=False)
-        if status.get('code') and status['state'] != 'authorizing':
-            self._pc_error_notices.notify(status['code'])
+        fault = _pc_section_fault(status)
+        code = fault[1] if fault else status.get('code')
+        if code and status['state'] != 'authorizing':
+            scope = getattr(self, '_pc_notice_scope', None) or _pc_event_scope(status, 'overview')
+            self._pc_error_notices.notify(code, modes=(scope,))
 
     def _rescan_pc(self):
         with self._pc_source_lock:
@@ -235,27 +346,36 @@ class EngineRuntime:
             self._provider.begin_battle_session()
             if self._websocket_api is not None:
                 self._websocket_api.begin_session()
+                self._websocket_api.publish_pc_roguelike({}, 'pc_scanning')
                 self._websocket_api.publish_pc_battle(None, reason="pc_scanning", publish_stage=True)
 
     def _poll_pc(self):
-        policy = self._field_policy.snapshot()
-        result = self._pc_capture.poll(policy, self._rng_predict_count, self._shared_detail_requests())
-        if result is None:
-            return
-        revision, reading = result
-        try:
-            self._publish_pc_reading(revision, policy, reading)
-        except Exception:
-            self._publish_pc_reading(revision, policy, PcCaptureResult('read_failed', 'PC 读取失败，正在重试'))
-            raise
+        scope = 'roguelike' if self._workbench_mode == 'roguelike' else 'overview'
+        with event_scope(scope):
+            with self._pc_source_lock:
+                epoch = self._pc_general_epoch if self._pc_general_enabled else None
+            policy = self._field_policy.snapshot()
+            details = self._shared_detail_requests() if epoch is not None else None
+            result = self._pc_capture.poll(policy, self._rng_predict_count, details, general_epoch=epoch)
+            if result is None or epoch is None:
+                return
+            revision, reading = result
+            try:
+                self._publish_pc_reading(revision, policy, reading, epoch)
+            except Exception:
+                self._publish_pc_reading(revision, policy, PcCaptureResult('read_failed', 'PC 读取失败，正在重试'), epoch)
+                raise
 
-    def _publish_pc_reading(self, revision, policy, reading):
+    def _publish_pc_reading(self, revision, policy, reading, epoch):
         with self._pc_source_lock:
             api = self._websocket_api
             if (self._closing or self._capture_source != "pc" or api is None
+                    or not self._pc_general_enabled or epoch != self._pc_general_epoch
                     or self._field_policy.snapshot().generation != policy.generation
                     or not self._pc_capture.is_current(revision)):
                 return
+            if reading.roguelike is not None and self._pc_capture.accepts_exploration(reading):
+                api.publish_pc_roguelike(*reading.roguelike, policy_generation=policy.generation)
             sample, previous = reading.sample, self._pc_last_sample
             now = time.monotonic()
             token = revision, policy.generation
@@ -334,7 +454,7 @@ class EngineRuntime:
             last_frame = accepted.sample.frame if accepted is not None else None
             status = self._pc_capture.report(revision, reading, api.session_id, policy.generation, last_frame)
             if status is not None:
-                self.pcCaptureChanged.emit(status)
+                self._queue_pc_capture_status({**status, 'battleScope': current_scope()})
 
     def _record_pc_timeline(self, sample):
         if (sample.log_time is not None and
@@ -374,6 +494,9 @@ class EngineRuntime:
             webui.publish_pc_enemy_fields(context, policy, topic, sample, reading)
 
     def _poll_pc_clock(self):
+        if not self._pc_general_enabled:
+            return
+        epoch = self._pc_general_epoch
         policy = self._field_policy.snapshot()
         reading = self._pc_capture.poll_clock(policy)
         if reading is None or not self._pc_source_lock.acquire(blocking=False):
@@ -381,7 +504,9 @@ class EngineRuntime:
         try:
             revision, process, sample, domains = reading
             api, previous = self._websocket_api, self._pc_last_sample
-            if (self._closing or self._capture_source != 'pc' or api is None or previous is None
+            if (self._closing or self._capture_source != 'pc' or not self._pc_general_enabled
+                    or epoch != self._pc_general_epoch
+                    or api is None or previous is None
                     or previous.process != process or previous.sample.identity != sample.identity
                     or sample.frame < previous.sample.frame
                     or self._field_policy.snapshot().generation != policy.generation
@@ -411,7 +536,9 @@ class EngineRuntime:
             self._garrison_enabled = enabled
             self._sync_garrison_device()
             return
-        self._require_emulator_source()
+        if self._capture_source == 'pc':
+            self._set_pc_general_enabled(enabled)
+            return
         if enabled == self._general_enabled:
             return
         self._general_enabled = enabled
@@ -420,6 +547,30 @@ class EngineRuntime:
             self._start_auto_addressing_if_checked()
             return
         self._suspend_general_capture()
+
+    def _set_pc_general_enabled(self, enabled: bool) -> None:
+        with self._pc_source_lock:
+            if enabled == self._pc_general_enabled:
+                return
+            self._pc_general_enabled = enabled
+            self._pc_general_epoch += 1
+            self._pc_last_sample = None
+            self._pc_main_at = self._pc_clock_at = self._pc_rejected_since = None
+            self._pc_timeline_frame = self._pc_stage_key = None
+            self._pc_mapped_operations.clear()
+            if self._webui is not None:
+                self._webui.bind_pc_enemy_fast(None)
+            self._provider.begin_battle_session()
+            if self._websocket_api is not None:
+                self._websocket_api.begin_session()
+                reason = 'pc_scanning' if enabled else 'general_engine_disabled'
+                self._websocket_api.publish_pc_roguelike({}, reason)
+                self._websocket_api.publish_pc_battle(None, reason=reason, publish_stage=True)
+            self._pc_capture.reset_status(enabled)
+            self._pc_notice_timer.stop()
+            self._pc_section_key = None
+            self._pc_error_notices.reset()
+            self._sync_exploration_mode()
 
     def _suspend_general_capture(self, *, reason="general_engine_disabled") -> None:
         self._source_epoch += 1
@@ -545,7 +696,7 @@ class EngineRuntime:
         if not enabled:
             self._toast.show("本机 WebSocket 服务已关闭", level="info", semantic="info")
         elif error:
-            _tlog("WebSocket 服务启动失败:", error)
+            _tlog("WebSocket 服务启动失败:", error, scope='global')
             self._toast.show("WS 服务启动失败", level="error", semantic="error")
         elif port:
             self._toast.show(

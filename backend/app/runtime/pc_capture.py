@@ -3,16 +3,18 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import logging
 import os
+from secrets import token_bytes
 import sys
 from threading import Lock
 from time import perf_counter
 
 import psutil
 
-from ..errors import BY_CODE, code_for_reason
+from .. import storage_paths
+from ..errors import BY_CODE, CaptureError, code_for_reason
 from tools.pc_battle import (PC_IMAGE, InconsistentPcFrame, NoPcBattle, PcBattleReader,
                              PcBattleSample, UnsupportedPcLayout)
 from tools.pc_memory import WindowsProcessMemory, query_process_image
@@ -22,10 +24,35 @@ from tools.pc_pathing import PATH_FIELDS
 from .host_access import close_handle
 from .pc_authorization import PcAuthorizationDisconnected, PcReadAuthorization
 
+PcGarrisonOwner = tuple[int, tuple[int, float, int]]
+
 PC_CLOCK_PERIOD = 1 / 120
 PC_ENEMY_FAST_PERIOD = 1 / 240
 _WORLD_PERIOD = 1 / 12
+_PREVIEW_PERIOD = .33
+_ROGUELIKE_PERIOD = .25
+_ROGUELIKE_TIMEOUT = 2.
 _DOMAIN_PERIOD = {'waves': 1 / 12, 'rng': 1 / 30, 'spawn': 1 / 8}
+
+
+
+def _roguelike_settings_key() -> bytes | None:
+    path = storage_paths.data_root() / 'config' / 'roguelike-key'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open('xb') as stream:
+                stream.write(token_bytes(32))
+        except FileExistsError:
+            pass
+        with path.open('rb') as stream:
+            key = stream.read(33)
+        if len(key) != 32:
+            raise ValueError('invalid roguelike settings key')
+        return key
+    except (OSError, ValueError):
+        logging.getLogger(__name__).warning('肉鸽条件标识密钥不可用，本次可按当前连接保存', exc_info=True)
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,10 +62,47 @@ class PcCaptureResult:
     sample: PcBattleSample | None = None
     process: tuple[int, float, int] | None = None
     domains: dict | None = None
+    roguelike: tuple[dict, str] | None = None
+    exploration_generation: int = 0
 
     @property
     def reason(self):
         return '' if self.sample is not None else 'pc_' + self.state
+
+
+@dataclass
+class _ReadLane:
+    name: str
+    scopes: tuple[str, ...]
+    period: float
+    executor: ThreadPoolExecutor = field(init=False)
+    work_lock: Lock = field(default_factory=Lock)
+    work: tuple | None = None
+    reader: object | None = None
+    memory: object | None = None
+    generation: int = 0
+    topics: set = field(default_factory=set)
+    due: float = 0.
+
+    def __post_init__(self):
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pc-' + self.name)
+
+    def reset(self, now=0.):
+        self.topics.clear()
+        self.reader = None
+        self.due = now
+        with self.work_lock:
+            work = self.work
+            job = work[1] if work is not None and work[0] == self.generation else None
+            self.generation += 1
+        if job is not None:
+            job.add_done_callback(self._discard_retired)
+
+    def _discard_retired(self, job):
+        with self.work_lock:
+            work = self.work
+            if work is not None and work[1] is job and work[0] != self.generation:
+                self.work = None
 
 
 class PcCapture:
@@ -50,14 +114,30 @@ class PcCapture:
         self._status = {'state': 'idle', 'message': ''}
         # Only the memory worker accesses the connection and retry variables.
         self._seen_revision = None
+        self._seen_general_epoch = 0
+        self._garrison_check_at = 0.
         self._prompted = False
         self._retry_at = 0.
         self._connection = ExitStack()
         self._reader = None
+        self._next_roguelike = 0.
+        self._roguelike_reader = None
+        self._roguelike_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pc-roguelike')
+        self._roguelike_work = None
+        self._exploration_enabled = True
+        self._exploration_generation = 0
+        self._exploration_interrupted = False
         self._process = None
         self._binding_generation = 0
         self._detail_schedule = {}
         self._clock_binding = None
+        self._garrison_enabled = False
+        self._garrison_lane = ExitStack()
+        self._garrison_open_failed = False
+        self._garrison_requested = False
+        self._garrison_binding = self._garrison_reader = None
+        self._garrison_enemy_reader = self._garrison_clock_reader = None
+        self._garrison_authorized_owner = None
         self._enemy_fast_binding = None
         self._enemy_fields_bindings = {}
         self._enemy_fields_last = {}
@@ -66,13 +146,9 @@ class PcCapture:
         self._schedule_frame = None
         self._roster_frame = None
         self._next_scope = {}
-        self._world_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pc-world')
-        self._world_work = None
-        self._world_reader = None
-        self._world_memory = None
-        self._world_generation = 0
-        self._world_topics = set()
-        self._next_world = 0.
+        self._world = _ReadLane('world', ('world', 'map'), _WORLD_PERIOD)
+        self._preview = _ReadLane('preview', ('enemy_preview',), _PREVIEW_PERIOD)
+        self._background_lanes = (self._world, self._preview)
         self._closed = False
         self._metrics = {}
         self._profile_at = 0.
@@ -91,19 +167,28 @@ class PcCapture:
             self._enemy_trace.clear()
             self._enemy_trace_key = None
             self._enemy_trace_profile = {}
-            self._status = ({'state': 'scanning', 'message': '正在扫描 PC 客户端…'} if active
-                            else {'state': 'idle', 'message': ''})
+            self._status = self._initial_status(active)
+
+    @staticmethod
+    def _initial_status(active: bool) -> dict[str, str]:
+        return {'state': 'scanning', 'message': '正在扫描 PC 客户端…'} if active else {'state': 'idle', 'message': ''}
+
+    def reset_status(self, active: bool) -> None:
+        """Clear general status while preserving the shared PC connection."""
+        with self._lock:
+            self._status = self._initial_status(active)
 
     def status(self, *, include_metrics=True):
         with self._lock:
             if not include_metrics:
-                return dict(self._status)
+                return {**self._status, 'explorationEnabled': self._exploration_enabled}
             now = perf_counter()
             if now >= self._profile_at:
                 self._profile = self._summarize(now)
                 self._enemy_trace_profile = self._summarize_enemy_trace(now)
                 self._profile_at = now + 1.
-            return {**self._status, 'metrics': self._profile, 'enemyFrameTrace': self._enemy_trace_profile}
+            return {**self._status, 'explorationEnabled': self._exploration_enabled,
+                    'metrics': self._profile, 'enemyFrameTrace': self._enemy_trace_profile}
 
     def report(self, revision, reading, session, generation, last_frame):
         """Record accepted publication evidence and return noteworthy transitions."""
@@ -113,12 +198,31 @@ class PcCapture:
             previous = self._status
             same_session = previous.get('sessionId') == session and previous.get('policyGeneration') == generation
             scopes = dict(previous.get('failedScopes', {})) if same_session and reading.sample is not None else {}
+            if (same_session and reading.roguelike is None and reading.state == 'waiting_battle'
+                    and 'roguelike' in previous.get('failedScopes', {})):
+                scopes['roguelike'] = previous['failedScopes']['roguelike']
             for name, domain in (reading.domains or {}).items():
                 reason = domain.get('reason', '')
                 if domain.get('value') is None and reason and reason not in {'not_collected', 'not_provided'}:
                     scopes[name] = {'reason': reason, 'code': code_for_reason(reason) or 'CAPTURE.SOURCE_UNAVAILABLE'}
                 else:
                     scopes.pop(name, None)
+                    if name == 'stage_enemy_preview' and isinstance(domain.get('value'), dict):
+                        issues = {key: code_for_reason(reason) or 'CAPTURE.DETAIL_READ_FAILED'
+                                  for key, reason in (domain['value'].get('issues') or {}).items()}
+                        if issues:
+                            scopes[name] = {'code': 'CAPTURE.DETAIL_READ_FAILED', 'sections': issues}
+            if (reading.roguelike is not None and self._exploration_enabled
+                    and reading.exploration_generation == self._exploration_generation):
+                values, reason = reading.roguelike
+                issues = values.get('sectionIssues') or {}
+                scopes.pop('roguelike', None)
+                if issues:
+                    scopes['roguelike'] = {'code': 'CAPTURE.DETAIL_READ_FAILED', 'sections': dict(issues)}
+                elif reason and reason != reading.reason:
+                    section_code = code_for_reason(reason) or 'CAPTURE.READ_FAILED'
+                    if BY_CODE[section_code].severity != 'info':
+                        scopes['roguelike'] = {'reason': reason, 'code': section_code}
             status = {'state': reading.state, 'message': reading.message, 'reason': reading.reason,
                       'code': code_for_reason(reading.reason), 'revision': revision, 'sessionId': session,
                       'policyGeneration': generation, 'lastAcceptedFrame': last_frame, 'failedScopes': scopes}
@@ -190,10 +294,8 @@ class PcCapture:
         if fresh:
             self._schedule_key, self._roster_frame = key, None
             self._next_scope = dict.fromkeys(_DOMAIN_PERIOD, now)
-            self._world_generation += 1
-            self._world_topics.clear()
-            self._world_reader = None
-            self._next_world = now
+            for lane in self._background_lanes:
+                lane.reset(now)
         self._schedule_frame = sample.frame
         scopes = []
         if sample.frame != self._roster_frame or detail_due or now >= self._next_scope.get('roster', now):
@@ -207,12 +309,12 @@ class PcCapture:
             scopes.append('clock')
         return scopes
 
-    def _read_world(self, reader, revision, origin, policy):
+    def _read_world(self, reader, revision, origin, policy, scopes=('world', 'map')):
         try:
             sample = reader.read(policy)
             if sample.identity != origin.identity or sample.frame < origin.frame:
                 return None
-            return reader.read_domains(sample, policy, 0, scopes=('world', 'map'),
+            return reader.read_domains(sample, policy, 0, scopes=scopes,
                 observe=lambda name, *stats: self.observe(revision, name, *stats))
         except InconsistentPcFrame:
             return origin, 'frame_inconsistent'
@@ -220,39 +322,50 @@ class PcCapture:
             return origin, 'read_failed'
         except Exception:
             logging.getLogger(__name__).exception('PC 地图或关卡读取失败', extra={
-                'evt': 'runtime.pc.world', 'code': 'CAPTURE.READ_FAILED'})
+                'evt': 'runtime.pc.world', 'code': 'CAPTURE.READ_FAILED', 'scopes': scopes})
             return origin, 'read_failed'
 
     def _poll_world(self, revision, sample, policy, now):
+        domains = self._poll_read_lane(self._world, revision, sample, policy, now)
+        if policy.enabled('stage_global.map') and policy.enabled('enemy.eid'):
+            domains.update(self._poll_read_lane(self._preview, revision, sample, policy, now))
+        return domains
+
+    def _poll_read_lane(self, lane, revision, sample, policy, now):
         # At most one job may be in flight. Readings keep their original
         # sourceFrame when the foreground publisher sends them on a later frame.
         domains = {}
-        if self._world_work is not None:
-            generation, job = self._world_work
+        with lane.work_lock:
+            work = lane.work
+        if work is not None:
+            generation, job = work
             if not job.done():
                 return domains
-            self._world_work = None
-            if generation == self._world_generation and not job.cancelled():
+            with lane.work_lock:
+                lane.work = None
+            if generation == lane.generation and not job.cancelled():
                 result = job.result()
                 if result is not None:
                     end, readings = result
                     if end.identity == sample.identity:
                         if end.frame > sample.frame:
-                            self._world_work = generation, job
+                            with lane.work_lock:
+                                lane.work = generation, job
                             return domains
                         if isinstance(readings, str):
-                            domains = dict.fromkeys(self._world_topics, {'value': None, 'reason': readings})
+                            domains = dict.fromkeys(lane.topics, {'value': None, 'reason': readings})
                         else:
                             domains = readings
-                            self._world_topics.update(readings)
-        if now >= self._next_world:
+                            lane.topics.update(readings)
+        if now >= lane.due:
             with self._lock:
                 if self._active and revision == self._revision and not self._closed:
-                    if self._world_reader is None:
-                        self._world_reader = self._reader.fork(self._world_memory) if self._world_memory is not None else self._reader.fork()
-                    job = self._world_executor.submit(self._read_world, self._world_reader, revision, sample, policy)
-                    self._world_work = self._world_generation, job
-                    self._next_world = now + _WORLD_PERIOD
+                    if lane.reader is None:
+                        lane.reader = self._reader.fork(lane.memory) if lane.memory is not None else self._reader.fork()
+                    job = lane.executor.submit(self._read_world, lane.reader, revision, sample, policy, lane.scopes)
+                    with lane.work_lock:
+                        lane.work = lane.generation, job
+                    lane.due = now + lane.period
         return domains
 
     def release(self):
@@ -261,11 +374,15 @@ class PcCapture:
             self._enemy_fast_binding = None
             self._enemy_fields_bindings = {}
         self._reader = None
+        self._roguelike_reader = None
+        self._next_roguelike = 0.
         self._process = None
+        self._garrison_check_at = 0.
         self._detail_schedule.clear()
         self._schedule_key = None
-        self._world_reader = None
-        self._world_memory = None
+        for lane in self._background_lanes:
+            lane.reset()
+            lane.memory = None
         self._connection.close()
 
     def suspend_worker(self):
@@ -277,9 +394,13 @@ class PcCapture:
         with self._lock:
             if not self._closed:
                 self._closed = True
-                self._world_executor.shutdown(wait=False, cancel_futures=True)
-            work = self._world_work
-        return self._access.close() and (work is None or work[1].done())
+                for lane in self._background_lanes:
+                    lane.executor.shutdown(wait=False, cancel_futures=True)
+                self._roguelike_executor.shutdown(wait=False, cancel_futures=True)
+            jobs = [work[1] for lane in self._background_lanes if (work := lane.work) is not None]
+            if self._roguelike_work is not None:
+                jobs.append(self._roguelike_work[1])
+        return self._access.close() and all(job.done() for job in jobs)
 
     def is_current(self, revision):
         with self._lock:
@@ -290,11 +411,84 @@ class PcCapture:
             return (self._active and revision == self._revision and self._clock_binding is not None
                     and self._clock_binding[:2] == (revision, process))
 
-    def poll(self, policy, predict_count, detail_requests=None):
+    def enable_exploration(self, enabled):
+        with self._lock:
+            if enabled == self._exploration_enabled:
+                return False
+            self._exploration_enabled = enabled
+            self._exploration_generation += 1
+            self._exploration_interrupted = True
+            if self._roguelike_work:
+                _, job, deadline = self._roguelike_work
+                job.cancel()
+                self._roguelike_work = None, job, deadline
+            self._next_roguelike = 0.
+            if 'roguelike' in self._status.get('failedScopes', {}):
+                scopes = dict(self._status['failedScopes'])
+                del scopes['roguelike']
+                self._status = {**self._status, 'failedScopes': scopes}
+            return True
+
+    def accepts_exploration(self, reading):
+        with self._lock:
+            return self._exploration_enabled and reading.exploration_generation == self._exploration_generation
+
+    def _poll_roguelike(self, revision: int) -> tuple[dict, str] | None:
+        with self._lock:
+            if not self._exploration_enabled or not self._active or revision != self._revision or self._closed:
+                return None
+            return self._poll_exploration_locked()
+
+    def _poll_exploration_locked(self):
+        reader = self._roguelike_reader
+        if reader is None and getattr(self._reader, 'roguelike', None) is not None:
+            memory = self._connection.enter_context(self._reader.parallel_memory())
+            reader = self._roguelike_reader = self._reader.roguelike.with_memory(
+                memory, settings_key=_roguelike_settings_key())
+        now = perf_counter()
+        result = None
+        if self._roguelike_work is not None:
+            owner, job, deadline = self._roguelike_work
+            if not job.done():
+                if owner is not None and owner is reader and now >= deadline:
+                    self._roguelike_work = None, job, deadline
+                    return {}, 'read_failed'
+                return None
+            self._roguelike_work = None
+            if owner is not None and owner is reader and not job.cancelled():
+                try:
+                    result = job.result() if now < deadline else ({}, 'read_failed')
+                except Exception:
+                    logging.getLogger(__name__).exception('PC 肉鸽局外读取失败', extra={
+                        'evt': 'runtime.pc.roguelike', 'code': 'CAPTURE.READ_FAILED'})
+                    result = {}, 'read_failed'
+        if reader is not None and now >= self._next_roguelike:
+            if self._exploration_interrupted:
+                reader.interrupt()
+                self._exploration_interrupted = False
+            deadline = now + _ROGUELIKE_TIMEOUT
+            job = self._roguelike_executor.submit(reader.read, deadline=deadline)
+            self._roguelike_work = reader, job, deadline
+            self._next_roguelike = now + _ROGUELIKE_PERIOD
+        return result
+
+    def poll(self, policy, predict_count, detail_requests=None, *, general_epoch: int | None = 0):
         with self._lock:
             if not self._active:
                 return None
             revision = self._revision
+            exploration_generation = self._exploration_generation
+            garrison_enabled = self._garrison_enabled
+        if general_epoch is None and not garrison_enabled:
+            self.suspend_worker()
+            return None
+        if general_epoch != self._seen_general_epoch:
+            self._seen_general_epoch = general_epoch
+            for lane in self._background_lanes:
+                lane.reset()
+            self._schedule_key = None
+            self._detail_schedule.clear()
+            self._retry_at = 0.
         if revision != self._seen_revision:
             self.release()
             self._seen_revision = revision
@@ -302,6 +496,7 @@ class PcCapture:
             self._retry_at = 0.
         if perf_counter() < self._retry_at:
             return None
+        roguelike = None
         try:
             if self._reader is None:
                 self._reader, waiting = self._connect(revision)
@@ -312,13 +507,23 @@ class PcCapture:
                 fast_reader = self._reader.fork(self._connection.enter_context(self._reader.parallel_memory()))
                 fields_readers = {scope: self._reader.fork(self._connection.enter_context(self._reader.parallel_memory()))
                                   for scope in ENEMY_LIVE_SCOPES}
-                self._world_memory = self._connection.enter_context(self._reader.parallel_memory())
+                for lane in self._background_lanes:
+                    lane.memory = self._connection.enter_context(self._reader.parallel_memory())
                 with self._lock:
                     if self._active and self._revision == revision:
                         self._clock_binding = revision, self._process, clock_reader
                         self._enemy_fast_binding = revision, self._process, fast_reader
                         self._enemy_fields_bindings = {scope: (revision, self._process, reader)
                                                        for scope, reader in fields_readers.items()}
+            if general_epoch is None:
+                now = perf_counter()
+                if now >= self._garrison_check_at and self._process is not None:
+                    self._garrison_check_at = now + .5
+                    pid, created, _ = self._process
+                    if psutil.Process(pid).create_time() != created:
+                        raise psutil.NoSuchProcess(pid)
+                return None
+            roguelike = self._poll_roguelike(revision)
             self._reader.refresh_enemy_catalog(policy)
             sample = self._reader.read(policy)
             now = perf_counter()
@@ -375,7 +580,11 @@ class PcCapture:
             self.release()
             self._retry_at = perf_counter() + .75
             result = PcCaptureResult('read_failed', 'PC 读取失败，正在重试')
-        return self._result(revision, result)
+        if result.state in ('current', 'waiting_battle', 'frame_inconsistent'):
+            result = replace(result, roguelike=roguelike)
+        else:
+            result = replace(result, roguelike=({}, result.reason))
+        return self._result(revision, replace(result, exploration_generation=exploration_generation))
 
     def poll_clock(self, policy):
         with self._lock:
@@ -538,8 +747,10 @@ class PcCapture:
         reader = PcBattleReader.bind(memory, image)
         if psutil.Process(pid).create_time() != target['created']:
             raise OSError('PC 客户端进程已重启')
-        self._binding_generation += 1
-        self._process = pid, target['created'], self._binding_generation
+        with self._lock:
+            self._binding_generation += 1
+            self._process = pid, target['created'], self._binding_generation
+            self._garrison_authorized_owner = revision, self._process
         return reader, None
 
     def _authorize(self, target, image, revision):

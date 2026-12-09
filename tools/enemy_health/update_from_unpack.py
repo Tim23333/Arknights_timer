@@ -105,7 +105,7 @@ FIELD_MAP = {
         'M_ABNORMAL_RESISTANCE_CACHE': 'm_abnormalResistanceCache',
         'M_ABNORMAL_RESISTANCE_DIRTY_MASK': 'm_abnormalResistanceDirtyMask',
         'M_ABNORMAL_COMBO_MGR': 'm_abnormalComboMgr',
-        'M_RAW_DATA': 'm_rawData', 'M_CACHED_DATA': 'm_cachedData',
+        'M_RAW_DATA': 'm_rawData', 'M_CACHED_DATA': 'm_cachedData', 'M_DIRTY_MASK': 'm_dirtyMask',
     }),
     'AbnormalComboManagerFields': ('', 'Attributes.AbnormalComboManager', {
         'M_ABNORMAL_COMBO_COUNTER': 'm_abnormalComboCounter',
@@ -228,7 +228,7 @@ FIELD_MAP = {
     'SchedulerFields': ('Torappu.Battle', 'Scheduler', {
         'M_SPAWNED_ENEMIES_CNT': 'm_spawnedEnemiesCnt',
         'M_WAVE_START_TIME': 'm_waveStartTime',
-        'M_FRAGMENT_START_TIME': 'm_fragmentStartTime', 'M_WAVES': 'm_waves',
+        'M_FRAGMENT_START_TIME': 'm_fragmentStartTime', 'M_WAVES': 'm_waves', 'M_ENEMY_MAP': 'm_enemyMap',
         'M_ACTION_QUEUE': 'm_actionQueue',
         'M_MANAGED_WAVE_ENEMIES': 'm_managedWaveEnemies',
         'M_MANAGED_FINAL_ENEMIES': 'm_managedFinalEnemies',

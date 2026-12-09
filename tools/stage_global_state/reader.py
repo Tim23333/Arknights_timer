@@ -409,7 +409,7 @@ class StageGlobalReader:
         return self.map_runtime(self.memory, self.map_address, self.base)
 
     @staticmethod
-    def map_runtime(m, map_address, base, *, verify_owner=False):
+    def map_runtime(m, map_address, base, *, verify_owner=False, check_frame=None):
         tiles2d = m.pointer(map_address + 0x30)
         m.identity(tiles2d, "Tiles2D")
         raw = m.read(tiles2d + 0x10, 16)
@@ -421,9 +421,13 @@ class StageGlobalReader:
             raise ReadFailure("binding_invalid")
         # Batch all tile payloads; m_cachedOptions is inline (not a pointer).
         blocks = m.read_many([(ptr, 0xA8) for ptr in pointers])
+        if check_frame is not None:
+            check_frame()
         for block in blocks:
             m.derived_identity(struct.unpack_from('<Q', block)[0], 'Tile', 'Torappu.Battle')
         strings = m.strings([struct.unpack_from('<Q', block, 0x18)[0] for block in blocks])
+        if check_frame is not None:
+            check_frame()
         board_pointers = [struct.unpack_from('<Q', block, 0x68)[0] for block in blocks]
         board_reason = ''
         try:

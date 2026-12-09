@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from .game_data import load_offsets, sha256_file
 from .pc_memory import PcFieldLayout
+from .pc_roguelike import PC_ROGUELIKE_RVAS, PcRoguelikeReader
 from .pc_unity import PcUnityReader, UNITY_SHA256
 
 
@@ -115,8 +116,11 @@ class PcBattleReader:
                 unity = PcUnityReader(base, memory.module_base(player))
             except OSError:
                 pass
-        return cls(memory, base + rva, profile, stage_type_slot=base + _BATTLE_IN_OUT_RVA,
-                   handbook_type_slot=base + _HANDBOOK_RVA, unity=unity)
+        reader = cls(memory, base + rva, profile, stage_type_slot=base + _BATTLE_IN_OUT_RVA,
+                     handbook_type_slot=base + _HANDBOOK_RVA, unity=unity)
+        if exploration_rvas := PC_ROGUELIKE_RVAS.get(binary_digest):
+            reader.roguelike = PcRoguelikeReader(memory, *(base + rva for rva in exploration_rvas))
+        return reader
 
     def __init__(self, memory, type_slot, profile=None, *, stage_type_slot=None, handbook_type_slot=None, unity=None,
                  enemy_id_key=None, enemy_catalog=None):
@@ -136,6 +140,7 @@ class PcBattleReader:
         self._enemy_catalog = enemy_catalog if enemy_catalog is not None else SimpleNamespace(names=None, refresh_at=0.)
         self._roster_fence = None
         self._native_roster = None
+        self.roguelike = None
 
     def _controller_layout(self, policy, *, timings=True):
         speed = policy is None or policy.enabled('battle.speedLevel')
@@ -220,9 +225,13 @@ class PcBattleReader:
         raise InconsistentPcFrame('PC 战斗帧在采样期间变化')
 
     def fork(self, memory=None):
-        return PcBattleReader(self._memory.source if memory is None else memory, self._type_slot, self._profile,
-                              stage_type_slot=self._stage_type_slot, handbook_type_slot=self._handbook_type_slot,
-                              unity=self._unity, enemy_id_key=self._enemy_id_key, enemy_catalog=self._enemy_catalog)
+        source = self._memory.source if memory is None else memory
+        reader = PcBattleReader(source, self._type_slot, self._profile,
+                                stage_type_slot=self._stage_type_slot, handbook_type_slot=self._handbook_type_slot,
+                                unity=self._unity, enemy_id_key=self._enemy_id_key, enemy_catalog=self._enemy_catalog)
+        if self.roguelike is not None:
+            reader.roguelike = self.roguelike.with_memory(source)
+        return reader
 
     def parallel_memory(self):
         return self._memory.source.parallel_reader()
@@ -344,13 +353,14 @@ class PcBattleReader:
             self._domains = PcDomainReader(self._memory, self._profile, stage_type_slot=self._stage_type_slot,
                                            handbook_type_slot=self._handbook_type_slot,
                                            unity=self._unity, enemy_id_key=self._enemy_id_key,
-                                           enemy_catalog=self._enemy_catalog)
+                                           enemy_catalog=self._enemy_catalog, frame_reader=self.read_roster_fence)
+            self._domains.preview_exploration = self.roguelike
         _, static_fields, _ = self._class_binding
         # HP-to-output attribution requires both rosters in the same frame.
         roster = ('roster',) if policy.enabled('character.unattributed_damage') else ('enemy', 'character')
         domains = {}
         if scopes is None:
-            scopes = (*roster, 'world', 'map', 'waves', 'rng', 'spawn', 'clock')
+            scopes = (*roster, 'world', 'map', 'enemy_preview', 'waves', 'rng', 'spawn', 'clock')
         for scope in scopes:
             clock, readings = self._read_scope(clock, static_fields, policy, predict_count, detail_requests, scope, observe, fence)
             domains.update(readings)

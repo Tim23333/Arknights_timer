@@ -3,7 +3,8 @@ export function targetStatus(engines, service, {adbCurrent, pcCurrent}) {
     const status = pcCurrent ? engines.pc_capture : null;
     const tone = ['current', 'waiting_battle'].includes(status?.state) ? 'online'
       : ['waiting_game', 'read_failed', 'unsupported_layout', 'platform_unsupported'].includes(status?.state) ? 'offline' : 'pending';
-    return {label:'PC端', tone, caption:status?.message || '等待 PC 客户端状态'};
+    const caption = status?.state === 'idle' ? '通用采集已关闭' : status?.message || '等待 PC 客户端状态';
+    return {label:'PC端', tone, caption};
   }
   const presence = adbCurrent ? service?.adb?.presence : null;
   const caption = presence === 'device' ? '已连接'
@@ -12,6 +13,7 @@ export function targetStatus(engines, service, {adbCurrent, pcCurrent}) {
 }
 
 const pcStates = new Map([
+  ['idle', ['通用采集已关闭', '通用采集已关闭']],
   ['scanning', ['正在扫描', '待确认']],
   ['waiting_game', ['等待确认客户端', '待确认']],
   ['authorizing', ['已发现客户端', '等待 Windows 确认']],
@@ -33,6 +35,7 @@ export function pcStatusDetails(status) {
 }
 
 export function pcClockStatus(state) {
+  if (state === 'idle') return '通用采集已关闭';
   if (state === 'waiting_battle') return '等待进入战斗';
   if (state === 'waiting_game') return '等待 PC 客户端';
   if (state === 'scanning') return '正在连接 PC 端';

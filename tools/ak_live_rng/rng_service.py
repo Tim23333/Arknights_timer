@@ -24,33 +24,46 @@
 
     svc = RngService(reader=my_reader, use_cache=False)
 
-定位成功后地址缓存进 ak_rng_cache.pkl (与 memscan.validate_engine 四重校验,
+定位成功后地址缓存进 data/cache/ak_rng_cache.json (与 memscan.validate_engine 四重校验,
 游戏重启自动失效); use_cache=False 时读写均禁用。
 """
 
+import logging
 import os
-import pickle
 import sys
 import threading
 import time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.game_data import fingerprint
+from tools.locator_cache import cache_path, is_address, locator_scope, read_cache, write_cache
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import memscan
 from tracker import EngineTracker
 
-if getattr(sys, "frozen", False):
-    # 打包环境: 缓存放 exe 同目录 (__file__ 指向 _MEIPASS 临时目录, 每次启动即丢失)
-    from backend.app.storage_paths import portable_root
-    CACHE_FILE = os.path.join(portable_root(), "ak_rng_cache.pkl")
-else:
-    CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "ak_rng_cache.pkl")   # 定位地址缓存
+CACHE_FILE = cache_path('ak_rng_cache.json')
+_CACHE_KIND = 'rng_locator'
+_MAX_CACHED_ENGINES = 4096
+_LOG = logging.getLogger(__name__)
 RESCAN_DELAY = 5.0     # 未定位到引擎时的自动重试间隔 (秒)
 WATCH_INTERVAL = 2.0   # 静态槽看门狗周期 (秒): 检测新一局对象更换
+
+
+def _valid_cached_engine(engine: object) -> bool:
+    if not isinstance(engine, dict) or engine.get('kind') not in ('knuth', 'mt'):
+        return False
+    if type(engine.get('id')) is not int or not 0 <= engine['id'] < _MAX_CACHED_ENGINES:
+        return False
+    if (engine.get('role') not in ('', 'imp', 'trivial')
+            or type(engine.get('paired')) is not bool):
+        return False
+    if not all(isinstance(engine.get(field), str) and len(engine[field]) <= 1024
+               for field in ('cls', 'label')):
+        return False
+    return (all(is_address(engine.get(field)) and engine[field] for field in ('obj', 'array', 'cursor_addr'))
+            and is_address(engine.get('watch_addr', 0)))
 
 
 class RngService:
@@ -250,37 +263,44 @@ class RngService:
             if old is None or data.get("total", 0) >= old.get("total", 0):
                 self._last_by_role[role] = data
 
+    def _locator_scope(self) -> str:
+        memory = getattr(self.reader, 'mc', None)
+        process = getattr(self.reader, 'pm', None)
+        return locator_scope(fingerprint(), {
+            'backend': self.backend, 'allow_heuristic': self.allow_heuristic,
+            'package': getattr(memory, 'package', self.package),
+            'adb_serial': getattr(memory, 'adb_serial', self.adb_serial),
+            'pid': getattr(memory, 'pid', getattr(process, 'process_id', None)),
+            'process_instance': getattr(memory, 'process_instance', None),
+        })
+
     def _try_cache(self):
-        """读取 ak_rng_cache.pkl 并逐引擎校验; 全部失效返回 []。"""
+        """先核验缓存归属，再逐项检查当前引擎。"""
         try:
-            with open(CACHE_FILE, "rb") as f:
-                data = pickle.load(f)
-            engines = data.get("engines") if isinstance(data, dict) else None
-            if not isinstance(data, dict) or data.get('game_data') != fingerprint():
-                return []
-        except Exception:
+            data = read_cache(CACHE_FILE, _CACHE_KIND, self._locator_scope())
+        except FileNotFoundError:
             return []
-        if not engines:
+        except (OSError, ValueError, TypeError, RecursionError):
+            _LOG.debug('无法读取随机数定位缓存', exc_info=True)
+            return []
+        engines = data.get('engines') if data else None
+        if not isinstance(engines, list) or len(engines) > _MAX_CACHED_ENGINES:
             return []
         ok = []
         for e in engines:
-            e = dict(e)
-            if memscan.validate_engine(self.reader, e):
-                e["via"] = "cache"
-                ok.append(e)
+            if _valid_cached_engine(e) and memscan.validate_engine(self.reader, e):
+                ok.append({**e, 'via': 'cache'})
         if ok:
             self._status("地址缓存命中 (%d 个引擎), 跳过扫描" % len(ok))
         return ok
 
     def _save_cache(self, engines):
+        if len(engines) > _MAX_CACHED_ENGINES:
+            return
         try:
-            with open(CACHE_FILE, "wb") as f:
-                pickle.dump({"time": time.time(),
-                             "game_data": fingerprint(),
-                             "package": self.package,
-                             "engines": engines}, f)
-        except Exception:
-            pass
+            write_cache(CACHE_FILE, _CACHE_KIND, self._locator_scope(), {'engines': engines})
+        except (OSError, ValueError, TypeError, RecursionError):
+            _LOG.debug('未保存随机数定位缓存', exc_info=True)
 
     # ---------------- 轮询 ----------------
 
