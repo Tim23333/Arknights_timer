@@ -13,6 +13,7 @@ import {renderPie} from '../shared/components/pieChart.mjs';
 import {policyChanges} from '../shared/data/policyChanges.mjs';
 import {createPager} from '../shared/components/pagination.mjs';
 import {createLogs} from '../features/logs/logs.mjs';
+import {createAnnouncementDialog} from '../features/announcements/announcements.mjs';
 import {createToastStack, TOAST_MODE} from '../shared/components/toastStack.mjs';
 import {createNotificationReader} from '../shared/api/notificationJournal.mjs';
 import {createTableRenderer} from '../shared/components/tableRenderer.mjs';
@@ -98,6 +99,7 @@ let policyRequest = null;
 observePageErrors(window, message => toast(message, "error"));
 const settingsDialog = byId('settings-dialog');
 const settingsModal = bindContentDialog(settingsDialog);
+const announcements = createAnnouncementDialog(byId('announcement-dialog'), markdown);
 const detailDialog = byId('overlay');
 const detailModal = bindContentDialog(detailDialog, releaseDetail);
 let drawerCleanup = null;
@@ -570,11 +572,20 @@ function rawBlock(title, data) {
 /** Use text nodes for Markdown, so local docs cannot execute HTML or scripts. */
 function markdown(source) {
   const body = node("div", "doc-content");
-  function paragraph(text) {
-    const result = node("p");
+  function paragraph(text, tag = "p") {
+    const result = node(tag);
     let end = 0;
-    for (const match of text.matchAll(/\*\*([^*]+)\*\*|`([^`]+)`/g)) {
-      result.append(text.slice(end, match.index), node(match[1] === undefined ? "code" : "strong", "", match[1] ?? match[2]));
+    for (const match of text.matchAll(/\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g)) {
+      result.append(text.slice(end, match.index));
+      if (match[1] !== undefined) result.append(node("strong", "", match[1]));
+      else if (match[2] !== undefined) result.append(node("code", "", match[2]));
+      else if (URL.canParse(match[4])) {
+        const link = node("a", "", match[3]);
+        link.href = match[4];
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        result.append(link);
+      } else result.append(match[0]);
       end = match.index + match[0].length;
     }
     result.append(text.slice(end));
@@ -585,7 +596,7 @@ function markdown(source) {
     if (line.startsWith("```")) { if (code) { body.append(code); code = null; } else code = node("pre"); continue; }
     if (code) { code.textContent += line + "\n"; continue; }
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
-    if (heading) body.append(node("h" + heading[1].length, "", heading[2]));
+    if (heading) body.append(paragraph(heading[2], "h" + heading[1].length));
     else if (/^\s*[-*]\s/.test(line)) body.append(paragraph("• " + line.replace(/^\s*[-*]\s/, "")));
     else if (line.trim()) body.append(paragraph(line));
   }
@@ -1335,7 +1346,7 @@ async function action(name) {
       const source = window.breezeDesktop
         ? await window.breezeDesktop.dataTools("notes")
         : (await api("/api/docs/announcements")).markdown;
-      return openContent("公告", source.trim() ? markdown(source) : node("p", "empty-state", "暂无公告。"));
+      return announcements.open(source);
     }
     if (["guide", "api"].includes(name)) { const data = await api("/api/docs/" + name); return openContent(name === "guide" ? "使用教程" : "WS 接口说明", markdown(data.markdown)); }
     if (name === "adb") {

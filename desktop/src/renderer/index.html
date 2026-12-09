@@ -4,6 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>微风的工具包</title><link rel="icon" href="/resources/images/app/toolkit-icon.png"><link rel="stylesheet" href="/shared/theme/layout.css">
   <link rel="stylesheet" href="/features/garrison/workspace.css">
+  <link rel="stylesheet" href="/features/announcements/announcements.css">
   <link rel="stylesheet" href="/shared/components/colorFlow.css">
   <link rel="stylesheet" href="/features/roguelike/workspace.css">
   <link rel="stylesheet" href="/features/roguelike/conditions.css">
@@ -61,7 +62,7 @@
           <button type="button" class="top-button" id="capture-source" data-action="capture-source" disabled>切换至PC端</button>
         </div>
         <div class="top-group" role="group" aria-label="公告与帮助文档">
-          <button type="button" class="top-button" data-action="announcements" aria-haspopup="dialog">公告</button>
+          <button type="button" class="top-button" data-action="announcements" aria-haspopup="dialog" aria-controls="announcement-dialog">公告</button>
           <button class="top-button" data-action="guide">使用教程</button>
           <button class="top-button" data-action="api">WS 接口说明</button>
         </div>
@@ -749,6 +750,26 @@
         <button type="submit" class="button primary" data-condition-save>保存到本次探索</button>
       </footer>
     </form>
+  </dialog>
+  <dialog class="tl-dialog-layer content-dialog" id="announcement-dialog" aria-labelledby="announcement-title">
+    <div class="tl-dialog-backdrop" data-dialog-dismiss></div>
+    <section class="tl-dialog content-window announcement-window">
+      <header class="drawer-header">
+        <h2 id="announcement-title">公告</h2>
+        <button type="button" class="close-button" data-dialog-dismiss aria-label="关闭公告" autofocus>×</button>
+      </header>
+      <div class="announcement-layout">
+        <div class="announcement-sidebar" hidden>
+          <nav class="announcement-nav" aria-label="公告目录"></nav>
+          <select class="announcement-picker" aria-label="公告目录" aria-controls="announcement-reader"></select>
+          <div class="announcement-art-slot">
+            <img src="/resources/images/ui/announcement-qq-group.png" width="310" height="392" loading="lazy"
+              alt="Ark_Tools 交流群 QQ 二维码，群号 1091217913">
+          </div>
+        </div>
+        <section class="announcement-reader" id="announcement-reader" aria-label="公告正文" tabindex="0"></section>
+      </div>
+    </section>
   </dialog>
   <dialog class="tl-dialog-layer content-dialog" id="overlay" aria-labelledby="drawer-title">
     <div class="tl-dialog-backdrop" data-dialog-dismiss></div>
