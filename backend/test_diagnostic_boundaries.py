@@ -81,7 +81,7 @@ def test_loopback_failure_contract(log, tmp_path):
                 held += 1
             assert held == 16
             status, body = post(route, {'event': 'ui.action_failed'})
-            assert status == 503 and body['code'] == 'UI.REQUEST_FAILED'
+            assert status == 503 and body['code'] == 'UI.CAPACITY_EXCEEDED'
             assert log.snapshot()['items'][-1]['record']['evt'] == 'webui.capacity'
             with socket.create_connection(server._server.server_address, timeout=2) as idle:
                 # Rejection must reach a client still preparing its request, without holding admission.
@@ -152,7 +152,8 @@ def test_polling_failure_is_logged_once_until_recovery(method, source, event, ca
     clock = SimpleNamespace(poll_lifecycle=Mock(side_effect=outcomes))
     provider = Mock()
     provider.refresh_sample.side_effect = outcomes
-    runtime = SimpleNamespace(_stop_event=stop, _general_enabled=True, _auto_addressing_enabled=False,
+    runtime = SimpleNamespace(_stop_event=stop, _general_enabled=True, _pc_general_enabled=True,
+                              _auto_addressing_enabled=False,
                               _guest_clock=clock, _provider=provider, _field_policy=Mock(), _websocket_api=None,
                               _capture_source=source, _pc_capture=Mock(), _poll_pc=Mock(side_effect=outcomes))
     runtime._run_memory_worker = LifecycleRuntime._run_memory_worker.__get__(runtime)

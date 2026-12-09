@@ -1,11 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createReporter, requestJson, stackFrames} from '../../src/renderer/shared/api/diagnostics.mjs';
+import {createActionFeedback, createReporter, failureText, RequestFailure, requestJson, stackFrames} from '../../src/renderer/shared/api/diagnostics.mjs';
 import {createFieldDisplay} from '../../src/renderer/shared/data/fieldDisplay.mjs';
 import {createColumnPreferences} from '../../src/renderer/shared/components/columnPreferences.mjs';
 import {protocolFailure} from '../../src/renderer/features/garrison/protocol.mjs';
 import {captureDetails} from '../../src/renderer/features/garrison/analytics/details.mjs';
 import {observedAttribute, attributePresentation} from '../../src/renderer/shared/components/attributeValue.mjs';
+
+test('explicit feature failures reuse the server code, keep details in the panel and rearm on recovery', async () => {
+  const notices = [], reports = [];
+  const reporter = createReporter(async (_,init) => reports.push(JSON.parse(init.body)), () => 0, '');
+  const feedback = createActionFeedback((...args) => notices.push(args),reporter,() => 0);
+  const rejected = new RequestFailure('无法导入选定文件',400,'UI.REQUEST_REJECTED');
+  feedback.fail('布置导入失败','ui.action_failed',new DOMException('cancel','AbortError'));
+  feedback.fail('布置导入失败','ui.action_failed',rejected);
+  feedback.fail('资源包导入失败','ui.action_failed',rejected);
+  feedback.recovered('布置导入失败');
+  feedback.fail('资源包导入失败','ui.action_failed',rejected);
+  feedback.recovered('资源包导入失败');
+  feedback.fail('资源包导入失败','ui.action_failed',rejected);
+  assert.equal(failureText(rejected,'失败'),'无法导入选定文件 · UI.REQUEST_REJECTED');
+  assert.deepEqual(notices,[['布置导入失败','UI.REQUEST_REJECTED'],['资源包导入失败','UI.REQUEST_REJECTED']]);
+  assert.deepEqual(reports,[]);
+  feedback.fail('布置保存失败','ui.preference_unavailable',new Error('storage'));
+  assert.deepEqual(reports,[{event:'ui.preference_unavailable'}]);
+});
+
+test('identical failures and recovery remain independent across feature scopes', () => {
+  const seen = [];
+  const feedback = createActionFeedback((label, code, scope) => seen.push(scope), () => {}, () => 0);
+  const fail = scope => feedback.fail('布置载入失败', 'ui.action_failed',
+    new RequestFailure('读取失败', 500, 'CAPTURE.READ_FAILED', scope), 'global');
+  fail('overview');
+  fail('roguelike');
+  feedback.recovered('布置载入失败', 'overview');
+  fail('overview');
+  fail('roguelike');
+  assert.deepEqual(seen, ['overview','roguelike','overview']);
+});
 
 test('the report exposes both the specific PC reset cause and legacy source resets', () => {
   const reason = value => Object.fromEntries(captureDetails({capture:{capture_last_close:{reason:value}}}))['最近停采原因'];
@@ -45,8 +77,11 @@ test('reporter restricts frames and events, rate limits and survives its own tra
   let now = 0;
   const report = createReporter(async (url, options) => {posts.push(JSON.parse(options.body)); throw Error('offline');}, () => now, origin);
   await report('untrusted text',error);
-  await report('ui.action_failed',error);
-  await report('ui.action_failed',error);
+  let capturedStacks = 0;
+  const capture = () => { capturedStacks++; return error; };
+  await report('ui.action_failed',capture);
+  await report('ui.action_failed',capture);
+  assert.equal(capturedStacks,1);
   assert.deepEqual(posts,[{event:'ui.action_failed',stack:'app.mjs:45:12'}]);
   now += 21000;
   await report('ui.action_failed');

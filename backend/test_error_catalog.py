@@ -71,5 +71,42 @@ def test_runbook_lists_every_public_code():
     from pathlib import Path
     doc = (Path(__file__).resolve().parents[1] / 'docs' / 'webui' / 'ERRORS.md')
     text = doc.read_text(encoding='utf-8')
-    missing = [spec.code for spec in SPECS if spec.public and spec.code not in text]
-    assert not missing, f'codes missing from ERRORS.md: {missing}'
+    rows = {}
+    for line in text.splitlines():
+        cells = [cell.strip() for cell in line.split('|')]
+        if len(cells) == 8 and cells[1].startswith('`'):
+            rows[cells[1].strip('`')] = (cells[2], cells[3])
+    for spec in SPECS:
+        if not spec.public and spec.code not in rows:
+            continue
+        state, public = rows[spec.code]
+        assert state.split(' → ')[0] == spec.state, spec.code
+        assert public == ('是' if spec.public else '否'), spec.code
+
+
+def test_exception_context_can_be_serialized_without_formatting_objects():
+    import json
+
+    class CannotFormat:
+        def __str__(self):
+            raise AssertionError('diagnostics must not format arbitrary objects')
+
+    error = TimelineError('UI.ACTION_FAILED', nested=CannotFormat(), value=float('nan'),
+                          huge=1 << 10000, **{f'item{i}': i for i in range(100)})
+    assert len(error.context) == 32
+    assert error.context['nested'] == '<CannotFormat>'
+    json.dumps(error.to_record(), allow_nan=False)
+
+
+def test_native_storage_capacity_uses_error_identity():
+    import errno
+    import sqlite3
+    from backend.app.errors import StorageError, storage_is_full
+
+    full = sqlite3.OperationalError('localized text')
+    full.sqlite_errorcode = sqlite3.SQLITE_FULL
+    wrapped = StorageError('STORAGE.WRITE_FAILED')
+    wrapped.__cause__ = full
+    assert storage_is_full(wrapped)
+    assert storage_is_full(OSError(errno.ENOSPC, 'localized text'))
+    assert not storage_is_full(OSError(errno.EACCES, 'disk full'))

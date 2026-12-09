@@ -17,7 +17,8 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import quote, unquote, urlsplit, parse_qs
 
-from ..errors import TimelineError, spec_for
+from ..errors import DataError, StorageError, TimelineError, scope_of, spec_for, storage_is_full
+from ..event_scope import command_scope, producer_scope, valid_scope
 from ..desktop_paths import renderer_root
 from .resource_paths import BuiltinResources, bundle_root, garrison_display_catalog, plugin_resources_root
 from .client_diagnostics import record_client_event
@@ -188,24 +189,34 @@ class WebUiServer:
                 super().send_error(code, message, explain)
 
             def _send(self, status, data, content_type="application/json; charset=utf-8", *, cache_control="no-store",
-                      code=None, exc=None):
+                      code=None, exc=None, passive=False):
                 if status >= 400 and isinstance(data, dict):
                     code = code or ("UI.REQUEST_FAILED" if status == 503 else "UI.REQUEST_REJECTED")
-                    data = {**data, "code": code}
                     parts = self.path.partition("?")[0].split("/")
                     group = parts[2] if len(parts) > 2 and parts[1] == "api" else "asset"
                     if group not in {"asset", "pet", "background", "stream", "state", "health", "policy",
-                                     "ui", "garrison", "logs", "docs", "diagnostics", "command"}:
+                                     "ui", "garrison", "logs", "docs", "diagnostics", "command", "resources",
+                                     "deployment", "stage-simulator", "workspaces", "storage"}:
                         group = "other"
                     method = self.command.lower() if self.command in {"GET", "POST", "PUT", "HEAD"} else "other"
                     event = f"webui.{group}.{method}"
+                    scope = scope_of(exc) or getattr(self, '_command_event_scope', None) or producer_scope(event)
+                    if scope is None and group in ('deployment', 'stage-simulator'):
+                        scope = valid_scope(self.headers.get('X-Breeze-Event-Scope')) or 'overview'
+                    if scope is None and group == 'workspaces' and len(parts) == 4:
+                        if parts[3] == 'deployment':
+                            scope = valid_scope(self.headers.get('X-Breeze-Event-Scope')) or 'overview'
+                        else:
+                            scope = {'roguelike': 'roguelike', 'timeline': 'global'}.get(parts[3])
+                    data = {**data, "code": code, **({"scope": scope} if scope else {})}
                     # A standby tab deliberately loses its stream. Returning its
                     # conflict status is sufficient and avoids a false alarm.
                     stream_conflict = status == 409 and self.path.startswith("/api/stream/")
                     if not stream_conflict:
                         spec = spec_for(code)
-                        level = logging.ERROR if exc and spec.severity == "error" else logging.WARNING
-                        _LOG.log(level, spec.label, extra={"code": code, "evt": event, "http_status": status},
+                        level = (logging.INFO if spec.severity == 'info' else
+                                 logging.ERROR if exc and spec.severity == "error" else logging.WARNING)
+                        _LOG.log(level, spec.label, extra={"code": code, "evt": event, "http_status": status, "scope": scope},
                                  exc_info=request_trace(exc) if level == logging.ERROR else None)
                 if not isinstance(data, bytes):
                     try:
@@ -229,10 +240,15 @@ class WebUiServer:
                     self.close_connection = True
 
             def _exception(self, exc, *, write=False):
-                if isinstance(exc, TimelineError):
+                if storage_is_full(exc):
+                    code = 'STORAGE.CAPACITY_EXCEEDED'
+                    self._send(507, {'error': spec_for(code).label}, code=code, exc=exc)
+                elif isinstance(exc, TimelineError):
                     status = 503 if exc.retryable else 400
                     if exc.code == "UI.COMMAND_OUTCOME_UNKNOWN":
                         status = 504
+                    elif exc.code == 'STORAGE.CAPACITY_EXCEEDED':
+                        status = 507
                     elif exc.spec.domain == "storage":
                         status = 500
                     self._send(status, {"error": exc.message}, code=exc.code, exc=exc)
@@ -288,7 +304,6 @@ class WebUiServer:
                     return
                 self._send(200, media, "image/webp", cache_control="private, max-age=86400, immutable")
 
-            def _read_body(self, length):
                 try:
                     data = self.rfile.read(length)
                 except (TimeoutError, ConnectionError) as exc:
@@ -319,6 +334,7 @@ class WebUiServer:
                     self._send(405, {"error": "此接口不支持 PUT"})
 
             def do_GET(self):
+                self._command_event_scope = None
                 if not self._validate_caller():
                     return
                 path = unquote(urlsplit(self.path).path)
@@ -502,6 +518,7 @@ class WebUiServer:
                     self._exception(error)
 
             def do_POST(self):
+                self._command_event_scope = None
                 if not self._validate_caller():
                     return
                 try:
@@ -579,6 +596,7 @@ class WebUiServer:
                         action, params = body.get("action"), body.get("params", {})
                         if not isinstance(action, str) or not 0 < len(action) <= 64 or not isinstance(params, dict):
                             raise ValueError("命令需要 action 字符串和 params 对象")
+                        self._command_event_scope = command_scope(action, params)
                         self._send(200, owner._command(action, params))
                     elif path == "/api/ui/column-order":
                         if "order" not in body:

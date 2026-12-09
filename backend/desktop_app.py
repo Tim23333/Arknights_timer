@@ -126,7 +126,7 @@ def main() -> None:
     threading.excepthook, sys.excepthook = thread_failure, main_failure
     runtime = None
     try:
-        logger.log(f"{PRODUCT_NAME} {VERSION_LABEL} 后台采集服务")
+        logger.emit('info', 'app.start', f"{PRODUCT_NAME} {VERSION_LABEL} 后台采集服务", limit=False)
         runtime = BackendRuntime(
             diagnostic_logger=logger, settings=_environment_settings()
         )

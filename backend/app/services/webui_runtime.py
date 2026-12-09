@@ -17,7 +17,9 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot, Qt
 
 from ..desktop_paths import renderer_root
 from ..errors import BY_CODE, UiError, code_for_reason, code_of
+from ..event_scope import command_scope, event_scope
 from ..field_policy import FIELD_REGISTRY, collection_record, project_snapshot
+from ..logging_setup import RateLimiter
 from ..models.enemy import ENEMY_COLUMN_DEFS, format_column_value
 from ..models.character import CHARACTER_COLUMN_DEFS, format_character_column, build_character_overview
 from ..version import VERSION, VERSION_LABEL
@@ -47,13 +49,13 @@ _PC_LIVE_FIELDS = {
 }
 
 
-def _record_late_command(completed: Future) -> None:
+def _record_late_command(completed: Future, *, scope=None) -> None:
     error = completed.exception()
     if error is not None:
         _LOG.error("超时的界面操作执行失败", exc_info=request_trace(error),
-                   extra={"evt": "webui.command.late", "code": code_of(error, "UI.ACTION_FAILED")})
+                   extra={"evt": "webui.command.late", "code": code_of(error, "UI.ACTION_FAILED"), "scope": scope})
     else:
-        _LOG.info("超时的界面操作已完成", extra={"evt": "webui.command.late"})
+        _LOG.info("超时的界面操作已完成", extra={"evt": "webui.command.late", "scope": scope})
 
 
 def _local_detail_diagnostics(entity, domain, policy):
@@ -114,6 +116,8 @@ class WebUiRuntime(QObject):
         self._pc_enemy_ids = frozenset()
         self._pc_enemy_field_frames = {}
         self._pc_enemy_field_failures = {}
+        self._pc_scope_log_limiter = RateLimiter()
+        self._pc_logged_failures = set()
         self._values = {}
         self._values_signature = None
         self._versions = {}
@@ -157,6 +161,8 @@ class WebUiRuntime(QObject):
                 self._pc_enemy_ids = frozenset()
                 self._pc_enemy_field_frames.clear()
                 self._pc_enemy_field_failures.clear()
+                self._pc_scope_log_limiter = RateLimiter()
+                self._pc_logged_failures.clear()
                 self._streams['enemy-fast'].publish('enemy_fast', None)
                 for topic in _PC_LIVE_FIELDS:
                     self._streams['enemy-fast'].publish(topic, None)
@@ -226,6 +232,7 @@ class WebUiRuntime(QObject):
             if context != self._pc_enemy_context or not self.window._presentation.web_active:
                 return False
             previous = self._pc_enemy_field_failures.get(topic)
+            log_transition, suppressed = False, 0
             if not valid:
                 if previous and previous['reason'] == reason:
                     return False
@@ -235,15 +242,21 @@ class WebUiRuntime(QObject):
                 published = stream.publish(topic, payload)
                 if published:
                     self._pc_enemy_field_failures[topic] = {'reason': reason, 'code': payload['meta']['code']}
+                    log_transition, suppressed = self._pc_scope_log_limiter.allow(
+                        f"{topic}:{payload['meta']['code']}", time.monotonic())
+                    if log_transition:
+                        self._pc_logged_failures.add(topic)
             else:
                 published = stream.publish_encoded(topic, encoded)
                 if published:
                     self._pc_enemy_field_frames[topic] = frame
                     self._pc_enemy_field_failures.pop(topic, None)
-        if published and (not valid or previous):
+                    log_transition = topic in self._pc_logged_failures
+                    self._pc_logged_failures.discard(topic)
+        if log_transition:
             self.diagnostics.logger.emit('info' if valid else 'warn', 'capture.pc.scope',
                 'PC 局部字段读取恢复' if valid else 'PC 局部字段读取失败', code=payload['meta']['code'],
-                scope=topic, reason=reason, revision=context[0], sessionId=session_id,
+                limit=False, suppressed=suppressed or None, topic=topic, scope='overview', reason=reason, revision=context[0], sessionId=session_id,
                 policyGeneration=policy.generation, lastAcceptedFrame=payload['meta']['sourceFrame'])
         return published
 
@@ -632,14 +645,15 @@ class WebUiRuntime(QObject):
     def call(self, action, params):
         future = Future()
         deadline = time.monotonic() + _COMMAND_TIMEOUT
-        self.request.emit({"action": action, "params": params, "future": future, "deadline": deadline})
+        scope = command_scope(action, params)
+        self.request.emit({"action": action, "params": params, "future": future, "deadline": deadline, "scope": scope})
         wait([future], timeout=max(0.0, deadline - time.monotonic()))
         if not future.done():
             if future.cancel():
                 raise TimeoutError("操作尚未开始，请重试")
             if not future.done():
-                future.add_done_callback(_record_late_command)
-                raise UiError("UI.COMMAND_OUTCOME_UNKNOWN")
+                future.add_done_callback(lambda finished: _record_late_command(finished, scope=scope))
+                raise UiError("UI.COMMAND_OUTCOME_UNKNOWN", scope=scope)
         return future.result()
 
     @Slot(object)
@@ -651,7 +665,8 @@ class WebUiRuntime(QObject):
             future.set_exception(TimeoutError("操作尚未开始，请重试"))
             return
         try:
-            result = self._command(request["action"], request["params"])
+            with event_scope(request.get("scope")):
+                result = self._command(request["action"], request["params"])
         except Exception as exc:
             future.set_exception(exc)
             return

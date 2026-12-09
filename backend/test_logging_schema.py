@@ -8,10 +8,10 @@ import json
 import logging
 
 from backend.app.logging_setup import (
-    JsonlSink, LEVEL_ORDER, RateLimiter, TimelineLogger, build_record, render,
+    JsonlSink, LEVEL_ORDER, MESSAGE_LIMIT, RateLimiter, TimelineLogger, build_record, render,
 )
 
-RESERVED = {'ts', 'lvl', 'sev', 'seq', 'evt', 'code', 'dom', 'sid', 'th', 'msg', 'ctx', 'exc'}
+RESERVED = {'ts', 'lvl', 'sev', 'seq', 'evt', 'code', 'dom', 'scope', 'sid', 'th', 'msg', 'ctx', 'exc'}
 
 
 def make_logger(tmp_path, **kwargs):
@@ -29,7 +29,7 @@ def test_record_has_fixed_field_order_and_reserved_keys():
                           code='CAPTURE.READ_FAILED', domain='capture',
                           context={'ts': 'evil', 'port': 16416})
     assert list(record) == ['ts', 'lvl', 'sev', 'seq', 'evt', 'code', 'dom',
-                            'sid', 'th', 'msg', 'ctx', 'exc']
+                            'scope', 'sid', 'th', 'msg', 'ctx', 'exc']
     assert set(record) == RESERVED
     assert record['ctx'] == {'port': 16416}, 'context must not shadow reserved keys'
     assert record['sev'] == 13
@@ -56,6 +56,33 @@ def test_repeated_code_is_limited_and_reports_suppressed_count(tmp_path):
     assert len(rows) == 1
 
 
+def test_rate_limiter_keeps_active_keys_under_high_cardinality():
+    limiter = RateLimiter(window=20, max_keys=2)
+    assert limiter.allow('first', 0) == (True, 0)
+    assert limiter.allow('second', 1) == (True, 0)
+    assert all(not limiter.allow(str(key), 2)[0] for key in range(100))
+    assert limiter.allow('first', 3) == (False, 1)
+    assert limiter.allow('first', 20) == (True, 1)
+    assert limiter.allow('third', 21) == (True, 0)
+    assert limiter.allow('first', 21) == (False, 1)
+
+
+def test_feature_scopes_rate_limit_independently_and_follow_typed_errors(tmp_path):
+    from backend.app.errors import CaptureError
+    from backend.app.event_scope import event_scope
+
+    logger, sink = make_logger(tmp_path, limiter=RateLimiter(window=60.0))
+    with event_scope('overview'):
+        assert logger.warn('capture.retry', code='CAPTURE.READ_FAILED')
+        assert logger.warn('capture.retry', code='CAPTURE.READ_FAILED') is None
+    with event_scope('roguelike'):
+        assert logger.warn('capture.retry', code='CAPTURE.READ_FAILED')
+        error = CaptureError('CAPTURE.READ_FAILED')
+    logger.failure(error, 'webui.command.late')
+    logger.warn('garrison.pc.scene', '等待状态')
+    assert [row['scope'] for row in read_lines(sink.path)] == ['overview', 'roguelike', 'roguelike', 'garrison']
+
+
 def test_error_records_keep_the_stack(tmp_path):
     logger, sink = make_logger(tmp_path)
     try:
@@ -67,6 +94,43 @@ def test_error_records_keep_the_stack(tmp_path):
     assert record['exc']['type'] == 'ValueError'
     assert 'boom' in record['exc']['msg']
     assert 'Traceback' in record['exc']['stack']
+
+
+def test_structured_diagnostics_redact_persisted_secrets_and_stack_paths(tmp_path):
+    logger, sink = make_logger(tmp_path)
+    source = r'D:\Build User\private\detail.py'
+    scope = {}
+    exec(compile('def failed():\n    raise ValueError("password=exception-secret")', source, 'exec'), scope)
+    try:
+        scope['failed']()
+    except ValueError as error:
+        logger.error('capture.read',
+                     'authorization: Bearer abc123 url=https://queryuser:querypass@example.invalid/route?k=query-secret',
+                     exc=error, token='context-token', nested={'client_secret': 'nested-secret'},
+                     path=source, sourceFrame=123, health=1.23e-12)
+    text = sink.path.read_text(encoding='utf-8')
+    for value in ('exception-secret', 'abc123', 'queryuser', 'querypass', 'query-secret',
+                  'context-token', 'nested-secret', 'Build User'):
+        assert value not in text
+    record = json.loads(text)
+    assert record['ctx']['sourceFrame'] == 123
+    assert record['ctx']['health'] == 1.23e-12
+    assert record['ctx']['token'] == '[已隐藏]'
+    assert 'example.invalid/route' in record['msg']
+    assert 'detail.py", line 2, in failed' in record['exc']['stack']
+
+
+def test_stdio_keeps_a_bounded_partial_line_and_recovers_after_newline(tmp_path):
+    from backend.app.diagnostic_log import _DiagnosticTextStream
+
+    logger, sink = make_logger(tmp_path)
+    stream = _DiagnosticTextStream(logger, 'stderr')
+    assert stream.write('x' * 100_000) == 100_000
+    assert len(stream._buffer) <= MESSAGE_LIMIT + 1
+    assert stream.write('\r\nnext line\npartial') == 19
+    stream.flush()
+    messages = [line['msg'] for line in read_lines(sink.path)]
+    assert messages == ['x' * MESSAGE_LIMIT + '…', 'next line', 'partial']
 
 
 def test_render_projects_fixed_columns_so_lines_align():

@@ -1,11 +1,14 @@
 // Only fixed events and local script locations cross the diagnostic boundary.
+import {validEventScope} from '../data/eventScope.mjs';
+
 const events = new Set(['ui.preference_unavailable', 'ui.asset_unavailable', 'ui.request_failed',
   'ui.action_failed', 'ui.export_failed']);
 export class RequestFailure extends Error {
-  constructor(message, status = 0, code = null) {
+  constructor(message, status = 0, code = null, scope = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.scope = validEventScope(scope) ? scope : null;
   }
 }
 
@@ -27,39 +30,88 @@ export function stackFrames(error, origin) {
 
 export function createReporter(send, now, origin) {
   const latest = new Map();
-  return async (event, error) => {
+  return async (event, error, scope) => {
     if (!events.has(event) || error instanceof RequestFailure || error?.name === 'AbortError') return;
+    scope = validEventScope(scope) ? scope : null;
+    const key = `${scope ?? ''}:${event}`;
     const time = now();
-    if (time - (latest.get(event) ?? -Infinity) < 20000) return;
-    latest.set(event, time);
+    if (time - (latest.get(key) ?? -Infinity) < 20000) return;
+    latest.set(key, time);
     try {
-      const stack = stackFrames(error, origin);
+      // Playback can encounter the same unsupported action on every animation frame.
+      const stack = stackFrames(typeof error === 'function' ? error() : error, origin);
       await send('/api/diagnostics/event', {method:'POST', mode:'same-origin', redirect:'error',
         referrerPolicy:'no-referrer', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(stack ? {event, stack} : {event}), signal:AbortSignal.timeout(5000)});
+        body:JSON.stringify({event, ...(stack && {stack}), ...(scope && {scope})}), signal:AbortSignal.timeout(5000)});
     } catch { /* The reporting transport must never report itself or interrupt the UI. */ }
   };
 }
 export const reportDiagnostic = createReporter((...args) => fetch(...args), () => performance.now(), globalThis.location?.origin);
 
+// User-triggered failures share the existing toast stack. Keep paths and technical
+// details in the panel, and let requestJson own transport/server diagnostics.
+export function createActionFeedback(notify, report = reportDiagnostic, now = () => performance.now()) {
+  const faults = new Map(), lastNotice = new Map();
+  const owner = (label, scope) => `${scope ?? ''}:${label}`;
+  return {
+    fail(label, event, error, scope = null) {
+      if (error?.name === 'AbortError') return;
+      scope = error instanceof RequestFailure && error.scope ? error.scope : scope;
+      void report(event, error, scope);
+      const code = error instanceof RequestFailure && typeof error.code === 'string' ? error.code : event;
+      const key = `${scope ?? ''}:${code}`;
+      faults.set(owner(label, scope), key);
+      const time = now();
+      if (time - (lastNotice.get(key) ?? -Infinity) < 90000) return;
+      lastNotice.set(key,time);
+      if (scope) notify(label, code, scope);
+      else notify(label, code);
+    },
+    recovered(label, scope = null) {
+      const source = owner(label, scope);
+      const key = faults.get(source);
+      if (!faults.delete(source)) return;
+      if (![...faults.values()].includes(key)) lastNotice.delete(key);
+    },
+  };
+}
+
+export function withDiagnosticCode(text, code) {
+  return typeof code === 'string' && /^[A-Z]+\.[A-Z_]+$/.test(code) ? text + ' · ' + code : text;
+}
+
+export function failureText(error, fallback) {
+  return withDiagnosticCode(error?.message || fallback,error instanceof RequestFailure ? error.code : null);
+}
+
+
 export async function requestJson(path, options = {}, message = '请求失败，请重试', send = fetch, report = reportDiagnostic) {
   let response;
+  const {eventScope:scope, bodyLimit, ...request} = options;
+  if (validEventScope(scope)) {
+    const headers = new Headers(request.headers);
+    headers.set('X-Breeze-Event-Scope', scope);
+    request.headers = headers;
+  }
   try {
-    response = await send(path, {cache:'no-store', ...options,
-      signal:options.signal ?? AbortSignal.timeout(15000)});
+    response = await send(path, {cache:'no-store', ...request,
+      signal:request.signal ?? AbortSignal.timeout(15000)});
     // Error responses can be HTML or empty. The server owns their diagnostic.
-    const value = response.ok ? await response.json() : await response.json().catch(() => null);
+    const read = () => response.json();
+    const value = response.ok ? await read() : await read().catch(() => null);
     if (options.signal?.aborted && options.signal.reason?.name === 'AbortError') throw options.signal.reason;
     // Successful status reads can carry a worker's terminal error as data.
     if (!response.ok || value?.ok === false) {
       const detail = [value?.error, value?.message].find(text => typeof text === 'string' && text.trim());
-      throw new RequestFailure(detail || message, response.status, typeof value?.code === 'string' ? value.code : null);
+      throw new RequestFailure(detail || message, response.status, typeof value?.code === 'string' ? value.code : null,
+        validEventScope(value?.scope) ? value.scope : scope);
     }
     return value;
   } catch (error) {
-    if (error instanceof RequestFailure || (options.signal?.aborted && options.signal.reason?.name === 'AbortError')) throw error;
-    void report('ui.request_failed', error);
-    throw new RequestFailure(message, response?.status ?? 0, 'UI.REQUEST_FAILED');
+    if (error instanceof RequestFailure || 
+        (options.signal?.aborted && options.signal.reason?.name === 'AbortError')) throw error;
+    void report('ui.request_failed', error, scope);
+    throw new RequestFailure(message, response?.status ?? 0, 'UI.REQUEST_FAILED', scope);
   }
 }
 

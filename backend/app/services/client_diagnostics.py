@@ -3,6 +3,7 @@ import logging
 import re
 
 from ..errors import spec_for
+from ..event_scope import valid_scope
 
 _LOG = logging.getLogger(__name__)
 _UI_EVENTS = {
@@ -33,7 +34,11 @@ def record_client_event(body: dict) -> None:
     event = body.get("event")
     if not isinstance(event, str):
         raise ValueError("诊断事件无效")
-    allowed = {"event", "stack"}
+    allowed = {"event", "stack", "scope"}
+    action = None
+    scope = valid_scope(body.get("scope"))
+    if "scope" in body and scope is None:
+        raise ValueError("诊断事件所属区间无效")
     if event == "desktop.failure":
         code, action = body.get("code"), body.get("action")
         allowed.update(("action", "code", "systemCode"))
@@ -42,6 +47,7 @@ def record_client_event(body: dict) -> None:
         if not isinstance(code, str) or not isinstance(action, str) or action not in _DESKTOP_ACTIONS.get(code, ()):
             raise ValueError("桌面诊断操作无效")
         event = "desktop." + action
+        scope = 'global'
     elif event in _UI_EVENTS:
         code = _UI_EVENTS[event]
     else:
@@ -58,5 +64,7 @@ def record_client_event(body: dict) -> None:
     # A lifecycle notification without an exception has no originating stack.
     level = logging.ERROR if spec.severity == "error" and frames and event != "desktop.renderer-reload" else logging.WARNING
     _LOG.log(level, spec.label, extra={"code": code, "evt": event,
+                                       "scope": scope,
+                                       "action": action,
                                        "systemCode": body.get("systemCode"),
                                        "remote_stack": "\n".join(frames) if level == logging.ERROR else None})

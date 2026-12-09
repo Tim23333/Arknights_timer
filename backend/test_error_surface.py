@@ -20,8 +20,8 @@ class _FakeToast:
     def __init__(self):
         self.items = []
 
-    def show(self, text, level='info', semantic='', title='', duration=None):
-        self.items.append({'text': text, 'level': level, 'semantic': semantic})
+    def show(self, text, level='info', semantic='', title='', duration=None, *, code=None, modes=None):
+        self.items.append({'text': text, 'level': level, 'semantic': semantic, 'code': code, 'modes': modes})
         return None
 
 
@@ -103,6 +103,18 @@ class ErrorNotifierTests(unittest.TestCase):
             self.assertNotIn(code, text, code)
             self.assertEqual(text, spec.label)
             self.assertNotIn(spec.hint, text, code)
+            self.assertEqual(toast.items[0]['code'], code)
+
+    def test_recovery_keeps_the_scope_of_the_failure(self):
+        from backend.app.event_scope import event_scope
+
+        toast = _FakeToast()
+        notifier = ErrorNotifier(toast)
+        with event_scope('roguelike'):
+            notifier.notify('CAPTURE.READ_FAILED')
+        with event_scope('overview'):
+            notifier.resolve()
+        self.assertEqual([item['modes'] for item in toast.items], [('roguelike',), ('roguelike',)])
 
     def test_every_public_label_is_bubble_sized(self):
         from backend.app.errors import SPECS
@@ -126,8 +138,18 @@ class ErrorNotifierTests(unittest.TestCase):
         toast = _FakeToast()
         notifier = ErrorNotifier(toast, clock=lambda: 0.0)
         self.assertTrue(notifier.notify('ADB.ROOT_MISSING'))
-        self.assertTrue(notifier.notify('CAPTURE.FRAME_INCONSISTENT'))
+        self.assertFalse(notifier.notify('CAPTURE.FRAME_INCONSISTENT'))
+        self.assertTrue(notifier.notify('CAPTURE.READ_TIMEOUT'))
         self.assertEqual(len(toast.items), 2)
+
+    def test_detail_read_failure_never_becomes_a_bubble(self):
+        from backend.app.event_scope import EVENT_SCOPES
+
+        toast = _FakeToast()
+        notifier = ErrorNotifier(toast)
+        for scope in EVENT_SCOPES:
+            self.assertFalse(notifier.notify('CAPTURE.DETAIL_READ_FAILED', modes=(scope,)), scope)
+        self.assertEqual(toast.items, [])
 
     def test_recovery_is_announced_once_after_an_error(self):
         toast = _FakeToast()

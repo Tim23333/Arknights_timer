@@ -8,8 +8,15 @@ import threading
 import time
 from typing import Optional
 
+from ..event_scope import EVENT_SCOPES, EventScope, current_scope
+
 TOAST_DURATION_MS = 30000
 MAX_TOASTS = 5
+ToastModes = tuple[EventScope, ...]
+GLOBAL_TOAST_MODES: ToastModes = ("global",)
+OVERVIEW_TOAST_MODES: ToastModes = ("overview",)
+GARRISON_TOAST_MODES: ToastModes = ("garrison",)
+ROGUELIKE_TOAST_MODES: ToastModes = ("roguelike",)
 
 # SLF4J 五级信息分类；level 决定展示时长
 LEVELS = ("trace", "debug", "info", "warn", "error")
@@ -44,6 +51,7 @@ class ToastQueueItem:
     key: str | None = None
     expires_at: int | None = None
     code: str | None = None
+    modes: ToastModes = GLOBAL_TOAST_MODES
 
 
 class ToastQueue:
@@ -140,11 +148,16 @@ class ToastManager:
         *,
         key: str | None = None,
         code: str | None = None,
+        modes: ToastModes | None = None,
     ) -> Optional[ToastQueueItem]:
         """弹出一条气泡。总开关关闭时返回 None 且不排队。
 
         duration 显式传则覆盖；None 按 level 查 options.duration_ms（缺省回退默认档）。
         """
+        if modes is None:
+            modes = (current_scope() or 'global',)
+        if len(modes) != 1 or modes[0] not in EVENT_SCOPES:
+            raise ValueError("每条气泡需要一个有效的所属区间")
         with self._lock:
             if not self._enabled:
                 return None
@@ -162,6 +175,7 @@ class ToastManager:
                 duration=duration,
                 key=key,
                 code=code,
+                modes=tuple(modes),
                 expires_at=time.time_ns() // 1_000_000 + duration,
             )
             self._queue.push(item)

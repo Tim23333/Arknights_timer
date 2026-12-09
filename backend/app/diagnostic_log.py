@@ -1,8 +1,7 @@
 """诊断日志：单一结构化落盘、线程安全、订阅与一键打包。
 
 磁盘上每一行都是一个 JSON 对象（见 ``logging_setup`` 的字段契约）。人读的
-文本只是同一批记录的投影：窗口显示、导出文本、诊断包里的 ``session.log``
-都由 ``render()`` 生成，不存在第二套需要同步维护的日志格式。
+表格读取结构化字段。导出文本和诊断包里的 ``session.log`` 由 ``render()`` 生成。
 """
 from __future__ import annotations
 
@@ -14,6 +13,7 @@ import io
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import threading
@@ -26,14 +26,18 @@ from PySide6.QtCore import QObject, Signal
 from .errors import BY_CODE, code_of
 from .log_retention import LogRetention, MAX_LOG_BYTES
 from .logging_setup import (
-    LEVEL_ORDER, JsonlSink, TimelineLogger, install_stdlib_bridge,
-    level_from_env, remove_stdlib_bridge, render,
+    LEVEL_ORDER, MESSAGE_LIMIT, JsonlSink, TimelineLogger, install_stdlib_bridge,
+    level_from_env, redact_metadata, redact_text, remove_stdlib_bridge, render,
 )
 from .version import PRODUCT_NAME, VERSION, VERSION_LABEL
 from .storage_paths import data_root
 
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+_ADB_DEVICE_ROW = re.compile(
+    r'^([ \t]*)\S+([ \t]+(?:device|offline|unauthorized|recovery|sideload|bootloader)(?:[ \t].*)?|[ \t]+tcp:\d+[ \t]+.*)$',
+    re.MULTILINE,
+)
 
 
 def default_log_root() -> Path:
@@ -74,24 +78,41 @@ class _DiagnosticTextStream:
         self._buffer = ""
         self._lock = threading.Lock()
 
+    def _append(self, value: str, start: int, end: int) -> None:
+        capacity = MESSAGE_LIMIT - len(self._buffer)
+        if capacity < 0:
+            return
+        self._buffer += value[start:min(end, start + capacity)]
+        if end - start > capacity:
+            self._buffer += '…'
+
+    def _take_line(self) -> str:
+        line, self._buffer = self._buffer, ""
+        return line
+
+    def _emit_line(self, line: str) -> None:
+        if line:
+            self.manager.emit('info', f'stdio.{self.source}', line, limit=False)
+
     def write(self, text) -> int:
         value = str(text or "")
         if not value:
             return 0
+        start = 0
+        for newline in re.finditer(r'\r\n|\r|\n', value):
+            with self._lock:
+                self._append(value, start, newline.start())
+                line = self._take_line()
+            self._emit_line(line)
+            start = newline.end()
         with self._lock:
-            self._buffer += value.replace("\r\n", "\n").replace("\r", "\n")
-            parts = self._buffer.split("\n")
-            self._buffer = parts.pop()
-        for line in parts:
-            if line:
-                self.manager.emit('info', f'stdio.{self.source}', line, limit=False)
+            self._append(value, start, len(value))
         return len(value)
 
     def flush(self) -> None:
         with self._lock:
-            line, self._buffer = self._buffer, ""
-        if line:
-            self.manager.emit('info', f'stdio.{self.source}', line, limit=False)
+            line = self._take_line()
+        self._emit_line(line)
 
     def isatty(self) -> bool:
         return False
@@ -160,6 +181,7 @@ class DiagnosticLogManager(QObject):
             self._records.append(record)
             if self._sink.dropped > previous_drops:
                 self._disk_misses.append(record)
+            code = record['code']
             if code in BY_CODE and level in ('warn', 'error'):
                 count = self._code_counts.setdefault(code, {'code': code, 'count': 0, 'firstSeen': record['ts']})
                 count['count'] += 1
@@ -167,10 +189,10 @@ class DiagnosticLogManager(QObject):
         self.line_added.emit(render(record))
         return record
 
-    def log(self, *parts) -> str:
+    def log(self, *parts, scope=None) -> str:
         """兼容既有调用点的纯文本日志，不带 code、不做限频。"""
         message = " ".join(str(part) for part in parts)
-        record = self.emit('info', 'app.log', message, limit=False)
+        record = self.emit('info', 'app.log', message, limit=False, scope=scope)
         return render(record) if record else ''
 
     def failure(self, exc: BaseException, event: str, *, code: str | None = None,
@@ -328,7 +350,9 @@ class DiagnosticLogManager(QObject):
                 command, capture_output=True, text=True, errors="replace",
                 timeout=timeout, creationflags=_NO_WINDOW,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired:
+            return f'执行超时 ({timeout}s)'
+        except OSError as exc:
             return f"执行失败: {type(exc).__name__}: {exc}"
         output = "\n".join(
             part.strip() for part in (result.stdout, result.stderr) if part.strip())
@@ -353,9 +377,8 @@ class DiagnosticLogManager(QObject):
             f"session_id={self.session_id}",
             f"log_format=jsonl",
             f"frozen={getattr(sys, 'frozen', False)}",
-            f"executable={sys.executable}",
+            f"executable={Path(sys.executable).name}",
             f"launch_modes={json.dumps([flag for flag in ('--webui', '--desktop-host') if flag in sys.argv[1:]])}",
-            f"cwd={os.getcwd()}",
             f"python={sys.version.replace(chr(10), ' ')}",
             f"platform={platform.platform()}",
             f"machine={platform.machine()}",
@@ -369,19 +392,19 @@ class DiagnosticLogManager(QObject):
         try:
             from tools.enemy_health import game_structs
             rows.append("generated_offsets=" + json.dumps(
-                game_structs.GENERATED_OFFSET_INFO, ensure_ascii=False,
+                redact_metadata(game_structs.GENERATED_OFFSET_INFO), ensure_ascii=False,
                 sort_keys=True, default=str))
         except Exception as exc:
             rows.append(f"generated_offsets=读取失败: {exc}")
         try:
             from tools.game_data import manifest, bundle_root
-            rows.append('game_data_directory=' + str(bundle_root()))
+            rows.append('game_data_directory=' + redact_text(f'"{bundle_root()}"'))
             rows.append('game_data_version=' + str(manifest().get('data_version', 'legacy')))
         except Exception as exc:
             rows.append(f'game_data=读取失败: {exc}')
 
         rows.extend(("", "[runtime_context]", json.dumps(
-            context, ensure_ascii=False, indent=2, sort_keys=True, default=str)))
+            redact_metadata(context), ensure_ascii=False, indent=2, sort_keys=True)))
 
         adb_path = str(context.get("adb_path") or "")
         adb_serial = str(context.get("adb_serial") or "")
@@ -389,9 +412,9 @@ class DiagnosticLogManager(QObject):
         if adb_path and Path(adb_path).is_file():
             rows.extend(("", "[adb version]", self._run_command([adb_path, "version"])))
             rows.extend(("", "[adb devices -l]",
-                         self._run_command([adb_path, "devices", "-l"])))
+                         _ADB_DEVICE_ROW.sub(r'\1[设备]\2', self._run_command([adb_path, "devices", "-l"]))))
             rows.extend(("", "[adb forward --list]",
-                         self._run_command([adb_path, "forward", "--list"])))
+                         _ADB_DEVICE_ROW.sub(r'\1[设备]\2', self._run_command([adb_path, "forward", "--list"]))))
             target = [adb_path]
             if adb_serial:
                 target += ["-s", adb_serial]
@@ -408,7 +431,7 @@ class DiagnosticLogManager(QObject):
                              "\n".join(selected) or "(未提取到版本字段)"))
         else:
             rows.extend(("", "[adb]", "尚未选择可用的 adb.exe"))
-        return "\n".join(rows) + "\n"
+        return "\n".join(redact_text(line) for row in rows for line in row.split('\n')) + "\n"
 
     def append_environment_snapshot(self, context: dict | None = None) -> None:
         self.emit('info', 'diagnostics.environment', '环境诊断快照')
@@ -433,12 +456,16 @@ class DiagnosticLogManager(QObject):
                     session.write(part)
             archive.writestr('session.log', self._rendered_session_text(parts))
             if self.fault_path.is_file() and self.fault_path.stat().st_size:
-                archive.write(self.fault_path, "fault.log")
+                with self.fault_path.open(encoding='utf-8', errors='replace') as fault, archive.open('fault.log', 'w') as entry:
+                    while chunk := fault.readline(MESSAGE_LIMIT + 1):
+                        entry.write((redact_text(chunk.rstrip('\r\n')) + '\n').encode('utf-8'))
+                        while chunk and not chunk.endswith('\n'):
+                            chunk = fault.readline(MESSAGE_LIMIT + 1)
             archive.writestr("diagnostics.txt", self.diagnostic_report(context))
             archive.writestr(
                 "runtime_context.json",
-                json.dumps(context, ensure_ascii=False, indent=2,
-                           sort_keys=True, default=str) + "\n",
+                json.dumps(redact_metadata(context), ensure_ascii=False, indent=2,
+                           sort_keys=True) + "\n",
             )
             archive.writestr("error_summary.json", json.dumps(
                 {'sessionId': self.session_id, 'counts': self.error_counts(50),
@@ -457,7 +484,7 @@ class DiagnosticLogManager(QObject):
                 if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
                     raise
                 archive.writestr('bundle_assets_error.txt',
-                                 f'{type(exc).__name__}: {exc}\n')
+                                 redact_text(f'{type(exc).__name__}: {exc}') + '\n')
         return output
 
     def close(self) -> None:
