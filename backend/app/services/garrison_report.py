@@ -15,6 +15,7 @@ from .garrison_report_power import load_power_catalog, single_precision, wave_po
 from .garrison_round_integrity import project_settled_assists, without_derived_assists
 from .garrison_shop import garrison_catalog_key, load_garrison_catalog
 from .garrison_source_resolver import SourceResolver
+from .garrison_token_settlement import MATCH_LIMIT as TOKEN_MATCH_LIMIT, project_tokens
 
 
 _PHASES = {
@@ -105,6 +106,8 @@ class BattleReportHistory:
         self._pc_memory = False
         self.resolver = SourceResolver()
         self._memory_battles = {}
+        self._token_round_counts: dict[int, int] = {}
+        self._token_memory_input: tuple | None = None
 
     def archive_report(self, report: dict) -> dict:
         if report.get('captureSessionId') != self._session or not self._escapes:
@@ -179,6 +182,9 @@ class BattleReportHistory:
                         restore_pc_leaks(restored, escapes)
                     _confirm_pc_assist_pairs(archived, pc_seats)
                     _confirm_pc_assist_pairs(restored, pc_seats)
+                if 'tokenStats' in restored:
+                    self._project_tokens(number, restored, restoring=True)
+                    archived.pop('tokenStats', None)
                 self._rounds[number] = restored
                 self._resumed_rounds[number] = archived
                 if archived.get('assists_status') in ('reported', 'observed') and current.get('assists_status') == 'observed':
@@ -259,12 +265,17 @@ class BattleReportHistory:
             self._record_cost(number - 1, evidence.get('hpCosts'), plan, pc_seats)
         skip_evidence = (self._protocol_rounds.get(number, {}).get('protocol_skip_active_seats')
                          or round_data.get('skip_witness_seats'))
-        self._record_self_battle(number, round_data, evidence.get('selfBattle'))
+        own = evidence.get('selfBattle')
+        self._record_self_battle(number, round_data, own)
         peers = evidence.get('selfBattles')
+        battle_results = []
         if isinstance(peers, list):
             roster = {player['seat'] for player in value.get('players') or () if type(player.get('seat')) is int}
             self._record_peer_battles(number, round_data, peers, roster)
+            battle_results.extend(peer for peer in peers if isinstance(peer, dict)
+                                  and type(peer.get('seat')) is int and peer['seat'] in roster and peer['seat'] != self._self)
         results_changed = any(round_data.get(field) != previous.get(field) for field in ('local_result', 'peer_results'))
+        items = None
         if phase == 5:
             self._observed_assist_rounds.add(number)
             context = evidence.get('escapeContext') or {}
@@ -289,6 +300,11 @@ class BattleReportHistory:
         if pc_seats and phase == 4 and evidence.get('syncHelpVersion') is not None:
             self._sync_help_baseline = number, evidence['syncHelpVersion']
         self._record_waves(number, round_data, plan)
+        # The ordinary list and the Token list are independent reads. A failure
+        # of either list cannot suppress the other list's confirmed instances.
+        if isinstance(own, dict) and own.get('seat') == self._self:
+            battle_results.append(own)
+        self._observe_tokens(number, round_data, items, battle_results)
         if phase in (6, 104):
             self._observed_boss_rounds.add(number)
         settlement = evidence.get('settlement')
@@ -358,7 +374,7 @@ class BattleReportHistory:
                     'protocol_assists', 'protocol_help_final', 'protocol_final_conflict',
                     'protocol_leak_totals', 'protocol_active_seats', 'protocol_help_skipped',
                     'protocol_skip_active_seats', 'protocol_phase', 'protocol_hp_costs',
-                    'protocol_self_finish') if key in previous}
+                    'protocol_self_finish', 'protocol_self_tokens') if key in previous}
                 source = merge_protocol_round(evidence, source)
             if pc_boss_hits:
                 self._observed_boss_rounds.add(number)
@@ -413,8 +429,36 @@ class BattleReportHistory:
             self._protocol_rounds[number] = source
             self._reconcile_escapes(number, row)
             self._record_waves(number, row, plan)
+            self._project_tokens(number, row, protocol=source)
             _confirm_pc_assist_pairs(row, pc_seats)
             self._rounds[number] = row
+
+    def _project_tokens(self, number, row, *, memory=(), finishes=(), protocol=None, restoring=False):
+        if protocol:
+            finish = protocol.get('protocol_self_tokens')
+            if finish is not None and (not isinstance(finish, (tuple, list)) or len(finish) != 2
+                                       or finish[0] != self._self):
+                protocol = {key: item for key, item in protocol.items() if key != 'protocol_self_tokens'}
+        remaining = TOKEN_MATCH_LIMIT - sum(count for n, count in self._token_round_counts.items() if n != number)
+        count = project_tokens(row, number, self._power, memory=memory, finishes=finishes, protocol=protocol,
+                               ordinary=self._escapes.get(number, {}), restoring=restoring, remaining=remaining,
+                               frame=self.resolver.source_frame if self._pc_memory and memory else None,
+                               match=self._session)
+        if count:
+            self._token_round_counts[number] = count
+
+    def _observe_tokens(self, number, row, items, results):
+        memory = tuple(item for item in items if item.get('token') is True) if isinstance(items, list) else ()
+        finishes = tuple(result for result in results
+                         if result.get('finished') is True and result.get('escapedTokenIds'))
+        if not (memory or finishes or 'tokenStats' in row):
+            return
+        inputs = number, memory, finishes, len(self._escapes.get(number, {}))
+        if inputs == self._token_memory_input:
+            return
+        self._token_memory_input = inputs
+        # Only a carry sampled with the current assist scene can use its clock.
+        self._project_tokens(number, row, memory=memory, finishes=finishes)
 
     def _record_squad_names(self, rows: tuple | None) -> None:
         if not rows or rows is self._last_squad_input:

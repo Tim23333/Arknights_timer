@@ -158,6 +158,8 @@ class PcMemorySession:
             if round_id > number:
                 continue
             for field, value in row.items():
+                # Token self-finish data is archived in the bounded report
+                # supplement, so it cannot exhaust ordinary journal capacity.
                 if _EVIDENCE_CONTRACT['x-protocol-round-routes'].get(field) != 'evidence':
                     continue
                 key = round_id, field

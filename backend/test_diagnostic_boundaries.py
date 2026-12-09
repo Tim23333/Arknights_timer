@@ -60,6 +60,15 @@ def test_loopback_failure_contract(log, tmp_path):
         assert post(route, {**fallback, 'field': 'pair', 'rounds': {'4': [21, 24]}})[0] == 200
         assert '第 4 回合席位 2→1、2→4' in log.snapshot()['items'][-1]['record']['msg']
         assert post(route, {**fallback, 'field': 'pair', 'rounds': {'4': [22]}})[0] == 400
+        missing = {**fallback, 'event': 'garrison.settlement.display_fallback',
+                   'field': 'power', 'rounds': {'8': [1, 2, 4]}}
+        assert post(route, missing)[0] == 200
+        record = log.snapshot()['items'][-1]['record']
+        assert record['evt'] == missing['event'] and record['scope'] == 'garrison'
+        assert '漏怪战力证据不足' in record['msg'] and '第 8 回合席位 1、2、4' in record['msg']
+        for data in ({**missing, 'field': 'pair'}, {**missing, 'field': []},
+                     {**missing, 'rounds': {'8': [12]}}):
+            assert post(route, data)[0] == 400
         assert post(route, {'event': 'ui.export_failed', 'stack': 'report.mjs:12:7'}) == (200, {'ok': True})
         record = log.snapshot()['items'][-1]['record']
         assert record['lvl'] == 'error' and record['code'] == 'UI.EXPORT_FAILED'

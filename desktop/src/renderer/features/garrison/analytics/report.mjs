@@ -64,6 +64,7 @@ export function openReport(source) {
   }
   if ([root.spawn_plan, root.forecastRows].some(branch => listed(branch).length > 10000) || entries.some(([, row]) =>
     ['boss_official','boss_uplink_rows','assist_pairs','protocol_pieces'].some(key => listed(row[key]).length > 5000)
+      || listed(row.tokenStats?.pairs).length > 12 || listed(row.tokenStats?.evidence).length > 256
       || listed(row.wave_power?.rows).length > 2000)) throw new Error('对局记录超过展示上限');
   const segmented = Object.hasOwn(input, 'shopArchiveVersion');
   if (segmented && input.shopArchiveVersion !== 1) throw new Error('商店记录版本不受支持');
@@ -120,14 +121,23 @@ function renderMetric(metric, value, fallback = false) {
   return renderCell(value);
 }
 
+function roundDisplay(metric, measurement, settled) {
+  const text = renderMetric(metric, measurement);
+  if (text !== '—') return {value:text};
+  if ((metric === 'leaks' || metric === 'power') && measurement.partial && measurement.value > 0) {
+    return {value:display(Number(measurement.value.toFixed(2)))};
+  }
+  return settled ? {value:'0', placeholder:true} : {value:text};
+}
+
 function total(cells) {
   return cells.length && cells.every(isComplete) ? cell(cells.reduce((sum, item) => sum + item.value, 0)) : cell(null);
 }
 
 /** 实时合计：把当前已观察到的回合直接相加，未出数的回合跳过，随战局推进持续更新。 */
 function liveTotal(cells) {
-  const known = cells.filter(isComplete);
-  return known.length ? cell(known.reduce((sum, item) => sum + item.value, 0)) : cell(null);
+  const known = cells.map(item => isComplete(item) ? item.value : item.token).filter(value => value != null);
+  return known.length ? cell(known.reduce((sum, value) => sum + value, 0)) : cell(null);
 }
 
 function leakCell(row, seat) {
@@ -138,7 +148,8 @@ function leakCell(row, seat) {
 }
 
 export function displayLeaks(row, seat) {
-  return renderCell(leakCell(row, seat));
+  const value = roundMetric(row, 'leaks', seat);
+  return value.token > 0 ? roundDisplay('leaks', value, false).value : renderCell(value);
 }
 
 function assistCell(value, status) {
@@ -164,12 +175,18 @@ function crossSeatAssists(row, seat) {
   return cell(map(row.assists)[seat] === 0 && confirmed(row.assists_status) ? 0 : null);
 }
 
-function roundMetric(row, metric, seat) {
-  if (metric === 'leaks') return leakCell(row, seat);
-  if (metric === 'assist') return crossSeatAssists(row, seat);
-  if (metric === 'hp') return cell(map(row.hp_costs)[seat] ?? map(row.skipped_hp_costs)[seat]);
+function tokenValue(row, metric, seat) {
+  const value = map(row.tokenStats?.[metric])[seat];
+  if (metric === 'power') return count(value) !== null && value <= 256e20 ? value : 0;
+  return Number.isSafeInteger(value) && value > 0 && value <= 256 ? value : 0;
+}
+
+function withToken(base, token) {
+  return token > 0 ? {...cell((base.value ?? 0) + token, !isComplete(base)), token} : base;
+}
+
+function basePower(row, seat) {
   const wave = row.wave_power;
-  if (wave?.boss_groups) return cell(null);
   const batches = listed(wave?.rows).filter(item => item?.player === seat);
   const powers = batches.map(item => count(item?.power)).filter(item => item !== null);
   if (!powers.length && !listed(wave?.confirmed_players).includes(seat)) return cell(null);
@@ -177,8 +194,17 @@ function roundMetric(row, metric, seat) {
     !listed(wave?.confirmed_players).includes(seat) || batches.some(item => (count(item.unpriced) ?? 0) > 0 || count(item.power) === null));
 }
 
+function roundMetric(row, metric, seat) {
+  if (metric === 'leaks') return withToken(leakCell(row, seat), tokenValue(row, 'leaks', seat));
+  if (metric === 'assist') return withToken(crossSeatAssists(row, seat), tokenValue(row, 'assists', seat));
+  if (metric === 'hp') return cell(map(row.hp_costs)[seat] ?? map(row.skipped_hp_costs)[seat]);
+  if (row.wave_power?.boss_groups) return cell(null);
+  return withToken(basePower(row, seat), tokenValue(row, 'power', seat));
+}
+
 export function displayWavePower(row, seat) {
-  return renderCell(roundMetric(row, 'power', seat));
+  const value = roundMetric(row, 'power', seat);
+  return value.token > 0 ? roundDisplay('power', value, false).value : renderCell(value);
 }
 
 const emptyMatrixValues = metrics.map(() => cell(null));
@@ -187,16 +213,19 @@ export function lastRoundNumber(numbers) {
   return listed(numbers).reduce((last, round) => Number.isInteger(round) && round > last && round <= 99 ? round : last, 0);
 }
 
-function matrixItems(values, fallback = false) {
+function matrixItems(values, settled = false, assistFallback = settled) {
   const noLeaks = completeZero(values[0]);
   return metrics.map(([key, label], index) => {
     const measurement = values[index];
-    if (noLeaks && (key === 'leaks' || (key === 'power' && (measurement.value === null || measurement.value === 0)))) {
+    const zeroPower = key === 'power' && (completeZero(measurement)
+      || (settled && (measurement.value === null || measurement.value === 0)));
+    if (noLeaks && (key === 'leaks' || zeroPower)) {
       return {key, label, value:'未漏怪', result:'no-leak'};
     }
     const result = key === 'hp' && isComplete(measurement) && measurement.value > 0 ? 'hp-loss' : null;
     const noAssist = key === 'assist' && completeZero(measurement) ? 'no-assist' : null;
-    return {key, label, value:renderMetric(key, measurement, fallback), result: noAssist ?? result};
+    const display = roundDisplay(key, measurement, key === 'assist' ? assistFallback : settled);
+    return {key, label, ...display, result: noAssist ?? result};
   });
 }
 
@@ -281,7 +310,11 @@ export function roundMatrix(report, forecastLimit = 0, onFallback) {
       const state = timeline.get(row.round);
       const fallback = !state?.terminalBefore && !row.boss && roundSettled(evidence.get(row.round));
       const items = matrixItems(values ?? emptyMatrixValues, fallback);
-      if (fallback && items.some(item => item.key === 'assist' && item.value === '0')) onFallback?.(row.round, seat);
+      if (fallback && onFallback) {
+        for (const item of items) {
+          if (item.placeholder) onFallback(row.round, seat, item.key === 'assist' ? 'count' : item.key);
+        }
+      }
       row[key] = {items, stateLabel:state?.label};
       if (row.boss && !state?.terminalBefore) {
         const data = evidence.get(row.round);
@@ -292,7 +325,7 @@ export function roundMatrix(report, forecastLimit = 0, onFallback) {
     // 合计行是"实时表达式"：对当前全部已观察回合求数值和，不等所有回合结束。
     const assists = assistTotal(report, seat, lastObserved, timeline, bosses);
     summary[key] = {items:matrixItems(metrics.map(([metric], index) => metric === 'assist'
-      ? assists : liveTotal(recorded.map(values => values[index]))), assists.fallback)};
+      ? assists : liveTotal(recorded.map(values => values[index]))), false, assists.fallback)};
   }
   if (rounds.length) rows.push(summary);
   return {columns, rows};
@@ -308,7 +341,8 @@ export function overviewRows(report, onFallback) {
   const observations = [...seen.values()];
   const roster = new Set(seats.filter(seat => report?.players?.[seat] != null || report?.hp?.[seat] != null
     || report?.capture?.self === seat || timelines.get(seat).size > 0
-    || observations.some(row => row.leaks?.[seat] != null || crossSeatAssists(row, seat).value !== null)));
+    || observations.some(row => row.leaks?.[seat] != null || tokenValue(row, 'leaks', seat) > 0
+      || roundMetric(row, 'assist', seat).value !== null)));
   const rows = Array.from({length:limit}, (_, index) => {
     const round = index + 1;
     const row = seen.get(round) ?? {};
@@ -319,10 +353,12 @@ export function overviewRows(report, onFallback) {
         const value = values[index];
         const key = metric + seat;
         const state = timelines.get(seat).get(round);
-        const fallback = metric === 'assist' && roundSettled(row) && !bosses.includes(round) && !state?.terminalBefore && roster.has(seat);
-        const text = renderMetric(metric, value, fallback);
-        if (metric === 'assist' && text === '0') onFallback?.(round, seat);
-        result[key] = state && (state.terminalBefore || text === '—') ? state.label : text;
+        const settled = roundSettled(row) && !bosses.includes(round) && !state?.terminalBefore && roster.has(seat);
+        const zeroPower = settled && metric === 'power' && (value.value === null || value.value === 0)
+          && completeZero(roundMetric(row, 'leaks', seat));
+        const shown = zeroPower ? {value:'0'} : roundDisplay(metric, value, settled);
+        if (shown.placeholder) onFallback?.(round, seat, metric === 'assist' ? 'count' : metric);
+        result[key] = state && (state.terminalBefore || shown.value === '—') ? state.label : shown.value;
         if (seen.has(round) && !state?.terminalBefore) aggregate.set(key, [...(aggregate.get(key) ?? []), value]);
       }
     }
@@ -330,7 +366,8 @@ export function overviewRows(report, onFallback) {
   });
   const summary = {id: 'total', round: '合计', phase: seen.size + ' 回合',
     ...Object.fromEntries([...aggregate].map(([key, values]) => [key,
-      seen.size === Math.max(0, ...seen.keys()) ? renderMetric(key.startsWith('hp') ? 'hp' : null, total(values)) : '—'])),
+      values.some(item => item.token > 0) ? renderCell(liveTotal(values))
+        : seen.size === Math.max(0, ...seen.keys()) ? renderMetric(key.startsWith('hp') ? 'hp' : null, total(values)) : '—'])),
   };
   for (const seat of seats) {
     const sum = assistTotal(report, seat, last, timelines.get(seat), bosses);
@@ -346,8 +383,18 @@ export function assistRows(report, round, onFallback) {
   const status = row.assists_others_status ?? row.assists_status;
   const complete = confirmed(status);
   const counts = new Map(seats.map(seat => [seat, crossSeatAssists(row, seat)]));
-  const covered = new Set(seats.filter(seat => counts.get(seat).value !== null));
-  if (!Array.isArray(row.assist_pairs) && !complete && !covered.size && !seats.some(seat => report.players?.[seat] != null)) return [];
+  const combined = new Map(seats.map(seat => [seat, withToken(counts.get(seat), tokenValue(row, 'assists', seat))]));
+  const tokens = new Map();
+  for (const pair of listed(row.tokenStats?.pairs).slice(0, 12)) {
+    if (seats.includes(pair?.killer) && seats.includes(pair.owner) && pair.killer !== pair.owner
+        && Number.isSafeInteger(pair.count) && pair.count > 0 && pair.count <= 256) {
+      const key = pair.killer + ':' + pair.owner;
+      tokens.set(key, Math.max(tokens.get(key) ?? 0, pair.count));
+    }
+  }
+  const covered = new Set(seats.filter(seat => combined.get(seat).value !== null));
+  if (!Array.isArray(row.assist_pairs) && !complete && !covered.size && !tokens.size
+      && !seats.some(seat => report.players?.[seat] != null)) return [];
   const pairs = new Map();
   for (const pair of listed(row.assist_pairs)) {
     if (seats.includes(pair?.killer) && seats.includes(pair?.owner) && pair.owner !== pair.killer &&
@@ -360,22 +407,26 @@ export function assistRows(report, round, onFallback) {
     const knownPairs = seats.map(owner => pairs.get(killer + ':' + owner));
     const sum = knownPairs.reduce((total, item) => total + (item?.value ?? 0), 0);
     const accounted = isComplete(counts.get(killer)) && counts.get(killer).value === sum;
-    return knownPairs.map((item, index) => item ?? cell(accounted && covered.has(seats[index]) ? 0 : null));
+    return knownPairs.map((item, index) => {
+      const owner = seats[index];
+      const base = item ?? cell(accounted && counts.get(owner).value !== null ? 0 : null);
+      return withToken(base, tokens.get(killer + ':' + owner));
+    });
   });
   const states = seats.map(seat => seatTimeline(report, seat, round).get(round));
   const byKiller = matrix.map((values, index) => {
     const state = states[index];
     const knownSeat = covered.has(seats[index]) || report.players?.[seats[index]] != null;
-    const total = renderMetric('assist', counts.get(seats[index]), settled && knownSeat);
-    if (knownSeat && !state?.terminalBefore && total === '0') onFallback?.(round, seats[index]);
+    const total = renderMetric('assist', combined.get(seats[index]), settled && knownSeat);
+    if (knownSeat && !state?.terminalBefore && total === '0') onFallback?.(round, seats[index], 'count');
     return {id: seats[index], killer: playerName(report, seats[index]),
       ...Object.fromEntries(values.map((value, col) => {
         const active = knownSeat && (covered.has(seats[col]) || report.players?.[seats[col]] != null)
           && !state?.terminalBefore && !states[col]?.terminalBefore;
         const text = value.value === null ? (settled ? '0' : '—') : String(value.value);
         if (settled && active && col !== index && value.value === null)
-          onFallback?.(round, seats[index], seats[col]);
-        return ['seat' + seats[col], active ? text : '—'];
+          onFallback?.(round, seats[index], 'pair', seats[col]);
+        return ['seat' + seats[col], active || (value.token > 0 && !state?.terminalBefore && !states[col]?.terminalBefore) ? text : '—'];
       })),
       total: state && (state.terminalBefore || total === '—') ? state.label : total};
   });
@@ -383,8 +434,9 @@ export function assistRows(report, round, onFallback) {
 }
 
 export function waveRows(report, round, onlyLeaks = false) {
-  const wave = report?.rounds?.[round]?.wave_power;
-  return listed(wave?.rows).flatMap((batch, index) => {
+  const row = report?.rounds?.[round] ?? {};
+  const wave = row.wave_power;
+  const ordinary = listed(wave?.rows).flatMap((batch, index) => {
     if (!batch || typeof batch !== 'object') return [];
     const enemies = listed(batch.enemies).filter(enemy => enemy && typeof enemy === 'object');
     const confirmedSeat = listed(wave.confirmed_players).includes(batch.player);
@@ -402,6 +454,16 @@ export function waveRows(report, round, onlyLeaks = false) {
       power: renderCell(cell(batch.power, !completeBatch || (count(batch.unpriced) ?? 0) > 0)),
     }];
   });
+  if (wave?.boss_groups) return ordinary;
+  for (const seat of seats) {
+    const leaked = tokenValue(row, 'leaks', seat);
+    if (!leaked) continue;
+    const power = tokenValue(row, 'power', seat);
+    const missing = tokenValue(row, 'unpriced', seat);
+    ordinary.push({id:'token-' + seat, player:playerName(report, seat), action:'额外出怪',
+      enemies:'Token', leaked, power:power || !missing ? renderCell(cell(power)) : '—'});
+  }
+  return ordinary;
 }
 
 export function hasBossResult(row) {

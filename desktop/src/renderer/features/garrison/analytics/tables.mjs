@@ -425,14 +425,14 @@ export function roundMatrixTable(host) {
       if (row.boss && (content.damage != null || content.percent != null || !status)) {
         const damage = content.damage?.toLocaleString('en-US') ?? '—';
         const contribution = '贡献 ' + (content.percent == null ? '—' : content.percent+'%');
-        const label = [row.round+' 回合',player?.label ?? ('第 '+key.slice(4)+' 席'),damage,contribution,status].filter(Boolean).join(' · ');
+        const label = [row.round+' 回合',player?.label ?? ('第 '+key.slice(4)+' 席'),damage,contribution].filter(Boolean).join(' · ');
         return {text:label,content:{bossSeat:key.slice(4),round:row.round,damage,percent:content.percent,
-          contribution:status ? contribution+' · '+status : contribution,label}};
+          contribution,label}};
       }
       if (status && content.items.every(item => item.value === '—')) {
         return {text:status, content:{status}};
       }
-      const text = content.items.map(({label,value}) => `${label} ${value === '—' ? '不可用' : value}`).join(' · ');
+      const text = content.items.map(({label,value,placeholder}) => `${label} ${placeholder || value === '—' ? '不可用' : value}`).join(' · ');
       return {text, title:status ? `${status} · ${text}` : text, content:status ? {...content, stateLabel:status} : content};
     },
   });

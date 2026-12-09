@@ -12,7 +12,7 @@ import {download, reportImage} from './files.mjs';
 import {exampleReport} from './preview.mjs';
 
 import {importReportFile} from './archiveFile.mjs';
-import {createAssistFallbackLog} from './assistFallbackLog.mjs';
+import {createSettlementFallbackLog} from './settlementFallbackLog.mjs';
 const maxHistory = 16;
 const offlineLabels = new Map([[2, '断联'], [3, '已退出']]); // MISS_CONN, QUIT
 const liveStatistics = ['hp_costs', 'leaks', 'leak_minimums', 'assists', 'boss_hp', 'boss_official', 'boss_damage', 'boss_uplink'];
@@ -43,7 +43,7 @@ export function createGarrisonAnalytics(host, {preview = false, showHistory:show
     const session = value.captureSessionId;
     const validSession = /^[0-9a-f]{32}$/.test(session ?? '') ? session : undefined;
     const key = validSession ?? source;
-    const logFallback = fallbackLogs.get(key) ?? createAssistFallbackLog(validSession);
+    const logFallback = fallbackLogs.get(key) ?? createSettlementFallbackLog(validSession);
     fallbackLogs.delete(key);
     fallbackLogs.set(key, logFallback);
     if (fallbackLogs.size > maxHistory + 2) fallbackLogs.delete(fallbackLogs.keys().next().value);

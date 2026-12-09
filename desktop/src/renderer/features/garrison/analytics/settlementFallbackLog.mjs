@@ -1,14 +1,15 @@
 import {reportDiagnostic} from '../../../shared/api/diagnostics.mjs';
 
-const event = 'garrison.assist.display_fallback';
 const roundsPerBatch = 24;
 const retryDelay = () => new Promise(resolve => setTimeout(resolve, 750));
 
-export function createAssistFallbackLog(session, send = fetch, pause = retryDelay, report = reportDiagnostic) {
+export function createSettlementFallbackLog(session, send = fetch, pause = retryDelay, report = reportDiagnostic) {
   const seen = new Set(), pending = new Map();
   let running = false;
 
   async function write(field, rounds) {
+    const event = field === 'count' || field === 'pair'
+      ? 'garrison.assist.display_fallback' : 'garrison.settlement.display_fallback';
     const body = JSON.stringify({event, field, rounds, session});
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -39,9 +40,8 @@ export function createAssistFallbackLog(session, send = fetch, pause = retryDela
     running = false;
   }
 
-  return (round, seat, owner) => {
-    const field = owner === undefined ? 'count' : 'pair';
-    const value = owner === undefined ? seat : seat * 10 + owner;
+  return (round, seat, field, owner) => {
+    const value = field === 'pair' ? seat * 10 + owner : seat;
     const key = field + '/' + round + '/' + value;
     if (seen.has(key)) return;
     seen.add(key);

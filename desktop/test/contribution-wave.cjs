@@ -59,9 +59,13 @@ test('the Boss contribution wave keeps its profile and speed across the loop and
       let seed = 2407;
       Math.random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2**32);
       const draw = roundMatrixTable(document.querySelector('#rounds-host'));
-      const render = percent => draw([{id:15, round:15, phase:'end', boss:true, seat1:{damage:120, percent}, seat2:{damage:12, percent:9}}],
+      const render = percent => draw([{id:15, round:15, phase:'end', boss:true,
+        seat1:{damage:120, percent, stateLabel:'断联'}, seat2:{damage:12, percent:9}}],
         [{key:'round', label:'Round'}, {key:'seat1', label:'Player'}, {key:'seat2', label:'Teammate'}], null);
       render(91);
+      const button = document.querySelector('.beta-boss-seat[data-boss-seat="1"]');
+      const contribution = button.children[2].textContent;
+      const accessibleLabel = button.getAttribute('aria-label');
       const track = document.querySelector('.beta-contribution-track');
       track.firstElementChild.style.transition = 'none';
       const getWave = () => track.getAnimations({subtree:true}).find(a => a.animationName === 'beta-contribution-wave');
@@ -110,7 +114,7 @@ test('the Boss contribution wave keeps its profile and speed across the loop and
       render(84);
       const kept = getWave() === wave && getComputedStyle(target).maskImage === mask;
       render(100);
-      return {before, edge, after, period, kept, independent, fullHasWave:!!getWave(), depths, gaps,
+      return {before, edge, after, period, kept, independent, fullHasWave:!!getWave(), depths, gaps, contribution, accessibleLabel,
         visible:visible.length, crest:Math.max(...edgeX), mean:edgeX.reduce((a,b) => a + b, 0) / edgeX.length};
     });
     // Both samples advance 16 ms at 8 CSS px/s, modulo one complete mask tile.
@@ -118,6 +122,8 @@ test('the Boss contribution wave keeps its profile and speed across the loop and
     assert.ok(Math.abs(sample.after - sample.edge - .128) < .005, 'speed changed after wrap');
     assert.ok(sample.kept, 'a data update restarted the wave');
     assert.equal(sample.fullHasWave, false);
+    assert.equal(sample.contribution, '贡献 91%');
+    assert.doesNotMatch(sample.accessibleLabel, /断联/);
     const painted = [];
     for (const share of [25, 91, 98]) painted.push(await paintedDepths(page, share));
     t.diagnostic('Painted edges: ' + painted.map(p => `${p.share}% [${p.min.toFixed(1)}, ${p.max.toFixed(1)}] px, slope ${p.slope.toFixed(2)}`).join(', '));
