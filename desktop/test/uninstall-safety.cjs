@@ -31,13 +31,53 @@ test('uninstall confines deletions after an upgrade in a shared directory', {
     BREEZE_SETUP_VERSION:'4.0.0', TEMP:base, TMP:base};
   const options = {env, cwd:base, windowsHide:true, timeout:60000};
   const silent = ['/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS'];
+  const python = execFileSync(process.env.BREEZE_PYTHON || 'python', ['-c','import sys; print(sys.executable)'],
+    {...options, encoding:'utf8'}).trim();
+  const cleanupScript = path.join(base, 'cleanup-fixture.py');
+  const selectedRoot = path.join(base, 'explicit-data-removal');
+  const selectedEnv = {...env, BREEZE_TEST_UNINSTALL_ROOT:selectedRoot,
+    BREEZE_TEST_UNINSTALL_PYTHON:python, BREEZE_TEST_CLEANUP_SCRIPT:cleanupScript,
+    BREEZE_TEST_SOURCE:path.resolve(__dirname, '../..')};
+  await fs.writeFile(cleanupScript, `
+import os
+import sys
+from pathlib import Path
+
+scratch = Path(__file__).resolve().parent
+install = Path(os.environ['BREEZE_TEST_UNINSTALL_ROOT']).resolve(strict=True)
+if install != scratch / 'explicit-data-removal':
+    raise SystemExit('Unexpected fixture installation directory')
+sys.path.insert(0, os.environ['BREEZE_TEST_SOURCE'])
+from backend.app.install_maintenance import maintain
+
+maintain(sys.argv[1], install, scratch / 'fixture-bootstrap')
+`.trimStart());
   await fs.mkdir(path.join(payload, 'resources/backend/_internal/game_data'), {recursive:true});
   const stub = path.join(base, 'fixture.cs');
-  await fs.writeFile(stub, 'class Fixture { static int Main() { return 0; } }');
+  await fs.writeFile(stub, String.raw`
+using System;
+using System.Diagnostics;
+class Fixture {
+  static int Main(string[] args) {
+    if (args.Length < 2 || args[1] != "uninstall-data") return 0;
+    if (args.Length != 4 || args[3] != Environment.GetEnvironmentVariable("BREEZE_TEST_UNINSTALL_ROOT")) return 1;
+    if (Environment.GetEnvironmentVariable("BREEZE_TEST_UNINSTALL_FAIL") == "1") return 3;
+    var python = Environment.GetEnvironmentVariable("BREEZE_TEST_UNINSTALL_PYTHON");
+    var script = Environment.GetEnvironmentVariable("BREEZE_TEST_CLEANUP_SCRIPT");
+    var settings = new ProcessStartInfo(python, "\"" + script + "\" uninstall-data");
+    settings.UseShellExecute = false;
+    settings.CreateNoWindow = true;
+    using (var child = Process.Start(settings)) {
+      child.WaitForExit();
+      return child.ExitCode;
+    }
+  }
+}`);
   execFileSync(path.join(process.env.SystemRoot, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),
-    ['/nologo','/target:winexe','/out:' + launcher, stub], options);
+    ['/nologo','/target:winexe','/out:' + launcher, stub], {...options, stdio:'inherit'});
+  const runtimeLibrary = 'resources/backend/_internal/fixture-library.dll';
   const names = ['resources/backend/breeze-backend.exe', 'resources/backend/_internal/game_data/地图.txt',
-    'replacement.txt', 'race-locked.txt', 'other/owned.txt', 'identical.txt'];
+    'replacement.txt', 'race-locked.txt', 'other/owned.txt', 'identical.txt', runtimeLibrary];
   await fs.mkdir(path.join(payload,'other'));
   for (const name of names.slice(2)) await fs.writeFile(path.join(payload,name),'package');
   await fs.writeFile(path.join(payload,names[1]), 'map');
@@ -64,6 +104,16 @@ test('uninstall confines deletions after an upgrade in a shared directory', {
   const script = path.join(fixturePack,'windows.iss');
   await fs.writeFile(script,(await fs.readFile(script,'utf8')).replace('..\\..\\resources\\images\\app\\timeline.ico',
     path.resolve(pack,'../../resources/images/app/timeline.ico')));
+  const guard = path.join(fixturePack, 'uninstall-guard.iss');
+  const originalGuard = await fs.readFile(guard, 'utf8');
+  const silentChoice = '  if UninstallSilent then Exit;';
+  assert.ok(originalGuard.includes(silentChoice));
+  await fs.writeFile(guard, originalGuard.replace(silentChoice, [
+    '  if UninstallSilent then begin',
+    "    DeleteUserData := GetEnv('BREEZE_TEST_UNINSTALL_ROOT') <> '';",
+    '    Exit;',
+    '  end;',
+  ].join('\n')));
   const native = path.join(fixturePack,'uninstall-handles.iss');
   const before = await fs.readFile(native,'utf8');
   assert.ok(before.includes('  Flag := 1;'));
@@ -151,4 +201,32 @@ test('uninstall confines deletions after an upgrade in a shared directory', {
     if (late) assert.equal(await fs.readFile(path.join(target,'app/late.txt'),'utf8'), 'late arrival');
     else await assert.rejects(fs.stat(path.join(target,'app')), {code:'ENOENT'});
   }
+  execFileSync(setup, [...silent, '/DIR=' + selectedRoot], options);
+  execFileSync(python, [cleanupScript, 'update'], {...options, env:selectedEnv});
+  const selectedData = path.join(selectedRoot, 'data');
+  await fs.mkdir(path.join(selectedData, 'exports'), {recursive:true});
+  await fs.writeFile(path.join(selectedData, 'exports/report.json'), 'managed');
+  await fs.mkdir(path.join(selectedData, 'config'), {recursive:true});
+  await fs.writeFile(path.join(selectedData, 'config/settings.json'), '{"fixture":true}');
+  const outside = path.join(selectedRoot, 'external-report.json');
+  await fs.writeFile(outside, 'outside data');
+  const selectedUninstaller = path.join(selectedRoot, 'uninstall/unins000.exe');
+  const installedLibrary = path.join(selectedRoot, 'app', runtimeLibrary);
+  const cleanupLog = path.join(base, 'data-remove.log');
+  const removeArgs = [...silent, '/LOG=' + cleanupLog];
+  async function assertCleanupStopped(expected) {
+    assert.match(await fs.readFile(cleanupLog, 'utf8'), expected);
+    assert.equal(await fs.readFile(path.join(selectedData, 'exports/report.json'), 'utf8'), 'managed');
+    assert.ok((await fs.stat(selectedUninstaller)).isFile());
+    assert.ok((await fs.stat(path.join(selectedRoot, 'app', names[0]))).isFile());
+  }
+  await fs.writeFile(installedLibrary, 'changed');
+  spawnSync(selectedUninstaller, removeArgs, {...options, env:selectedEnv});
+  await assertCleanupStopped(/数据清理程序文件已被修改.*fixture-library/);
+  await fs.writeFile(installedLibrary, 'package');
+  spawnSync(selectedUninstaller, removeArgs, {...options, env:{...selectedEnv, BREEZE_TEST_UNINSTALL_FAIL:'1'}});
+  await assertCleanupStopped(/工具包数据清理未完成.*3/);
+  execFileSync(selectedUninstaller, removeArgs, {...options, env:selectedEnv});
+  await assert.rejects(fs.stat(selectedData), {code:'ENOENT'});
+  assert.equal(await fs.readFile(outside, 'utf8'), 'outside data');
 });

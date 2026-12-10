@@ -6,6 +6,7 @@ var
   Rows, Folders, Receipts, Kept: TStringList;
   Ancestors, UninstallerParents, FolderHandles: TPins;
   ManifestHandle, InventoryHandle: THandle;
+  DeleteUserData: Boolean;
 
 function ShortcutPath: String;
 begin
@@ -229,6 +230,46 @@ begin
   SetArrayLength(FolderHandles, Folders.Count);
 end;
 
+function ChooseUninstallData: Boolean;
+var
+  Form: TSetupForm;
+  Details: TNewStaticText;
+  Choice: TNewCheckBox;
+  ContinueButton, CancelButton: TNewButton;
+begin
+  Result := True;
+  if UninstallSilent then Exit;
+  Form := CreateCustomForm(ScaleX(470), ScaleY(165), False, False);
+  try
+    Form.Caption := '卸载微风的工具包';
+    Details := TNewStaticText.Create(Form);
+    Details.Parent := Form;
+    Details.AutoSize := False;
+    Details.WordWrap := True;
+    Details.SetBounds(ScaleX(16), ScaleY(16), Form.ClientWidth - ScaleX(32), ScaleY(52));
+    Details.Caption := '默认保留设置、战报、草稿和素材，供重新安装后继续使用。勾选后会删除工具包管理的数据，包括已登记的迁移目录和工具包管理的导出文件。';
+    Choice := TNewCheckBox.Create(Form);
+    Choice.Parent := Form;
+    Choice.SetBounds(ScaleX(16), ScaleY(72), Form.ClientWidth - ScaleX(32), ScaleY(24));
+    Choice.Caption := '同时删除工具包数据';
+    Choice.Checked := False;
+    ContinueButton := TNewButton.Create(Form);
+    ContinueButton.Parent := Form;
+    ContinueButton.Caption := '继续卸载';
+    ContinueButton.SetBounds(Form.ClientWidth - ScaleX(192), Form.ClientHeight - ScaleY(42), ScaleX(82), ScaleY(26));
+    ContinueButton.ModalResult := mrOk;
+    ContinueButton.Default := True;
+    CancelButton := TNewButton.Create(Form);
+    CancelButton.Parent := Form;
+    CancelButton.Caption := '取消';
+    CancelButton.SetBounds(Form.ClientWidth - ScaleX(98), Form.ClientHeight - ScaleY(42), ScaleX(82), ScaleY(26));
+    CancelButton.ModalResult := mrCancel;
+    CancelButton.Cancel := True;
+    Result := Form.ShowModal = mrOk;
+    DeleteUserData := Result and Choice.Checked;
+  finally Form.Free; end;
+end;
+
 function InitializeUninstall: Boolean;
 begin
   Rows := TStringList.Create;
@@ -238,7 +279,7 @@ begin
   Result := False;
   try
     PrepareUninstall;
-    Result := True;
+    Result := ChooseUninstallData;
   except
     Log(GetExceptionMessage);
     SuppressibleMsgBox('已停止卸载。' + #13#10 + GetExceptionMessage, mbError, MB_OK, IDOK);
@@ -271,6 +312,112 @@ begin
   except Retain(GetExceptionMessage); end;
 end;
 
+function MaintenanceCode(const Path: String): Boolean;
+var Ext: String;
+begin
+  Ext := Lowercase(ExtractFileExt(Path));
+  Result := (Ext = '.exe') or (Ext = '.dll') or (Ext = '.pyd') or
+    (Ext = '.py') or (Ext = '.pyc') or (Ext = '.pyo') or (Ext = '.pth') or
+    (Ext = '.zip') or (Ext = '.pyz') or (Ext = '.manifest');
+end;
+
+procedure CheckMaintenanceDirectory(const Folder: String; Files: TStringList);
+var Search: TFindRec;
+    Path: String;
+begin
+  if not FindFirst(AddBackslash(Folder) + '*', Search) then
+    RaiseException('无法核对数据清理程序目录：' + Folder);
+  try
+    repeat
+      if (Search.Name <> '.') and (Search.Name <> '..') then begin
+        Path := AddBackslash(Folder) + Search.Name;
+        if (((Search.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and (Folders.IndexOf(Path) < 0)) or
+          (((Search.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and (Files.IndexOf(Path) < 0)) then
+          RaiseException('数据清理程序目录包含未登记项目：' + Path);
+      end;
+    until not FindNext(Search);
+  finally FindClose(Search); end;
+end;
+
+procedure PinMaintenanceRuntime(const ProgramPath: String; var Handles: TPins);
+var
+  I, Parent, N: Integer;
+  Folder, Prefix, Path, Id: String;
+  Files: TStringList;
+  HasProgram: Boolean;
+  Stream: THandleStream;
+begin
+  Folder := ExtractFileDir(ProgramPath);
+  Prefix := AddBackslash(Folder);
+  Files := TStringList.Create;
+  Files.Sorted := True;
+  HasProgram := False;
+  try
+    for I := 0 to Rows.Count - 1 do begin
+      Path := Copy(Rows[I], 66, Length(Rows[I]));
+      if not SameText(Copy(Path, 1, Length(Prefix)), Prefix) then Continue;
+      Files.Add(Path);
+      if not MaintenanceCode(Path) then Continue;
+      if SamePath(ProgramPath, Path) then HasProgram := True;
+      Parent := Folders.IndexOf(ExtractFileDir(Path));
+      if (Parent < 0) or (FolderHandles[Parent] = 0) then
+        RaiseException('无法确认数据清理程序目录：' + ExtractFileDir(Path));
+      N := GetArrayLength(Handles);
+      SetArrayLength(Handles, N + 1);
+      Handles[N] := OpenChecked(Path, False, ReadFileAccess, ShareRead, Id, False);
+      if Id <> Receipts[Folders.Count + I] then RaiseException('数据清理程序文件已被替换：' + Path);
+      Stream := THandleStream.Create(Handles[N]);
+      try
+        if not SameText(GetSHA256OfStream(Stream), Copy(Rows[I], 1, 64)) then
+          RaiseException('数据清理程序文件已被修改：' + Path);
+      finally Stream.Free; end;
+    end;
+    if not HasProgram then RaiseException('安装清单缺少数据清理程序。');
+    for I := 0 to Folders.Count - 1 do
+      if SamePath(Folder, Folders[I]) or SameText(Copy(Folders[I], 1, Length(Prefix)), Prefix) then begin
+        if FolderHandles[I] = 0 then RaiseException('无法确认数据清理程序目录：' + Folders[I]);
+        CheckMaintenanceDirectory(Folders[I], Files);
+      end;
+  finally Files.Free; end;
+end;
+
+procedure CleanOwnedData;
+var
+  Code: Integer;
+  Root, ProgramPath, Data, Id, Reason: String;
+  DataHandle: THandle;
+  RuntimeHandles: TPins;
+begin
+  if not DeleteUserData then Exit;
+  Root := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  ProgramPath := PayloadRoot + '\resources\backend\breeze-backend.exe';
+  Data := Root + '\data';
+  DataHandle := 0;
+  try
+    PinMaintenanceRuntime(ProgramPath, RuntimeHandles);
+    DataHandle := OpenChecked(Data, True, ReadDirectory or DeleteAccess, ShareRead, Id, True);
+    if not ExecAndLogOutput(ProgramPath, '--install-maintenance uninstall-data --install-root "' + Root + '"',
+      ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code, nil) then
+      RaiseException(Format('无法启动数据清理程序（Windows %d）：%s', [Code, SysErrorMessage(Code)]));
+    if Code <> 0 then begin
+      case Code of
+        2: Reason := '数据归属或维护记录无法核对。';
+        3: Reason := '数据目录正在使用，请关闭工具包后重试。';
+        4: Reason := '无法读写工具包数据，请检查文件权限后重试。';
+        else Reason := '数据清理程序异常退出。';
+      end;
+      RaiseException(Format('工具包数据清理未完成（退出码 %d）。%s', [Code, Reason]));
+    end;
+    try
+      if DataHandle = 0 then DataHandle := OpenChecked(Data, True, ReadDirectory or DeleteAccess, ShareRead, Id, True);
+      if DataHandle <> 0 then begin
+        DisposeFile(Data + '\.breeze-data-owner.lock', GetSHA256OfString(#0), '');
+        DeleteOpened(DataHandle, Data);
+      end;
+    except Retain(GetExceptionMessage); end;
+  finally ReleaseObject(DataHandle); ReleasePins(RuntimeHandles); end;
+end;
+
 procedure CleanOwnedFiles;
 var
   I, Parent: Integer;
@@ -281,6 +428,14 @@ begin
     Parent := Folders.IndexOf(ExtractFileDir(Folders[I]));
     if FolderHandles[Parent] <> 0 then
       try FolderHandles[I] := OpenFolder(I, False, Receipts[I]); except Retain(GetExceptionMessage); end;
+  end;
+  try
+    CleanOwnedData;
+  except
+    Log('卸载中止，数据清理未完成：' + GetExceptionMessage);
+    SuppressibleMsgBox('卸载已停止，程序文件仍可用于重试。' + #13#10 +
+      GetExceptionMessage, mbError, MB_OK, IDOK);
+    Abort;
   end;
   for I := 0 to Rows.Count - 1 do begin
     Path := Copy(Rows[I], 66, Length(Rows[I]));

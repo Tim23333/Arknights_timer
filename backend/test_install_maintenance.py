@@ -80,6 +80,72 @@ class InstallerMaintenanceTests(unittest.TestCase):
         self.assertTrue((self.data / 'garrison' / 'report').exists())
         self.assertTrue((other / 'exports' / 'important').exists())
 
+    def test_uninstall_cleans_only_registered_managed_data_including_resources(self) -> None:
+        external = self.migrated()
+        self.apply('update', True)
+        for root in (self.data, external):
+            put(root / 'exports' / 'report.json')
+            put(root / 'resource_versions' / 'activation.json')
+            put(root / 'unmanaged.txt')
+        legacy = self.install / 'custom_options.json'
+        put(legacy)
+        outside = self.root / 'Documents' / 'export.json'
+        put(outside)
+
+        self.apply('uninstall-data')
+
+        for root in (self.data, external):
+            self.assertFalse((root / 'exports').exists())
+            self.assertFalse((root / 'resource_versions').exists())
+            self.assertTrue((root / 'unmanaged.txt').exists())
+        self.assertTrue(legacy.is_file())
+        self.assertTrue(outside.is_file())
+
+    def test_uninstall_without_registration_leaves_user_data_intact(self) -> None:
+        saved = self.data / 'exports' / 'report.json'
+        put(saved)
+        with self.assertRaisesRegex(ValueError, '数据归属'):
+            self.apply('uninstall-data')
+        self.assertTrue(saved.is_file())
+
+    def test_uninstall_never_writes_to_a_shared_owner_lock(self) -> None:
+        self.apply('update')
+        lock = self.data / '.breeze-data-owner.lock'
+        lock.unlink()
+        unrelated = self.root / 'unrelated.txt'
+        put(unrelated, b'')
+        os.link(unrelated, lock)
+        saved = self.data / 'exports' / 'report.json'
+        put(saved)
+
+        with self.assertRaisesRegex(ValueError, '拥有者锁存在其他硬链接'):
+            self.apply('uninstall-data')
+
+        self.assertEqual(unrelated.read_bytes(), b'')
+        self.assertTrue(saved.is_file())
+
+    def test_uninstall_fails_closed_with_invalid_location_record(self) -> None:
+        self.apply('update')
+        saved = self.data / 'exports' / 'report.json'
+        put(saved)
+        put(self.location, b'[' * 2000)
+        with self.assertRaisesRegex(ValueError, '无法读取安装维护记录.*data-location.json'):
+            self.apply('uninstall-data')
+        self.assertTrue(saved.is_file())
+
+    def test_uninstall_retry_also_cleans_managed_data_written_after_prior_commit(self) -> None:
+        self.apply('update')
+        put(self.data / 'exports' / 'old-report.json')
+        with patch('backend.app.install_maintenance.shutil.rmtree', side_effect=OSError('busy')):
+            with self.assertRaises(OSError):
+                self.apply('uninstall-data')
+        put(self.data / 'exports' / 'new-report.json')
+
+        self.apply('uninstall-data')
+
+        self.assertFalse((self.data / 'exports').exists())
+        self.assertEqual(list(self.data.glob('.breeze-reset-*')), [])
+
     def test_busy_root_stops_before_reset(self):
         external = self.migrated()
         put(self.data / 'garrison' / 'report')

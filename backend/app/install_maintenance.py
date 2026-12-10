@@ -13,22 +13,22 @@ from uuid import uuid4
 
 from .resource_control.lifecycle import DataRootBusy, DataRootOwner
 from .storage.install_ownership import (
-    LOCATION, MANAGED, PROFILE, check_shared_readonly, check_tree, data_chain, directory_field, identifier, local_directory,
-    ordinary, read_record, write_record,
+    ALL_STORES, LOCATION, MANAGED, PROFILE, check_shared_readonly, check_tree,
+    data_chain, directory_field, identifier, local_directory, ordinary, read_record, write_record,
 )
 from .storage.preference_migration import migrate_legacy_preferences
 
 LEGACY_FILES = ('custom_options.json', 'enemy_adb_config.json')
 RESET_JOURNAL = 'install-reset.json'
 INSTALL_RECEIPT = 'installation.json'
-MODES = ('update', 'prepare-reset', 'reset')
+MODES = ('update', 'prepare-reset', 'reset', 'uninstall-data')
 PRODUCT_ID = '72071201-7851-4EE4-964B-CB19BAEA997F'
 
 
-def _members(root: Path, install: Path, default: Path) -> tuple[str, ...]:
+def _members(root: Path, install: Path, default: Path, *, uninstall: bool = False) -> tuple[str, ...]:
     if root == install:
-        return LEGACY_FILES
-    return tuple(name for name in MANAGED if root == default or name != PROFILE)
+        return () if uninstall else LEGACY_FILES
+    return tuple(name for name in (ALL_STORES if uninstall else MANAGED) if root == default or name != PROFILE)
 
 
 def _check_member(path: Path, directory: bool) -> bool:
@@ -39,6 +39,13 @@ def _check_member(path: Path, directory: bool) -> bool:
     else:
         check_shared_readonly(path)
     return True
+
+
+def _lock_root(ownership: ExitStack, root: Path) -> None:
+    lock = root / '.breeze-data-owner.lock'
+    if ordinary(lock, directory=False) and lock.lstat().st_nlink != 1:
+        raise ValueError(f'数据目录拥有者锁存在其他硬链接：{lock}')
+    ownership.enter_context(DataRootOwner(root))
 
 
 def _check_stage(root: Path, stage: Path, allowed: tuple[str, ...], install: Path) -> bool:
@@ -71,13 +78,14 @@ def _recover(record: dict, journal: Path, roots: tuple[Path, ...], install: Path
     # of deletion paths from the journal is executed.
     token = identifier(record.get('id'))
     phase = record.get('phase')
+    uninstall = record.get('uninstall', False)
     if (record.get('install') != str(install) or record.get('current') != str(roots[0])
-            or phase not in ('staging', 'committed')):
+            or phase not in ('staging', 'committed') or type(uninstall) is not bool):
         raise ValueError(f'安装维护恢复记录与当前数据目录不匹配：{journal}')
     stages = []
     for root in (*roots, install):
         stage = root / ('.breeze-reset-' + token)
-        if _check_stage(root, stage, _members(root, install, roots[-1]), install):
+        if _check_stage(root, stage, _members(root, install, roots[-1], uninstall=uninstall), install):
             stages.append(stage)
     if phase == 'staging':
         for stage in stages:
@@ -97,14 +105,15 @@ def _recover(record: dict, journal: Path, roots: tuple[Path, ...], install: Path
     return phase == 'committed'
 
 
-def _reset(roots: tuple[Path, ...], install: Path, journal: Path, *, preflight: bool = False) -> None:
+def _reset(roots: tuple[Path, ...], install: Path, journal: Path, *,
+           preflight: bool = False, uninstall: bool = False) -> None:
     token = str(uuid4())
     moves = []
     for root in (*roots, install):
         stage = root / ('.breeze-reset-' + token)
         if os.path.lexists(stage):
             raise FileExistsError(stage)
-        for name in _members(root, install, roots[-1]):
+        for name in _members(root, install, roots[-1], uninstall=uninstall):
             source = root / name
             if _check_member(source, root != install):
                 moves.append((source, stage))
@@ -112,6 +121,8 @@ def _reset(roots: tuple[Path, ...], install: Path, journal: Path, *, preflight: 
         return
     record = {'schema': 1, 'id': token, 'phase': 'staging',
               'install': str(install), 'current': str(roots[0])}
+    if uninstall:
+        record['uninstall'] = True
     write_record(journal, record)
     try:
         for source, stage in moves:
@@ -138,11 +149,12 @@ def maintain(mode: str, install: Path, bootstrap: Path, *, legacy: bool = False)
     location = bootstrap / LOCATION
     journal = bootstrap / RESET_JOURNAL
     with ExitStack() as ownership:
-        ordinary(bootstrap / '.breeze-data-owner.lock', directory=False)
-        ownership.enter_context(DataRootOwner(bootstrap))
+        _lock_root(ownership, bootstrap)
         receipt = bootstrap / INSTALL_RECEIPT
         complete = ordinary(receipt, directory=False)
         previous = read_record(receipt) if complete else {}
+        if mode == 'uninstall-data' and not complete:
+            raise ValueError('无法核对卸载的数据归属，请恢复安装登记')
         if complete and directory_field(previous, 'install') != install:
             raise ValueError('当前用户的工具包数据属于另一个安装目录')
         installed = ordinary(location, directory=False)
@@ -172,10 +184,9 @@ def maintain(mode: str, install: Path, bootstrap: Path, *, legacy: bool = False)
                 raise ValueError('外置数据目录与程序目录相互嵌套')
         # Lock the same roots the Electron sidecar and migration verifier use.
         for root in sorted(roots):
-            ordinary(root / '.breeze-data-owner.lock', directory=False)
-            ownership.enter_context(DataRootOwner(root))
+            _lock_root(ownership, root)
         if ordinary(journal, directory=False):
-            if _recover(read_record(journal), journal, roots, install):
+            if _recover(read_record(journal), journal, roots, install) and mode != 'uninstall-data':
                 return
         if mode == 'update':
             needs_import = previous.get('legacyPreferencesPending') is True
@@ -187,11 +198,11 @@ def maintain(mode: str, install: Path, bootstrap: Path, *, legacy: bool = False)
                 write_record(receipt, {'schema': 1, 'install': str(install)})
             return
         if state.get('pending') is not None:
-            raise ValueError('存在待完成的数据目录迁移，请先完成迁移再完全覆盖')
+            raise ValueError('存在待完成的数据目录迁移，请先完成迁移再清理数据')
         # Save the independent pointer before detaching the old Chromium profile.
         if not installed:
             write_record(location, state)
-        _reset(roots, install, journal, preflight=mode == 'prepare-reset')
+        _reset(roots, install, journal, preflight=mode == 'prepare-reset', uninstall=mode == 'uninstall-data')
         if mode == 'prepare-reset' and legacy and not complete:
             # If Setup is interrupted before publication, a subsequent update
             # must still be able to import the original HKCU/JSON preferences.
@@ -245,19 +256,19 @@ def main(argv: list[str]) -> int:
         expected = local_directory(install / 'app' / 'resources' / 'backend') / 'breeze-backend.exe'
         if not ordinary(expected, directory=False) or expected != Path(sys.executable):
             raise ValueError('安装目录与正在运行的后台程序不匹配')
-        if (args.legacy or args.mode == 'reset') and not _registered_root(install):
+        if (args.legacy or args.mode in ('reset', 'uninstall-data')) and not _registered_root(install):
             raise ValueError('安装登记与本次维护目录不匹配')
         if args.legacy and not (ordinary(install / '微风的工具包.exe', directory=False)
                                and ordinary(local_directory(install / 'resources' / 'backend')
                                             / 'breeze-backend.exe', directory=False)):
             raise ValueError('旧版安装与程序文件不匹配')
-        if args.mode == 'reset' and not _published_marker(install):
-            raise ValueError('新版布局尚未发布，无法提交完全覆盖')
+        if args.mode in ('reset', 'uninstall-data') and not _published_marker(install):
+            raise ValueError('新版布局尚未发布，无法提交数据清理')
         base = os.environ.get('LOCALAPPDATA', '')
         maintain(args.mode, args.install_root, local_directory(base) / 'BreezeToolkit' / 'bootstrap',
                  legacy=args.legacy)
     except (ValueError, OSError, DataRootBusy) as error:
-        print(f'安装维护失败：{error}', file=sys.stderr)
+        print(f'安装维护失败（{args.mode}）：{error}', file=sys.stderr)
         if isinstance(error, DataRootBusy):
             return 3
         return 4 if isinstance(error, OSError) else 2

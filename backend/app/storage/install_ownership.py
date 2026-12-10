@@ -12,6 +12,7 @@ from .registry_generated import STORES
 
 LOCATION = 'data-location.json'
 PROFILE = STORES['desktop_profile']['relativePath']
+ALL_STORES = tuple(store['relativePath'] for store in STORES.values())
 MANAGED = tuple(store['relativePath'] for store in STORES.values()
                 if store['category'] != 'installed-resource')
 EXTERNAL_NAME = '微风的工具包数据'
@@ -48,7 +49,10 @@ def read_record(path: Path) -> dict:
         raw = stream.read(32769)
     if len(raw) > 32768:
         raise ValueError(f'安装维护记录过大：{path}')
-    value = json.loads(raw)
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f'无法读取安装维护记录：{path}') from error
     if not isinstance(value, dict) or type(value.get('schema')) is not int or value['schema'] != 1:
         raise ValueError(f'无法识别安装维护记录：{path}')
     return value
@@ -125,4 +129,4 @@ def check_tree(path: Path) -> None:
 def check_shared_readonly(path: Path) -> None:
     entry = path.lstat()
     if (entry.st_nlink > 1 and getattr(entry, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_READONLY):
-        raise ValueError(f'只读文件有其他硬链接，请先解除共享再完全覆盖：{path}')
+        raise ValueError(f'只读文件有其他硬链接，请先解除共享再清理数据：{path}')
