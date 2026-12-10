@@ -47,13 +47,18 @@ export async function loadWorkbenchToggles() {
 }
 
 export function bindWorkbenchToggle(control, name) {
-  control.checked = values[name] ?? toggles[name][3];
-  return () => {
-    const checked = control.checked;
-    values[name] = checked;
-    saves = saves.then(() => send({[name]:checked}, false)).catch(error => {
-      void reportDiagnostic('ui.preference_unavailable', error);
-    });
-    return saves;
-  };
+  control.checked = workbenchToggle(name);
+  return () => saveWorkbenchToggle(name, control.checked);
+}
+
+export function workbenchToggle(name) {
+  return values[name] ?? toggles[name][3];
+}
+
+export function saveWorkbenchToggle(name, checked) {
+  values[name] = checked;
+  saves = saves.then(() => send({[name]:checked}, false)).catch(error => {
+    void reportDiagnostic('ui.preference_unavailable', error);
+  });
+  return saves;
 }

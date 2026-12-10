@@ -1,6 +1,16 @@
 import {bindContentDialog} from '../../shared/components/confirmDialog.mjs';
-import {bindWorkbenchToggle} from '../../shared/components/workbenchToggles.mjs';
+import {saveWorkbenchToggle, workbenchToggle} from '../../shared/components/workbenchToggles.mjs';
 import {preference, reportDiagnostic} from '../../shared/api/diagnostics.mjs';
+import {createAnnouncementTicker} from './announcementTicker.mjs';
+
+const tickerMarker = /^<!-- workbench-ticker -->[ \t]*\r?$/m;
+
+function announcementTickerText(source, renderMarkdown) {
+  if (typeof source !== 'string') return '';
+  const marker = tickerMarker.exec(source);
+  const nextLine = marker && source.slice(marker.index + marker[0].length).trimStart().split(/\r?\n/,1)[0];
+  return nextLine && !nextLine.startsWith('#') ? renderMarkdown(nextLine).textContent : '';
+}
 
 function splitChapters(content) {
   const chapters = [];
@@ -15,8 +25,9 @@ function splitChapters(content) {
   return chapters;
 }
 
-export function createAnnouncementDialog(dialog, renderMarkdown, startupSetting) {
+export function createAnnouncementDialog(dialog, renderMarkdown) {
   const modal = bindContentDialog(dialog);
+  const updateTicker = createAnnouncementTicker(dialog.querySelector('.announcement-ticker'));
   const sidebar = dialog.querySelector('.announcement-sidebar');
   const nav = dialog.querySelector('.announcement-nav');
   const picker = dialog.querySelector('.announcement-picker');
@@ -28,21 +39,26 @@ export function createAnnouncementDialog(dialog, renderMarkdown, startupSetting)
     reader.toggleAttribute('data-more', Boolean(entry.rootBounds?.height && !entry.isIntersecting));
   }, {root:reader});
   dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    updateTicker('');
     scrollCue.disconnect();
     reader.removeAttribute('data-more');
   });
   const skip = dialog.querySelector('[data-announcement-skip]');
-  const save = bindWorkbenchToggle(startupSetting, 'showStartupAnnouncement');
-  startupSetting.addEventListener('change', save);
-  const skipKey = 'breeze.announcement.dismissed-content';
+  const skipKey = 'breeze.announcement.dismissed-release';
+  const legacyKey = 'breeze.announcement.dismissed-content';
+  const migrationKey = 'breeze.announcement.startup-preference-migrated';
   const readSkip = () => preference(() => localStorage.getItem(skipKey), null);
-  let digest;
+  const startupMigrated = () => preference(() => localStorage.getItem(migrationKey) === '1', false);
+  let release;
   skip.addEventListener('change', () => {
-    if (!digest) return;
-    preference(() => {
-      if (skip.checked) localStorage.setItem(skipKey, digest);
-      else if (readSkip() === digest) localStorage.removeItem(skipKey);
-    });
+    if (!release) return;
+    const saved = preference(() => {
+      if (skip.checked) localStorage.setItem(skipKey, release);
+      else if (readSkip() === release) localStorage.removeItem(skipKey);
+      return true;
+    }, false);
+    if (!saved) skip.checked = readSkip() === release;
   });
   let chapters = [];
   let content;
@@ -69,11 +85,29 @@ export function createAnnouncementDialog(dialog, renderMarkdown, startupSetting)
     return Array.from(new Uint8Array(result), byte => byte.toString(16).padStart(2,'0')).join('');
   }
 
+  async function releaseIdentity({markdown, version}) {
+    if (!markdown?.trim()) return null;
+    const id = typeof version === 'string' && version.trim() ? `version:${version.trim().replace(/^v/i, '')}`
+      : `content:${await contentDigest(markdown)}`;
+    const legacy = preference(() => localStorage.getItem(legacyKey), null);
+    const startupDisabled = !workbenchToggle('showStartupAnnouncement') && !startupMigrated();
+    if (!startupDisabled && !legacy) return id;
+    const dismissed = startupDisabled || legacy === await contentDigest(markdown);
+    const migrated = preference(() => {
+      if (dismissed) localStorage.setItem(skipKey, id);
+      localStorage.removeItem(legacyKey);
+      if (startupDisabled) localStorage.setItem(migrationKey, '1');
+      return true;
+    }, false);
+    if (startupDisabled && migrated) await saveWorkbenchToggle('showStartupAnnouncement', true);
+    return id;
+  }
+
   function open(source, id) {
-    digest = id;
-    skip.disabled = !digest;
-    skip.checked = Boolean(digest && readSkip() === digest);
-    content = renderMarkdown(source ?? '');
+    release = id;
+    skip.disabled = !release;
+    skip.checked = Boolean(release && readSkip() === release);
+    content = renderMarkdown(source?.replace(tickerMarker,'') ?? '');
     chapters = splitChapters(content);
     sidebar.hidden = chapters.length === 0;
     nav.replaceChildren();
@@ -98,17 +132,19 @@ export function createAnnouncementDialog(dialog, renderMarkdown, startupSetting)
     nav.scrollTop = 0;
     reader.scrollTop = 0;
     modal.open();
+    updateTicker(announcementTickerText(source,renderMarkdown));
     scrollCue.observe(readerEnd);
   }
 
-  return {async open(source) {open(source,await contentDigest(source));}, async openAtStartup(readSource) {
+  return {async open(announcement) {open(announcement.markdown,await releaseIdentity(announcement));}, async openAtStartup(readSource) {
     const key = 'breeze.announcement.startup-handled';
-    if (!startupSetting.checked || preference(() => sessionStorage.getItem(key), null)) return;
+    if (preference(() => sessionStorage.getItem(key), null)) return;
     preference(() => sessionStorage.setItem(key,'1'));
     try {
-      const source = await readSource();
-      const id = await contentDigest(source);
-      if (id && id !== readSkip() && startupSetting.checked && !dialog.ownerDocument.querySelector('dialog[open]')) open(source,id);
+      const announcement = await readSource();
+      const id = await releaseIdentity(announcement);
+      if (id && id !== readSkip() && (workbenchToggle('showStartupAnnouncement') || startupMigrated()) &&
+          !dialog.ownerDocument.querySelector('dialog[open]')) open(announcement.markdown,id);
     } catch (error) {
       void reportDiagnostic('ui.asset_unavailable',error);
     }

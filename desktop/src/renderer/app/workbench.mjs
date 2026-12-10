@@ -107,19 +107,26 @@ let policyRequest = null;
 observePageErrors(window, message => toast(message, "error"));
 const settingsDialog = byId('settings-dialog');
 const settingsModal = bindContentDialog(settingsDialog);
-const announcements = createAnnouncementDialog(byId('announcement-dialog'), markdown, byId('settings-startup-announcement'));
-const readAnnouncement = async () => window.breezeDesktop
-  ? window.breezeDesktop.dataTools('notes')
-  : (await api('/api/docs/announcements')).markdown;
+const announcements = createAnnouncementDialog(byId('announcement-dialog'), markdown);
+const desktopStatus = window.breezeDesktop?.dataTools('status').catch(error => {
+  void reportDiagnostic('ui.action_failed', error);
+  return null;
+});
+const readAnnouncement = async () => {
+  const [source, status] = await Promise.all([window.breezeDesktop
+    ? window.breezeDesktop.dataTools('notes')
+    : api('/api/docs/announcements').then(result => result.markdown),desktopStatus]);
+  return {markdown:source,version:status?.version ?? ui.data.version};
+};
 const detailDialog = byId('overlay');
 const detailModal = bindContentDialog(detailDialog, releaseDetail);
 let drawerCleanup = null;
 let desktopVersion;
 if (window.breezeDesktop) {
-  void window.breezeDesktop.dataTools('status').then(({version}) => {
-    desktopVersion = version;
+  void desktopStatus.then(status => {
+    desktopVersion = status?.version;
     renderVersion();
-  }).catch(error => reportDiagnostic('ui.action_failed', error));
+  });
   const backgrounds = createWorkspaceBackground({
     openDialog(content, onDismiss) {
       openContent('背景图片管理', content);
