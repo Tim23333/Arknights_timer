@@ -39,6 +39,7 @@ import {GARRISON_SCENE_NOTICE_KEY, isDetailReadNotice} from '../features/garriso
 import {breezePrompt, pet} from './breeze.mjs';
 import {createOperationsDrawer} from '../shared/components/operationsDrawer.mjs';
 import {createSearchIndex, normalizeSearchText} from '../shared/search/index.mjs';
+import {createFloatingNotes} from '../shared/components/floatingNote.mjs';
 
 const wordmark = document.querySelector('.brand-wordmark');
 wordmark.parentElement.style.setProperty('--wordmark-mask', `url("${wordmark.src}")`);
@@ -48,8 +49,13 @@ bindGoldFoil(wordmark.parentElement);
 await Promise.all([initializeColumnPreferences(), loadWorkbenchToggles()]);
 const presentationClient=await getPresentationClient();
 
-const byId = id => document.getElementById(id);
 const ui = {data: {}, policy: {generation: 0, fields: []}, columns: {}, precision: {}, page: "overview", detail: null, busyPolicy: false, connected: false, adbCurrent: false, garrisonCurrent: true};
+const floatingNotes = createFloatingNotes(window, {
+  onError: error => reportDiagnostic('ui.action_failed', error),
+  onReturn: () => render(),
+  onAction: event => { void handleWorkspaceClick(event); },
+});
+const byId = id => document.getElementById(id) ?? floatingNotes.find(id);
 const tables = new Map();
 const pagers = new Map();
 const policyOrder=createStaticTableColumnOrder(document.querySelector('.policy-table'),[
@@ -124,6 +130,36 @@ if (window.breezeDesktop) {
   });
   pet.onBackgroundOpen = backgrounds.open;
 }
+if (window.breezeDesktop?.workbenchZoom) {
+  const slider = byId('workbench-zoom');
+  const output = byId('workbench-zoom-value');
+  const updateLabel = () => {
+    const label = slider.value + '%';
+    output.value = label;
+    slider.setAttribute('aria-valuetext', label);
+  };
+  let committed = 100, revision = 0;
+  void window.breezeDesktop.workbenchZoom().then(percent => {
+    committed = percent;
+    slider.value = String(percent);
+    updateLabel();
+    byId('workbench-zoom-setting').hidden = false;
+  }).catch(error => reportDiagnostic('ui.preference_unavailable', error));
+  slider.addEventListener('input', updateLabel);
+  slider.addEventListener('change', async () => {
+    const request = ++revision;
+    try {
+      committed = await window.breezeDesktop.workbenchZoom(slider.valueAsNumber);
+    } catch (error) {
+      if (request === revision) {
+        slider.value = String(committed);
+        updateLabel();
+        toast('前端元素缩放比未能保存，请重试。', 'error', null, null, 'workbench-zoom');
+      }
+      void reportDiagnostic('ui.preference_unavailable', error);
+    }
+  });
+}
 let entityDetails = null;
 const detailSelection = createDetailSelection(
   target => command('detail', {...target, clientId:presentationClient}, battleScope()),
@@ -133,11 +169,13 @@ const battleFeedback = createActionFeedback((label,code,scope) =>
   toast(label,'error',null,null,'battle-feature-' + code, scope ?? TOAST_MODE.OVERVIEW));
 battleFeedback.scope = battleScope;
 const stageGlobal = createStageGlobalRenderer(byId('module-global'), {table:updateTable, policy:() => ui.policy, actionFeedback:battleFeedback,
+  getById:byId, offlineMode:() => byId('modules').hasAttribute('data-rogue-offline'), focusWorkbench:floatingNotes.focusWorkbench,
   retained:() => staleAttributeTopics.has('stage_global'), previewMode:() => ui.page === 'roguelike',
   summaryData:data => ui.page === 'roguelike' ? {stage_global:battleModuleTopic('stage_global',data),clock:battleModuleClock(data)} : data,
   online:() => modulesOnline, clockOnline:() => currentClockSample != null, request:api, openContent});
 const roguelike = createRoguelikeWorkspace(byId('page-roguelike'), {request:api});
 const garrison = createGarrisonWorkspace(document, {
+  getById: byId,
   openContent,
   visible: () => ui.page === 'garrison',
   preview: new URLSearchParams(location.search).get('preview') === '1',
@@ -395,6 +433,7 @@ function showPage(page) {
     if (detailDialog.open) detailModal.close();
   }
   ui.page = next;
+  floatingNotes.setMode(next);
   showToast.setMode(ui.page);
   void syncWorkbenchPage().catch(error => reportDiagnostic('ui.action_failed', error));
   if (battleWorkspaceVisible()) {
@@ -477,6 +516,7 @@ function releaseDetail() {
 }
 
 function openContent(title, content, detail = null) {
+  floatingNotes.focusWorkbench();
   drawerCleanup?.();
   drawerCleanup = null;
   set("drawer-title", title);
@@ -814,7 +854,11 @@ function renderDeparted(payload) {
 
 function renderCaptureControls() {
   if (!battleWorkspaceVisible()) return;
-  for (const input of document.querySelectorAll('[data-capture-field]')) {
+  const controls = new Set(document.querySelectorAll('[data-capture-field]'));
+  for (const panel of Object.values(entityPanels)) {
+    for (const input of panel.querySelectorAll('[data-capture-field]')) controls.add(input);
+  }
+  for (const input of controls) {
     const field = ui.policy.fields.find(field => field.id === input.dataset.captureField);
     input.checked = !!field?.collect;
     input.toggleAttribute('disabled',ui.busyPolicy || !field);
@@ -1516,11 +1560,33 @@ async function startLive() {
     currentClockSample = connected.has('clock') ? clock : null;
     clockPublisher?.update(relayClock, connected.has('clock'));
   };
-  const updates = createLatestUpdates(requestAnimationFrame, values => {
+  let notificationsWhileHidden = false;
+  const updates = createLatestUpdates(floatingNotes.schedule, values => {
     for (const [key, value] of Object.entries(values)) {
       if (value === null) delete ui.data[key]; else ui.data[key] = value;
     }
     const keys = new Set(Object.keys(values));
+    if (document.hidden) {
+      notificationsWhileHidden ||= keys.has('notifications');
+      if (keys.has('garrison')) ui.garrisonCurrent = connected.has('modules');
+      if (keys.has('garrison_enemies') && !connected.has('enemy-fast')) delete ui.data.garrison_enemies;
+      const open = floatingNotes.isOpen;
+      const has = (...topics) => topics.some(topic => keys.has(topic));
+      if (ui.page === 'garrison' && has('garrison','garrison_enemies','columns')) {
+        garrison.show(ui.data.columns?.enemy, ui.data.garrison, ui.garrisonCurrent, true, ui.data.garrison_enemies, open);
+      }
+      if (open('overview-enemies') && has('enemies','enemy_fast','enemy_skills_live','enemy_paths_live',
+        'columns','captureEngines','policyGeneration')) renderEntities('enemy');
+      if (open('overview-characters') && has('characters','columns','captureEngines','policyGeneration')) renderEntities('character');
+      if (open('overview-deploy') && has('deploy','stage','captureEngines')) renderDeploy();
+      if (open('overview-rng') && has('rng','captureEngines')) renderRng();
+      if (open('overview-global') && has('clock','stage_global','stage_map','stage_units','stage_enemy_preview',
+        'stage','roguelike','captureEngines','policyGeneration')) stageGlobal.draw(ui.data, keys.has('policyGeneration'));
+      if (open('roguelike-overview') && has('roguelike','stage','captureEngines','policyGeneration')) {
+        roguelike.draw(ui.data, modulesOnline, ui.policy.generation);
+      }
+      return;
+    }
     if (keys.delete('garrison_enemies')) {
       if (!connected.has('enemy-fast')) delete ui.data.garrison_enemies;
       else if (ui.page === 'garrison' && ui.garrisonCurrent && connected.has('modules')
@@ -1547,6 +1613,15 @@ async function startLive() {
   }, {sessionTopics:battleSessionTopics, onClock:publishClock, onSessionChange:clearEntityTablePaint,
     initialSession:ui.data.stage_global?.meta?.sessionId || ui.data.clock?.meta?.sessionId || null,
     initialOrder:ui.data.stage_global?.meta || ui.data.clock?.meta || null});
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    render();
+    if (notificationsWhileHidden) {
+      notificationsWhileHidden = false;
+      showNotifications();
+    }
+    updatePolicies().catch(error => toast(error.message, 'error'));
+  });
   const channels = ['clock', 'modules', ...(ui.data.enemyFastStream ? ['enemy-fast'] : [])];
   let acceptedCaptureSource = ui.data.captureEngines?.source;
   const sources = channels.map(channel => {
@@ -1697,7 +1772,7 @@ async function startLive() {
 
 for (const input of document.querySelectorAll('[data-capture-field]')) input.onchange = () => updatePolicy(input.dataset.captureField, 'collect', input.checked);
 
-document.addEventListener("click", async event => {
+async function handleWorkspaceClick(event) {
   const page = event.target.closest("[data-page]"); if (page) return requestPage(page.dataset.page);
   const tab = event.target.closest('[data-settings-view]'); if (tab) return selectSettingsView(tab.dataset.settingsView);
   const field = event.target.closest("[data-field]"); if (field) return updatePolicy(field.dataset.field, field.dataset.layer);
@@ -1713,7 +1788,8 @@ document.addEventListener("click", async event => {
   }
   if (detail) { const kind = detail.dataset.detailKind; const item = entitySnapshot(kind)?.items?.find(item => String(item.id) === detail.dataset.entity); openEntityDetails(kind,item); return; }
   const button = event.target.closest("[data-action]"); if (button) action(button.dataset.action);
-});
+}
+document.addEventListener("click", handleWorkspaceClick);
 byId("field-search").oninput = renderPolicy;
 byId("hide-departed").onchange = () => renderEntities("enemy"); byId("show-tokens").onchange = () => renderEntities("character");
 byId('departed-filter').onchange = () => renderDeparted(battleModuleTopic('enemies') || {});

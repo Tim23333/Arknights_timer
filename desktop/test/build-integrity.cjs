@@ -18,7 +18,7 @@ async function buildFixture(root,{complete=true}={}){
     'package.json','package-lock.json','desktop/package.json','plugins/breeze/package.json','plugins/breeze/plugin.json',
     storageContract,'backend/app/storage/registry_generated.py','tools/generate_storage_contract.py'])await file(root,name);
   for(const entry of ['index.html','logs.html','timeline-tool/index.html','features/garrison/mini.html',
-    ...(complete?['standby.html','enemy-mini/index.html','addressing/index.html']:[])])await file(root,'desktop/dist/renderer/'+entry,'<!doctype html><html></html>');
+    ...(complete?['standby.html','enemy-mini/index.html','addressing/index.html','floating-note/index.html','floating-note/shell.mjs']:[])])await file(root,'desktop/dist/renderer/'+entry,'<!doctype html><html></html>');
   await file(root,'desktop/dist/main/main.js');await file(root,'desktop/dist/preload/index.js');
   for(const directory of ['resources','plugins/breeze/resources']){
     await file(root,directory+'/test.png','png');
@@ -48,10 +48,17 @@ test('packaged asset trees reject unexpected leftover files and changed bytes',a
   await file(target,'obsolete.mjs','stale');await assert.rejects(compareAssetTree(source,target,new Set()),/多余|缺失|不同/);
   await fs.unlink(path.join(target,'obsolete.mjs'));await file(target,'image.png','changed');await assert.rejects(compareAssetTree(source,target,new Set()),/不同/);
 });
-test('frontend gate requires the enemy mini, addressing and standby entries as well as the original windows',async t=>{
-  const root=await fixture(t);await buildFixture(root,{complete:false});await assert.rejects(verifyFrontend(root));
-  for(const entry of ['standby.html','enemy-mini/index.html','addressing/index.html'])await file(root,'desktop/dist/renderer/'+entry,'<html></html>');
-  await recordBuild(root,await sources(root));await verifyFrontend(root);
+test('frontend gate requires the independent windows and standby entries as well as the original workbench',async t=>{
+  const root=await fixture(t);await buildFixture(root,{complete:false});
+  for(const entry of ['standby.html','enemy-mini/index.html','addressing/index.html','floating-note/index.html','floating-note/shell.mjs']){
+    await assert.rejects(verifyFrontend(root), error => error.message.endsWith('renderer/'+entry));
+    await file(root,'desktop/dist/renderer/'+entry);
+    await recordBuild(root,await sources(root));
+  }
+  await verifyFrontend(root);
+  await file(root,'desktop/dist/renderer/floating-note/shell.mjs','');
+  await recordBuild(root,await sources(root));
+  await assert.rejects(verifyFrontend(root),/入口缺失或为空：renderer\/floating-note\/shell\.mjs/);
 });
 test('a reused backend cannot pass with stale source bytes even when its old manifest still agrees',async t=>{
   const root=await fixture(t);await buildFixture(root);

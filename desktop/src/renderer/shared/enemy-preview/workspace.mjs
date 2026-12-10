@@ -43,8 +43,9 @@ function setupPanelExpansion(layout) {
 
   function inViewport(candidates) {
     if (!candidates.length) return candidates;
-    const {clientWidth,clientHeight} = doc.documentElement;
-    const captionBottom = Math.max(0,caption?.getBoundingClientRect().bottom ?? 0);
+    const viewport = layout.ownerDocument;
+    const {clientWidth,clientHeight} = viewport.documentElement;
+    const captionBottom = viewport === doc ? Math.max(0,caption?.getBoundingClientRect().bottom ?? 0) : 0;
     return candidates.filter(pane => {
       const {left,top,right,bottom,width,height} = pane.getBoundingClientRect();
       return width > 0 && height > 0 && right > 0 && left < clientWidth && bottom > captionBottom && top < clientHeight;
@@ -105,7 +106,7 @@ function setupPanelExpansion(layout) {
     stopMotion();
     fade?.cancel();
     const moving = next ?? expanded;
-    if (!animate || next === expanded || reduced.matches || !doc.startViewTransition) {
+    if (!animate || next === expanded || reduced.matches || !doc.startViewTransition || layout.ownerDocument !== doc) {
       apply(next,trigger);
       if (animate && moving) {
         fade = layout.animate([{opacity:.8},{opacity:1}],{
@@ -164,6 +165,11 @@ function setupPanelExpansion(layout) {
 
   const visibility = new MutationObserver(() => {
     if (requested?.pane.hidden || expanded?.pane.hidden) show(null);
+  });
+  layout.closest('details.index-note')?.addEventListener('breeze-note-document-changed', () => {
+    stopMotion();
+    fade?.cancel();
+    if (requested || expanded) apply(requested);
   });
   for (const control of controls) {
     const {pane,button} = control;

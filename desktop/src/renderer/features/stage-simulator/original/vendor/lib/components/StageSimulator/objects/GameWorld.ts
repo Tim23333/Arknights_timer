@@ -26,9 +26,10 @@ export class GameWorld {
 	gameManager!: GameManager;
 	map!: GameMap;
 
-	private readonly windowTarget: Window;
-	private readonly documentTarget: Document;
+	private windowTarget: Window;
+	private documentTarget: Document;
 	private renderFrame: ((timestamp?: number) => void) | null = null;
+	private frameId = 0;
 	private hideRollOverMeshHandler: () => void = () => undefined;
 	private renderLoopRequested = false;
 	private disposed = false;
@@ -39,8 +40,8 @@ export class GameWorld {
 		options: GameWorldOptions = {}
 	) {
 		this.canvas = canvas;
-		this.windowTarget = options.windowTarget ?? window;
-		this.documentTarget = options.documentTarget ?? document;
+		this.documentTarget = options.documentTarget ?? canvas.ownerDocument;
+		this.windowTarget = options.windowTarget ?? this.documentTarget.defaultView ?? window;
 
 		const rect = canvas.getBoundingClientRect();
 		const aspect = rect.width / rect.height;
@@ -100,14 +101,12 @@ export class GameWorld {
 		if (this.disposed) return;
 		this.renderFrame = renderFrame;
 		this.renderLoopRequested = true;
-		if (this.isDocumentHidden()) return;
-		this.timer.reset();
-		this.renderer.setAnimationLoop(renderFrame);
+		this.onVisibilityChange();
 	}
 
 	stop() {
 		this.renderLoopRequested = false;
-		this.renderer.setAnimationLoop(null);
+		this.cancelFrame();
 	}
 
 	get isRenderActive() {
@@ -145,12 +144,45 @@ export class GameWorld {
 
 	onVisibilityChange() {
 		if (this.isDocumentHidden()) {
-			this.renderer.setAnimationLoop(null);
+			this.cancelFrame();
 			return;
 		}
-		if (!this.renderLoopRequested || !this.renderFrame) return;
+		if (!this.renderLoopRequested || !this.renderFrame || this.frameId) return;
 		this.timer.reset();
-		this.renderer.setAnimationLoop(this.renderFrame);
+		this.scheduleFrame();
+	}
+
+	moveViewport() {
+		const nextDocument = this.canvas.ownerDocument;
+		const nextWindow = nextDocument.defaultView;
+		if (this.disposed || !nextWindow || this.documentTarget === nextDocument) return;
+		this.cancelFrame();
+		this.windowTarget.removeEventListener('resize', this.onWindowResize);
+		this.documentTarget.removeEventListener('visibilitychange', this.onVisibilityChange);
+		this.windowTarget = nextWindow;
+		this.documentTarget = nextDocument;
+		this.windowTarget.addEventListener('resize', this.onWindowResize);
+		this.documentTarget.addEventListener('visibilitychange', this.onVisibilityChange);
+		this.renderer.setPixelRatio(Math.min(nextWindow.devicePixelRatio, 2));
+		this.onWindowResize();
+		this.onVisibilityChange();
+	}
+
+	private scheduleFrame() {
+		const view = this.windowTarget;
+		this.frameId = view.requestAnimationFrame(timestamp => {
+			this.frameId = 0;
+			if (!this.isRenderActive) return;
+			this.scheduleFrame();
+			// Three's Timer lives in the original renderer realm.
+			this.renderFrame?.(timestamp + (view.performance.timeOrigin - performance.timeOrigin));
+		});
+	}
+
+	private cancelFrame() {
+		if (!this.frameId) return;
+		this.windowTarget.cancelAnimationFrame(this.frameId);
+		this.frameId = 0;
 	}
 
 	dispose() {

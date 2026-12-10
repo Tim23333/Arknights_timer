@@ -176,10 +176,14 @@ async function initializeStagePlayback(host: HTMLElement, stage: StageData, opti
     if (inspect) watchRender(host, game);
     game.world.draw();
     const renderer = game;
-    resize = new ResizeObserver(() => {
-      if (!closed && canvas.clientWidth > 0) renderer.onWindowResize();
-    });
-    resize.observe(host);
+    function observeSize(view: Window & typeof globalThis) {
+      resize?.disconnect();
+      resize = new view.ResizeObserver(() => {
+        if (!closed && canvas.clientWidth > 0) renderer.onWindowResize();
+      });
+      resize.observe(host);
+    }
+    if (host.ownerDocument.defaultView) observeSize(host.ownerDocument.defaultView);
     const modelKeys = Object.keys(stage.models || {});
     const loaded = modelKeys.filter(key =>
       assets?.spineMap.has(key) || assets?.models.has(key) || assets?.textures.has(key)).length;
@@ -197,6 +201,13 @@ async function initializeStagePlayback(host: HTMLElement, stage: StageData, opti
       playback.disposeInteraction();
     };
     return Object.assign(playback.controls, {assetsReady, durationReady: seek.durationReady, destroy,
+      moveViewport() {
+        const next = canvas.ownerDocument.defaultView;
+        if (closed || !next) return;
+        playback.moveViewport(next);
+        renderer.world.moveViewport();
+        observeSize(next);
+      },
       manualDraft() {
         model.setPhase(runtime.stagePhaseIndex);
         return {model, obstacles:obstacleEventStore.getSnapshot()};
@@ -576,6 +587,15 @@ function playbackControls(
       },
       suspendSeek() {seekSequence++;resumeAfterSeek = false;seek.suspend();}, resumeSeek:seek.resume,
       frameAt, play, pause, reset, setTokenSelected,
+    },
+    moveViewport(next: Window) {
+      if (view === next) return;
+      if (drawId) view.cancelAnimationFrame(drawId);
+      drawId = 0;
+      lastPausedDraw = 0;
+      leftCanvas = true;
+      view = next;
+      game.hideRollOverMesh();
     },
     disposeInteraction() {
       if (drawId) view.cancelAnimationFrame(drawId);

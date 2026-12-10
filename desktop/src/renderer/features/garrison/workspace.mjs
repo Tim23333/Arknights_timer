@@ -126,9 +126,9 @@ function restorePanelState(page) {
   }, true);
 }
 
-export function createGarrisonWorkspace(document, {openContent, openDetail, notifyPreparation, notifyWarning, visible = () => true, preview = false}) {
+export function createGarrisonWorkspace(document, {getById = id => document.getElementById(id), openContent, openDetail, notifyPreparation, notifyWarning, visible = () => true, preview = false}) {
   restorePanelState(document.getElementById('page-garrison'));
-  const find = name => document.getElementById('garrison-' + name);
+  const find = name => getById('garrison-' + name);
   const scenario = find('scenario');
   const previewRound = find('preview-round');
   const make = (tag, className, text) => {
@@ -530,31 +530,38 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
       (item, col) => col.key === 'round' ? item.round : observedAttribute(previewCell(item, col.key), record));
   }
 
-  function render() {
+  function render(only = null) {
     if (!visible()) return;
     const scene = getScene();
     renderedScene = scene;
     const combat = preview ? scene.frame != null : scene.combat;
-    drawShop(scene);
-    drawHand(scene);
-    analytics.update(live, scene);
+    if (!only || only('garrison-shop')) drawShop(scene);
+    if (!only || only('garrison-hand')) drawHand(scene);
+    if (!only || only('garrison-analytics')) analytics.update(live, scene);
+    else if (analytics.miniOpen()) analytics.update(live, null, false);
 
     const lineupTitle = scene.deployedLineup ? '已部署干员' : '战备阵容';
-    set('lineup-title', lineupTitle);
-    find('lineup-table').setAttribute('aria-label', lineupTitle);
-    if (find('lineup').open) drawLineup(scene);
-    drawPreview(scene);
+    if (!only || only('garrison-lineup')) {
+      set('lineup-title', lineupTitle);
+      find('lineup-table').setAttribute('aria-label', lineupTitle);
+      if (find('lineup').open) drawLineup(scene);
+    }
+    if (!only || only('garrison-preview-panel')) drawPreview(scene);
 
-    enemyMeta.update({sourceFrame: scene.frame, latestKnownFrame: scene.latestFrame ?? scene.frame});
-    show('table-actions', Boolean(enemyColumns?.length));
-    find('enemy-table').parentElement.hidden = !combat;
-    show('battle-message', !combat);
-    show('enemy-read-failure', Boolean(scene.enemyReadFailed));
-    drawEnemies(scene);
+    if (!only || only('garrison-battle-panel')) {
+      enemyMeta.update({sourceFrame: scene.frame, latestKnownFrame: scene.latestFrame ?? scene.frame});
+      show('table-actions', Boolean(enemyColumns?.length));
+      find('enemy-table').parentElement.hidden = !combat;
+      show('battle-message', !combat);
+      show('enemy-read-failure', Boolean(scene.enemyReadFailed));
+      drawEnemies(scene);
+    }
 
-    set('map-title', combat ? '战区地图' : '战备布局');
-    if (find('map-panel').open) drawMap(scene);
-    if (find('record').open) drawRecords(scene);
+    if (!only || only('garrison-map-panel')) {
+      set('map-title', combat ? '战区地图' : '战备布局');
+      if (find('map-panel').open) drawMap(scene);
+    }
+    if ((!only || only('garrison-record')) && find('record').open) drawRecords(scene);
   }
 
   function drawLineup(scene) {
@@ -774,7 +781,7 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     updateMini(snapshot, current) {
       if (analytics?.miniOpen()) analytics.update(observedBattle(snapshot, current), null, false);
     },
-    show(columns, snapshot, current = true, visible = true, patch = null) {
+    show(columns, snapshot, current = true, visible = true, patch = null, only = null) {
       live = observedBattle(snapshot, current);
       displayedBattle = battleForDisplay(live);
       const lastBattle = displayedBattle?.lastBattle;
@@ -797,7 +804,7 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
       }
       if (!map) initialize();
       setEnemyColumns(columns);
-      render();
+      render(only);
     },
     updateEnemies(patch, visible) {
       if (preview) return;

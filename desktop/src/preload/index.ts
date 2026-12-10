@@ -1,7 +1,17 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
+type FloatingNoteState = {id:string; token:string; state:string; focus?:boolean; gestureId?:string;
+  phase?:'hidden'|'visible'|'armed'; pulse?:boolean};
+
 // The renderer can request this one user-mediated desktop operation.
 contextBridge.exposeInMainWorld('breezeDesktop', {
+  floatingNote: (action:string, value:unknown) => ipcRenderer.invoke('breeze:floating-note', action, value),
+  workbenchZoom: (percent?:number) => ipcRenderer.invoke('breeze:workbench-zoom', percent),
+  onFloatingNoteState: (callback:(state:FloatingNoteState) => void) => {
+    const listener = (_event:Electron.IpcRendererEvent, state:FloatingNoteState) => callback(state);
+    ipcRenderer.on('breeze:floating-note:state', listener);
+    return () => ipcRenderer.removeListener('breeze:floating-note:state', listener);
+  },
   enemyMini: (action:'status'|'close'|'lock'|'opacity'|'hit-area'|'detail', value?:unknown) => ipcRenderer.invoke('breeze:enemy-mini', action, value),
   onEnemyMiniInput: (callback:(input:{type:'wheel'|'contextmenu';x:number;y:number;deltaY?:number}) => void) => {
     const listener = (_event:Electron.IpcRendererEvent, input:{type:'wheel'|'contextmenu';x:number;y:number;deltaY?:number}) => callback(input);

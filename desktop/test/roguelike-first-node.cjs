@@ -13,6 +13,33 @@ test('both map followers load a first-floor focus without a current node in all 
   await service.counts();
   browser = await chromium.launch({channel:'chrome',headless:true});
   const page = await browser.newPage({viewport:{width:1280,height:900},reducedMotion:'reduce'});
+  await page.addInitScript(() => {
+    if (location.pathname !== '/') return;
+    sessionStorage.setItem('breeze.announcement.startup-handled','1');
+    const open = window.open.bind(window);
+    const children = new Map();
+    window.open = (...args) => {
+      const child = open(...args);
+      const key = new URL(args[0],location.href).searchParams.get('key');
+      if (child && key) children.set(key,child);
+      return child;
+    };
+    window.breezeDesktop = {
+      async dataTools(action) {
+        if (action === 'status') return {version:'4.0.0'};
+        if (action === 'notes') return '';
+        return {};
+      },
+      async floatingNote(action,{token}) {
+        if (action === 'dispose') {
+          children.get(token)?.close();
+          children.delete(token);
+        }
+        return true;
+      },
+      onFloatingNoteState() {return () => {};},
+    };
+  });
   const errors = [];
   const diagnostics = [];
   page.on('pageerror',error => errors.push(error.message));
@@ -179,5 +206,26 @@ test('both map followers load a first-floor focus without a current node in all 
   assert.equal(await page.locator('[data-simulator-variant]').inputValue(),'elite');
   assert.equal(await page.locator('[data-simulator-status]').textContent(),'');
   assert.equal(missingExactRequests,1);
+  const popupReady = page.waitForEvent('popup');
+  const grip = '#overview-global > summary > .floating-note-grip';
+  await page.locator(grip).press('Enter');
+  const popup = await popupReady;
+  await popup.locator('#overview-global > summary > strong').click();
+  await page.evaluate(() => {
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await popup.locator('[data-simulator-play]').click();
+  await popup.waitForFunction(() => /^0:0[1-9] \/ /.test(document.querySelector('[data-simulator-clock]').textContent));
+  const popupClosed = popup.waitForEvent('close');
+  await popup.locator(grip).dblclick().catch(error => {
+    if (!popup.isClosed()) throw error;
+  });
+  await popupClosed;
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await page.locator('[data-simulator-play]').textContent(),'播放');
   assert.deepEqual(errors,[]);
 });

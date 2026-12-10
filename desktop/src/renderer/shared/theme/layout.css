@@ -228,6 +228,21 @@ dialog.content-dialog { padding: clamp(8px, 3vw, 32px); overflow: hidden; }
 .setting-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 62px; padding: 10px 2px; border-bottom: 1px solid #e8eeee; cursor: pointer; }
 .setting-line strong, .setting-line small { display: block; }
 .setting-line strong { font-size: 11px; }
+.workbench-zoom { flex-wrap: wrap; cursor: default; }
+.workbench-zoom[hidden] { display: none; }
+.workbench-zoom-controls { display: flex; align-items: center; gap: 12px; flex: 0 1 220px; min-width: 0; }
+.workbench-zoom-controls input {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--control-selected, var(--control-ink));
+}
+.workbench-zoom-controls input:focus-visible {
+  outline: 2px solid var(--control-selected, var(--control-ink));
+  outline-offset: 3px;
+}
+.workbench-zoom-controls output { min-width: 4ch; text-align: end; font-variant-numeric: tabular-nums; }
 .setting-line small { margin-top: 4px; color: #91a1a4; font-size: 9px; line-height: 1.4; }
 .setting-line input[type="radio"] { width: 16px; height: 16px; flex: 0 0 16px; }
 .setting-line.important { margin-top: 12px; padding: 11px; border: 1px solid #c4ddd2; border-radius: 5px; background: #f1faf4; }

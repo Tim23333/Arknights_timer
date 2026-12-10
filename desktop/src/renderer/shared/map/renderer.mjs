@@ -31,7 +31,8 @@ export function createMapRenderer(host, options = {}) {
 
 function createCanvasMap(host,layers,{portrait = (_, visual) => visual?.icon, emptyGrid, interaction,
   preferPortrait = false, adaptiveDepth = false, onRealTimeChange} = {}) {
-  const doc = host.ownerDocument, win = doc.defaultView;
+  const doc = host.ownerDocument, note = host.closest('details.index-note');
+  let win = doc.defaultView;
   const root = host.attachShadow({mode:'open'});
   function add(parent,tag,className = '') {
     const element = doc.createElement(tag);
@@ -81,7 +82,7 @@ function createCanvasMap(host,layers,{portrait = (_, visual) => visual?.icon, em
     fitDirty = true;
     schedule();
   });
-  const images = createImages(win,invalidate);
+  const images = createImages(host,invalidate);
   const targets = createMapTargets(scene,tileHost,unitHost,routeHost,detail,cells,{
     interaction,onRange(key) { selectedUnit = key; updateRange(); },
   });
@@ -311,9 +312,8 @@ function createCanvasMap(host,layers,{portrait = (_, visual) => visual?.icon, em
     if (displayed) displayed = {session:displayed.session,grid:{rows:displayed.grid.rows,cols:displayed.grid.cols},
       placeholder:displayed.placeholder,depth:displayed.depth};
   }
-  const resize = new win.ResizeObserver(() => { fitDirty = true; schedule(); });
-  resize.observe(viewport);
-  const visibility = typeof win.IntersectionObserver === 'function' ? new win.IntersectionObserver(([entry]) => {
+  let resize, visibility;
+  function observeVisibility([entry]) {
     offscreen = !entry.isIntersecting;
     if (offscreen) {
       viewport.style.containIntrinsicBlockSize = sizer.style.height || '300px';
@@ -326,8 +326,31 @@ function createCanvasMap(host,layers,{portrait = (_, visual) => visual?.icon, em
       viewport.style.removeProperty('content-visibility');
       schedule();
     }
-  },{rootMargin:'64px'}) : null;
-  visibility?.observe(viewport);
+  }
+  function bindViewport() {
+    resize = new win.ResizeObserver(() => { fitDirty = true; schedule(); });
+    resize.observe(viewport);
+    visibility = typeof win.IntersectionObserver === 'function'
+      ? new win.IntersectionObserver(observeVisibility, {rootMargin:'64px'}) : null;
+    visibility?.observe(viewport);
+  }
+  function moveViewport() {
+    const next = host.ownerDocument.defaultView;
+    if (!next || next === win) return;
+    pause();
+    cancelSleep();
+    resize.disconnect();
+    visibility?.disconnect();
+    win = next;
+    offscreen = false;
+    fitDirty = true;
+    viewport.style.removeProperty('content-visibility');
+    routes?.moveViewport();
+    bindViewport();
+    schedule();
+  }
+  bindViewport();
+  note?.addEventListener('breeze-note-document-changed', moveViewport);
   depth.onchange = () => { depthOverride = depth.checked; schedule(); };
   coords.onchange = () => {
     scene.classList.toggle('hide-coords',!coords.checked);
@@ -389,6 +412,7 @@ function createCanvasMap(host,layers,{portrait = (_, visual) => visual?.icon, em
       sleep();
       resize.disconnect();
       visibility?.disconnect();
+      note?.removeEventListener('breeze-note-document-changed', moveViewport);
       images.clear();
       resetScene();
       root.replaceChildren();
@@ -411,7 +435,7 @@ function sameUnitDrawing(a,b) {
     a.icon === b.icon && a.sprite === b.sprite && a.label === b.label && a.old === b.old && a.kind === b.kind;
 }
 
-function createImages(win, invalidate) {
+function createImages(host, invalidate) {
   const entries = new Map();
   return {
     get(url,layers) {
@@ -422,7 +446,7 @@ function createImages(win, invalidate) {
           entries.get(key).image.onload = null;
           entries.delete(key);
         }
-        const image = new win.Image();
+        const image = host.ownerDocument.createElement('img');
         entry = {image,layers};
         entries.set(url,entry);
         image.referrerPolicy = 'no-referrer';

@@ -15,11 +15,11 @@ _UI_EVENTS = {
 }
 _DESKTOP_ACTIONS = {
     "UI.DESKTOP_BACKEND_FAILED": {"start", "shutdown", "exit"},
-    "UI.DESKTOP_WINDOW_FAILED": {"load", "renderer", "renderer-reload", "external", "mini", "pick-adb"},
+    "UI.DESKTOP_WINDOW_FAILED": {"load", "renderer", "renderer-reload", "external", "mini", "pick-adb", "floating-note"},
     "UI.DESKTOP_DATA_FAILED": {"open", "notes", "verify"},
     "UI.DESKTOP_DEPENDENCY_FAILED": {"npcap-detect", "npcap-install"},
     "STORAGE.MIGRATION_FAILED": {"migrate"},
-    "STORAGE.WRITE_FAILED": {"profile", "cleanup"},
+    "STORAGE.WRITE_FAILED": {"profile", "cleanup", "floating-note-position", "workbench-zoom"},
 }
 # Keep Node diagnostics bounded to public, portable error names.
 _SYSTEM_CODES = frozenset("""

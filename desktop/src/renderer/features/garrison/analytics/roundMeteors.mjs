@@ -34,10 +34,9 @@ function emissionFrames(corners, distances, shots, lag, drift, shift, lifetime) 
 
 export function createRoundMeteors(frame) {
   const doc = frame.ownerDocument;
-  const view = doc.defaultView;
-  const reduced = view.matchMedia('(prefers-reduced-motion: reduce)');
   const effects = [];
-  let visible = !view.IntersectionObserver;
+  let activeDocument, reduced, intersection;
+  let visible = false;
   let lastWidth, lastHeight;
 
   function add(className, parent = frame) {
@@ -65,7 +64,7 @@ export function createRoundMeteors(frame) {
   });
 
   function syncPlayback() {
-    const paused = !visible || frame.hidden || doc.hidden || reduced.matches;
+    const paused = !visible || frame.hidden || activeDocument.hidden || reduced.matches;
     frame.toggleAttribute('data-paused', paused);
     for (const motion of effects) {
       if (paused && motion.playState === 'running') motion.pause();
@@ -73,14 +72,25 @@ export function createRoundMeteors(frame) {
     }
   }
 
-  if (view.IntersectionObserver) {
-    new view.IntersectionObserver(([entry]) => {
+  function observeDocument(next) {
+    intersection?.disconnect();
+    intersection = undefined;
+    activeDocument?.removeEventListener('visibilitychange', syncPlayback);
+    reduced?.removeEventListener('change', syncPlayback);
+    activeDocument = next;
+    const view = next.defaultView;
+    reduced = view.matchMedia('(prefers-reduced-motion: reduce)');
+    next.addEventListener('visibilitychange', syncPlayback);
+    reduced.addEventListener('change', syncPlayback);
+    visible = !view.IntersectionObserver;
+    if (!view.IntersectionObserver) return;
+    intersection = new view.IntersectionObserver(([entry], observer) => {
+      if (observer !== intersection) return;
       visible = entry.isIntersecting;
       syncPlayback();
-    }).observe(frame);
+    });
+    intersection.observe(frame);
   }
-  doc.addEventListener('visibilitychange', syncPlayback);
-  reduced.addEventListener('change', syncPlayback);
 
   function sizeTrack(width, height) {
     const w = width - 1, h = height - 1;
@@ -141,11 +151,15 @@ export function createRoundMeteors(frame) {
   }
 
   return (width, height) => {
-    if (width > 1 && height > 1 && (width !== lastWidth || height !== lastHeight)) {
+    const documentChanged = activeDocument !== frame.ownerDocument;
+    if (documentChanged) observeDocument(frame.ownerDocument);
+    const resized = width > 1 && height > 1 && (width !== lastWidth || height !== lastHeight);
+    if (resized) {
       lastWidth = width;
       lastHeight = height;
-      sizeTrack(width, height);
     }
+    // Animation objects retain their old timeline after DOM adoption.
+    if ((documentChanged || resized) && lastWidth !== undefined) sizeTrack(lastWidth, lastHeight);
     syncPlayback();
   };
 }

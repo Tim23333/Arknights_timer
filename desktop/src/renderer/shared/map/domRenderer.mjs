@@ -26,6 +26,8 @@ export function markerAnchor(x,y,rows,cols){
 export function createDomMapRenderer(host, {portrait = (_, visual) => visual?.icon, emptyGrid, interaction,
   preferPortrait = false, deferOffscreen = false, adaptiveDepth = false, onRealTimeChange} = {}) {
   const doc=host.ownerDocument, root=host.attachShadow({mode:'open'});
+  const note=host.closest('details.index-note');
+  let view=doc.defaultView;
   const node=(tag,className,parent,text)=>{
     const element=doc.createElement(tag);element.className=className;
     if(text!==undefined)element.textContent=text;
@@ -93,13 +95,12 @@ export function createDomMapRenderer(host, {portrait = (_, visual) => visual?.ic
     if(!active)return;
     if(!adaptiveDepth){fit();return;}
     if(disposed||offscreen||fitFrame)return;
-    fitFrame=doc.defaultView.requestAnimationFrame(()=>{fitFrame=0;fit();});
+    fitFrame=view.requestAnimationFrame(()=>{fitFrame=0;fit();});
   }
-  const observer=new ResizeObserver(scheduleFit);observer.observe(viewport);
+  let observer, visibility;
   // Off-screen 3D tile faces can still consume compositor time on every clock update.
   // Keep the last painted height for scrolling and paint the latest view on return.
-  const visibility=deferOffscreen && typeof IntersectionObserver!=='undefined'
-    ? new IntersectionObserver(([entry])=>{
+  function observeVisibility([entry]) {
       if(disposed || !active || offscreen===!entry.isIntersecting)return;
       offscreen=!entry.isIntersecting;
       if(offscreen){
@@ -112,8 +113,36 @@ export function createDomMapRenderer(host, {portrait = (_, visual) => visual?.ic
         if(pending)update(pending.view,pending.session,pending.placeholderGrid);
         scheduleFit();
       }
-    },{rootMargin:'64px'}) : null;
-  visibility?.observe(viewport);
+  }
+  function bindViewport(){
+    observer=new view.ResizeObserver(scheduleFit);
+    observer.observe(viewport);
+    visibility=deferOffscreen && view.IntersectionObserver
+      ? new view.IntersectionObserver(observeVisibility,{rootMargin:'64px'}) : null;
+    visibility?.observe(viewport);
+  }
+  function moveViewport(){
+    const next=host.ownerDocument.defaultView;
+    if(!next || next===view)return;
+    if(fitFrame)view.cancelAnimationFrame(fitFrame);
+    fitFrame=0;
+    observer.disconnect();
+    visibility?.disconnect();
+    view=next;
+    offscreen=false;
+    layoutDirty=true;
+    viewport.style.removeProperty('content-visibility');
+    routeOverlay?.moveViewport();
+    bindViewport();
+    if(pendingView){
+      const pending=pendingView;
+      pendingView=null;
+      update(pending.view,pending.session,pending.placeholderGrid);
+    }
+    scheduleFit();
+  }
+  bindViewport();
+  note?.addEventListener('breeze-note-document-changed',moveViewport);
   const refit=()=>{layoutDirty=true;scheduleFit();};
   for(const link of root.querySelectorAll('link'))link.onload=refit;
   scene.addEventListener('transitionend',event=>{if(event.target===scene.firstElementChild && event.propertyName==='transform')refit();});
@@ -394,11 +423,12 @@ export function createDomMapRenderer(host, {portrait = (_, visual) => visual?.ic
         if(visibility){visibility.unobserve(viewport);visibility.observe(viewport);}
         scheduleFit();
       }else{
-        if(fitFrame)doc.defaultView.cancelAnimationFrame(fitFrame);
+        if(fitFrame)view.cancelAnimationFrame(fitFrame);
         fitFrame=0;pendingView=null;
         releaseArt();
       }
     },
     destroy(){disposed=true;observer.disconnect();visibility?.disconnect();pendingView=null;releaseArt();
-      if(fitFrame)doc.defaultView.cancelAnimationFrame(fitFrame);routeOverlay?.destroy();root.replaceChildren();}};
+      note?.removeEventListener('breeze-note-document-changed',moveViewport);
+      if(fitFrame)view.cancelAnimationFrame(fitFrame);routeOverlay?.destroy();root.replaceChildren();}};
 }

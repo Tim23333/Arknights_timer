@@ -28,7 +28,8 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
   const speed = find('speed'), progress = find('progress'), paused = find('paused');
   const hud = ['count','wave-time','cost'].map(name => find('hud-' + name));
   const layout = panel.parentElement;
-  const view = panel.ownerDocument.defaultView;
+  let view = panel.ownerDocument.defaultView;
+  const note = panel.closest('details.index-note');
   const mapPanel = panel.closest('details');
   const globalPanel = mapPanel?.parentElement.closest('details');
   const follow = find('follow');
@@ -506,10 +507,11 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
   });
   seek.addEventListener('input', () => seekTo(Number(seek.value)));
   seek.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || seek.disabled) return;
+    if (!event.isTrusted || !event.isPrimary || event.button !== 0 || seek.disabled) return;
     resumeAfterDrag = Boolean(animation);
     pause();
     dragging = true;
+    seek.setPointerCapture(event.pointerId);
   });
   const endDrag = () => {
     if (!dragging) return;
@@ -518,8 +520,18 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
     if (resumeAfterDrag) start();
     resumeAfterDrag = false;
   };
-  view.addEventListener('pointerup',endDrag);
-  view.addEventListener('pointercancel',endDrag);
+  seek.addEventListener('pointerup',endDrag);
+  seek.addEventListener('pointercancel',endDrag);
+  seek.addEventListener('lostpointercapture',endDrag);
+  function moveViewport() {
+    const next = panel.ownerDocument.defaultView;
+    if (!next || next === view) return;
+    pause();
+    dragging = resumeAfterDrag = false;
+    view = next;
+    playback?.moveViewport();
+  }
+  note?.addEventListener('breeze-note-document-changed', moveViewport);
   seek.addEventListener('keydown', event => {
     const delta = {ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[event.key];
     if (seek.disabled || delta == null) return;
@@ -647,8 +659,10 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
     mapPanel?.removeEventListener('toggle', pauseWhenClosed);
     globalPanel?.removeEventListener('toggle', pauseWhenClosed);
     panel.removeEventListener('keydown', tokenShortcut);
-    view.removeEventListener('pointerup',endDrag);
-    view.removeEventListener('pointercancel',endDrag);
+    seek.removeEventListener('pointerup',endDrag);
+    seek.removeEventListener('pointercancel',endDrag);
+    seek.removeEventListener('lostpointercapture',endDrag);
+    note?.removeEventListener('breeze-note-document-changed', moveViewport);
     loading?.abort();
     clear();
   }};

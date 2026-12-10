@@ -25,7 +25,7 @@ function hasLiveStatistics(report) {
 
 export function createGarrisonAnalytics(host, {preview = false, showHistory:showShop, onSource, strategyImage = () => ''} = {}) {
   const doc = host.ownerDocument;
-  const get = name => doc.getElementById('beta-' + name);
+  const get = name => host.querySelector('#beta-' + name) ?? doc.getElementById('beta-' + name);
   const tabs = [...host.querySelectorAll('.beta-tabs [role="tab"]')];
   const tableState = new Map();
   const desktop = doc.defaultView?.breezeDesktop;

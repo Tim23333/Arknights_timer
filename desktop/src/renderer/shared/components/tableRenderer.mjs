@@ -35,10 +35,18 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
   const lamps = showAttributeLamps && table.hasAttribute('data-grouped-lamps') ? createTableLamps(table) : null;
   // Keep every sampled value current. Only allocate pulse animations for rows
   // visible through both the table's scrollport and the document viewport.
-  const Observer = table.ownerDocument.defaultView?.IntersectionObserver;
-  const lampVisibility = Observer && table.hasAttribute('data-viewport-lamps') ? new Observer(entries => {
-    for (const entry of entries) entry.target.toggleAttribute('data-lamps-offscreen', !entry.isIntersecting);
-  }) : null;
+  const note = table.hasAttribute('data-viewport-lamps') ? table.closest('details.index-note') : null;
+  let lampVisibility;
+  function observeLamps() {
+    lampVisibility?.disconnect();
+    const Observer = table.ownerDocument.defaultView?.IntersectionObserver;
+    lampVisibility = Observer && table.hasAttribute('data-viewport-lamps') ? new Observer(entries => {
+      for (const entry of entries) entry.target.toggleAttribute('data-lamps-offscreen', !entry.isIntersecting);
+    }) : null;
+    for (const row of rows.values()) lampVisibility?.observe(row);
+  }
+  observeLamps();
+  note?.addEventListener('breeze-note-document-changed', observeLamps);
   const element = (tag, className, text) => {
     const node = table.ownerDocument.createElement(tag);
     if (className) node.className = className;
@@ -218,6 +226,8 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
     return changed || Boolean(projection);
   }
   return {update, layout, get columns() { return appliedColumns; }, get defaultColumns() { return latest?.[0] || []; }, rowFor: id => rows.get(String(id)),
-    destroy(){if(destroyed)return;destroyed=true;portraitLease?.release();portraitLease=null;lampVisibility?.disconnect();lamps?.destroy();order.destroy();setTableEmptyState(table,'');latest=null;rows.clear();},
+    destroy(){if(destroyed)return;destroyed=true;portraitLease?.release();portraitLease=null;lampVisibility?.disconnect();
+      note?.removeEventListener('breeze-note-document-changed', observeLamps);
+      lamps?.destroy();order.destroy();setTableEmptyState(table,'');latest=null;rows.clear();},
   };
 }

@@ -117,7 +117,8 @@ function number(value) {
 
 export function createRoguelikeWorkspace(root, {request}) {
   const document = root.ownerDocument;
-  const find = key => root.querySelector(`[data-rogue="${key}"]`);
+  const panel = root.querySelector('#roguelike-overview') ?? root;
+  const find = key => panel.querySelector(`[data-rogue="${key}"]`);
   const set = (key, text) => { if (find(key).textContent !== text) find(key).textContent = text; };
   const itemSection = find('item-section');
   const formation = createFormationWorkspace(find('formation'), find('operators'), () => active);
@@ -423,12 +424,12 @@ export function createRoguelikeWorkspace(root, {request}) {
   }
 
   function choose(dataset, selected) {
-    for (const button of root.querySelectorAll(`[data-rogue-${dataset}]`)) {
+    for (const button of panel.querySelectorAll(`[data-rogue-${dataset}]`)) {
       button.setAttribute('aria-pressed', String(button.getAttribute(`data-rogue-${dataset}`) === selected));
     }
   }
 
-  root.addEventListener('click', event => {
+  panel.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
     if (button === find('catalog-retry')) {

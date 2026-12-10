@@ -458,20 +458,29 @@ export function roundMatrixTable(host) {
     }
     syncMotion(bounds?.width / zoom, bounds?.height / zoom);
   };
-  const resize = new ResizeObserver(positionFrame);
+  let resize;
+  const observeFrame = () => {
+    resize?.disconnect();
+    resize = undefined;
+    positionFrame();
+    const table = framedRow?.closest('table');
+    if (!table) return;
+    const observer = new host.ownerDocument.defaultView.ResizeObserver(() => {
+      if (observer === resize) positionFrame();
+    });
+    resize = observer;
+    resize.observe(framedRow);
+    resize.observe(table);
+  };
+  host.closest('details.index-note')?.addEventListener('breeze-note-document-changed', observeFrame);
   return (rows, columns, round, reviewRound = null) => {
     currentRound = round;
     draw(rows, columns);
     const row = reviewRound == null ? host.querySelector('.beta-current-round')
       : host.querySelector(`.beta-round-disclosure[data-round="${reviewRound}"]:enabled`)?.closest('tr');
     if (row === framedRow) return;
-    resize.disconnect();
     framedRow = row;
-    positionFrame();
-    if (row) {
-      resize.observe(row);
-      resize.observe(row.closest('table'));
-    }
+    observeFrame();
   };
 }
 

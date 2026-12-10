@@ -7,7 +7,8 @@ const interpolate = (from,to,t) => ({
 });
 
 export function createRouteOverlay(grid, cols, rows) {
-  const doc = grid.ownerDocument, view = doc.defaultView;
+  const doc = grid.ownerDocument;
+  let view = doc.defaultView;
   function svg(tag,parent,attributes = {}) {
     const element = doc.createElementNS(ns,tag);
     for (const [key,value] of Object.entries(attributes)) element.setAttribute(key,String(value));
@@ -197,6 +198,16 @@ export function createRouteOverlay(grid, cols, rows) {
       view.cancelAnimationFrame(frame);
       frame = 0;
     }
+  },moveViewport() {
+    const next = grid.ownerDocument.defaultView;
+    if (!next || next === view) return;
+    const shift = next.performance.now() - view.performance.now();
+    const running = Boolean(frame);
+    view.cancelAnimationFrame(frame);
+    view = next;
+    for (const record of records.values()) if (record.start !== null) record.start += shift;
+    if (pausedAt !== null) pausedAt += shift;
+    frame = running ? view.requestAnimationFrame(tick) : 0;
   },destroy() {
     view.cancelAnimationFrame(frame);
     records.clear();

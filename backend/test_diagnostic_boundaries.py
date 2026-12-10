@@ -80,6 +80,13 @@ def test_loopback_failure_contract(log, tmp_path):
         matches = [r['record'] for r in log.snapshot()['items'] if r['record']['evt'] == 'desktop.renderer-reload']
         assert len(matches) == 1 and matches[0]['lvl'] == 'warn' and matches[0]['exc'] is None
         assert matches[0]['ctx']['systemCode'] == 'EACCES'
+        for action, code in [('floating-note', 'UI.DESKTOP_WINDOW_FAILED'),
+                             ('floating-note-position', 'STORAGE.WRITE_FAILED'),
+                             ('workbench-zoom', 'STORAGE.WRITE_FAILED')]:
+            failure = {**recovered, 'action': action, 'code': code}
+            assert post(route, failure)[0] == 200
+            record = log.snapshot()['items'][-1]['record']
+            assert record['evt'] == 'desktop.' + action and record['code'] == code
         for data, expected in [({**recovered, 'systemCode': 'private-path'}, 400),
                                ({**recovered, 'systemCode': []}, 400),
                                ({'event': 'ui.export_failed', 'systemCode': 'EIO'}, 400),({**recovered, 'action': 'private-path'}, 400),

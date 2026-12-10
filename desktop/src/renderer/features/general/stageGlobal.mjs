@@ -223,8 +223,9 @@ export function boardView(data = {}, policy = {}, projectTiles = flattenTiles, r
 
 /** Stable DOM owner: only changed text/tiles/markers mutate; raw JSON is lazy. */
 export function createStageGlobalRenderer(root, {table, policy = () => ({}), retained = () => false,
-  previewMode = () => false, summaryData = data => data, online = () => false, clockOnline = () => false, request, openContent, actionFeedback}) {
-  const doc = root.ownerDocument, find = id => doc.getElementById(id);
+  previewMode = () => false, summaryData = data => data, online = () => false, clockOnline = () => false,
+  request, openContent, actionFeedback, getById, offlineMode, focusWorkbench}) {
+  const doc = root.ownerDocument, find = getById ?? (id => doc.getElementById(id));
   const mapHost=find('global-perspective-map');
   const mapEmpty=find('global-map-empty');
   const mapRetained=find('global-map-retained');
@@ -260,12 +261,12 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
   const preview=find('enemy-preview-side') ? createEnemyPreviewWorkspace(doc, perspective, {
     request, openContent,
     visible:mapVisible,
-    openConditions:conditions.open,
+    openConditions:button => { focusWorkbench?.(); conditions.open(button); },
   }) : null;
   const suspendFoldedPreview = () => {if (!mapVisible()) preview?.suspend();};
   mapPanel.addEventListener('toggle',suspendFoldedPreview);
   mapSection?.addEventListener('toggle',suspendFoldedPreview);
-  const offlineOnly = () => previewMode() && root.closest('[data-rogue-offline]') !== null;
+  const offlineOnly = () => previewMode() && (offlineMode?.() ?? root.closest('[data-rogue-offline]') !== null);
   const set = (id,value) => { const element=find(id), text=String(value); if (element && element.textContent !== text) element.textContent=text; };
   const facts = new Map(), tileNodes = new Map(), markerNodes = new Map();
   const display = createFieldDisplay(), topicDisplay=createStageTopicDisplay();

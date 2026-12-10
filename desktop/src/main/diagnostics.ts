@@ -11,6 +11,7 @@ const actions = {
   'renderer-reload': ['UI.DESKTOP_WINDOW_FAILED', '桌面窗口已请求自动重载'],
   external: ['UI.DESKTOP_WINDOW_FAILED', '浏览器打开失败'],
   mini: ['UI.DESKTOP_WINDOW_FAILED', '独立简报操作失败'],
+  'floating-note': ['UI.DESKTOP_WINDOW_FAILED', '独立便签操作失败'],
   'pick-adb': ['UI.DESKTOP_WINDOW_FAILED', '文件选择窗口打开失败'],
   migrate: ['STORAGE.MIGRATION_FAILED', '数据目录迁移失败'],
   open: ['UI.DESKTOP_DATA_FAILED', '数据目录打开失败'],
@@ -19,6 +20,8 @@ const actions = {
   'npcap-detect': ['UI.DESKTOP_DEPENDENCY_FAILED', 'Npcap 依赖检测失败'],
   'npcap-install': ['UI.DESKTOP_DEPENDENCY_FAILED', 'Npcap 依赖安装失败'],
   profile: ['STORAGE.WRITE_FAILED', '桌面配置目录不可用'],
+  'floating-note-position': ['STORAGE.WRITE_FAILED', '独立便签位置配置不可用'],
+  'workbench-zoom': ['STORAGE.WRITE_FAILED', '前端元素缩放配置不可用'],
   cleanup: ['STORAGE.WRITE_FAILED', '启动临时文件清理失败'],
 } as const;
 

@@ -132,11 +132,17 @@ async function verifyFrontend(repoRoot) {
     verifyCatalog(path.join(repoRoot, 'resources')),
     verifyCatalog(path.join(repoRoot, 'plugins/breeze/resources')),
   ]);
-  for (const entry of ['index.html', 'logs.html', 'standby.html', 'timeline-tool/index.html', 'features/garrison/mini.html',
-    'enemy-mini/index.html','addressing/index.html']) {
-    await readFile(path.join(repoRoot, 'desktop/dist/renderer', entry));
+  for (const entry of [
+    'renderer/index.html', 'renderer/logs.html', 'renderer/standby.html', 'renderer/timeline-tool/index.html',
+    'renderer/features/garrison/mini.html', 'renderer/enemy-mini/index.html', 'renderer/addressing/index.html',
+    'renderer/floating-note/index.html', 'renderer/floating-note/shell.mjs', 'main/main.js', 'preload/index.js',
+  ]) {
+    const info = await lstat(path.join(repoRoot, 'desktop/dist', entry)).catch(error => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      return null;
+    });
+    if (!info?.isFile() || info.size === 0) throw new Error(`前端构建入口缺失或为空：${entry}`);
   }
-  for(const entry of ['main/main.js','preload/index.js'])await readFile(path.join(repoRoot,'desktop/dist',entry));
 }
 
 async function verifyPackagedFrontend(repoRoot, output) {

@@ -6,6 +6,7 @@ import './build.mjs';
 
 const require = createRequire(import.meta.url);
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const child = spawn(require('electron'), [desktop], {cwd:desktop, stdio:'inherit', windowsHide:true});
+// Launch the GUI normally so Windows does not suppress its first ShowWindow call.
+const child = spawn(require('electron'), [desktop], {cwd:desktop, stdio:'inherit'});
 child.once('error', error => { throw error; });
 child.once('exit', code => { process.exitCode = code ?? 1; });

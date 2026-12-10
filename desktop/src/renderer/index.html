@@ -17,6 +17,7 @@
   <link id="tl-confirm-dialog-style" rel="stylesheet" href="/shared/components/confirmDialog.css">
   <link rel="stylesheet" href="/shared/theme/workspace.css">
   <link rel="stylesheet" href="/shared/components/indexNote.css">
+  <link rel="stylesheet" href="/shared/components/floatingNote.css">
   <link rel="stylesheet" href="/shared/components/workspaceBackground.css">
   <script type="module" src="/app/breeze.mjs"></script>
   <script type="module" src="/app/workbench.mjs"></script>
@@ -652,6 +653,13 @@
           <label class="check"><input id="settings-startup-announcement" type="checkbox" role="switch">启动时显示公告</label>
           <label class="setting-line"><span><strong>自动检测关卡变化</strong></span><input type="checkbox" role="switch" data-setting="auto_detect_stage_change" data-key="enabled"></label>
           <label class="setting-line"><span><strong>自动寻址</strong></span><input type="checkbox" role="switch" data-setting="auto_addressing" data-key="enabled"></label>
+          <div class="setting-line workbench-zoom" id="workbench-zoom-setting" hidden>
+            <label for="workbench-zoom"><strong>前端元素缩放比</strong></label>
+            <div class="workbench-zoom-controls">
+              <input id="workbench-zoom" type="range" min="75" max="150" step="5" value="100" aria-valuetext="100%">
+              <output for="workbench-zoom" id="workbench-zoom-value">100%</output>
+            </div>
+          </div>
 
           <section class="toast-preferences" aria-labelledby="toast-preferences-title">
             <h3 class="settings-subtitle" id="toast-preferences-title">气泡式弹窗</h3>
