@@ -7,7 +7,36 @@ import pytest
 
 from tools.pc_battle import InconsistentPcFrame, NoPcBattle, UnsupportedPcLayout
 from tools.pc_garrison import PcGarrisonReader
+from tools import pc_garrison_data as forecast_data
 from tools.test_pc_domains import LayoutMemory
+
+
+def test_forecast_budget_retains_verified_rounds_and_resumes_at_deferred_branch(monkeypatch):
+    def listing(_mem, pointer, *args):
+        if pointer == 100:
+            return tuple((number, number) for number in range(1, 8))
+        if pointer == 7:
+            raise forecast_data.PcReadError('unreadable_branch')
+        return tuple((number,) for number in range(90))
+
+    monkeypatch.setattr(forecast_data, 'child', lambda *args: 4)
+    monkeypatch.setattr(forecast_data, 'list_rows', listing)
+    monkeypatch.setattr(forecast_data, '_round_plans', lambda _mem, entries, source, expected=None:
+                        [dict(round=expected, enemyId='e', count=1, actionIndex=i, source=source)
+                         for i, in entries] if expected is not None else [])
+    monkeypatch.setattr(forecast_data, 'model', lambda *_: 0)
+    monkeypatch.setattr(forecast_data, 'optional_issue', lambda *_: None)
+    mem = SimpleNamespace(pointer=lambda address: 100 if address == 28 else 0)
+    first = forecast_data.forecast(mem, 1, 2, 3)
+    assert first['_nextRound'] == 6
+    assert {row['round'] for row in first['items']} == {1, 2, 3, 4, 5}
+    assert first['roundStates'][7]['reason'] == 'scan_pending'
+    second = forecast_data.forecast(mem, 1, 2, 3, first['_nextRound'])
+    assert '_nextRound' not in second and {row['round'] for row in second['items']} == {6}
+    assert second['roundStates'][7]['reason'] == 'branch_unreadable'
+    stable = forecast_data.stable_forecast(first, {**first, 'items': first['items'][1:]})
+    assert stable['roundStates'][1]['reason'] == 'unstable_sample'
+    assert {row['round'] for row in stable['items']} == {2, 3, 4, 5}
 
 
 class SceneMemory(LayoutMemory):

@@ -248,6 +248,8 @@ class PcGarrisonReader:
         self._forecast_scope = None
         self._forecast_due = 0.0
         self._forecast_issue = None
+        self._forecast_cursor = 0
+        self._forecast_manager = 0
         self._map_sample = None
         self._battle_domain = None
         self.sample_metrics = {}
@@ -270,6 +272,8 @@ class PcGarrisonReader:
             if first == second:
                 return first
             issues[name] = 'CAPTURE.FRAME_INCONSISTENT'
+            if name == 'enemyForecast':
+                return dto.stable_forecast(first, second)
             if name == 'reportEvidence':
                 from .pc_garrison_report import stable_report_field
 
@@ -490,13 +494,16 @@ class PcGarrisonReader:
                 self._pending_reports[generation, scope.round, scope.phase] = report_record
             raise InconsistentPcFrame('卫戍场景在采样期间切换')
         forecast_due = self._forecast_scope != scope or monotonic() >= self._forecast_due
+        next_forecast_round = 0
         if forecast_due:
+            start_round = self._forecast_cursor if self._forecast_scope == scope and self._forecast_manager == manager else 0
             forecast = self._measure('enemyForecast', lambda:
-                self._stable(issues, 'enemyForecast', dto.forecast, scope.scene, scope.game, manager))
+                self._stable(issues, 'enemyForecast', dto.forecast, scope.scene, scope.game, manager, start_round))
             if forecast and clock and not self._same_manager(clock, manager, center, scope):
                 forecast = self._measure('enemyForecast', lambda:
                     self._stable(issues, 'enemyForecast', dto.forecast, scope.scene, scope.game, 0))
             if forecast:
+                next_forecast_round = forecast.pop('_nextRound', 0)
                 result['enemyForecast'] = forecast
         if not handoff:
             evidence = self._read_report(scope, clock, manager, center, started_seats, issues)
@@ -516,6 +523,8 @@ class PcGarrisonReader:
             self._pending_reports.clear()
         if forecast_due:
             self._forecast_scope = scope
+            self._forecast_cursor = next_forecast_round
+            self._forecast_manager = manager
             self._forecast_due = monotonic() + (0.2 if scope.phase in (0, 1) else 2.0)
             self._forecast_issue = issues.get('enemyForecast')
         elif self._forecast_issue:

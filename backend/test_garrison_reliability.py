@@ -239,7 +239,7 @@ def test_protocol_changes_drive_host_when_memory_keeps_returning_none():
             if view['round'] == 6:
                 stop.set()
     class Protocol:
-        def snapshot(self):
+        def snapshot(self, *_):
             return available[0]
         def offer_scene(self, *_):
             pass

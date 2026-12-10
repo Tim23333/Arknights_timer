@@ -487,6 +487,21 @@ export function createGarrisonWorkspace(document, {openContent, openDetail, noti
     if (!find('preview-panel').open) return;
     const all = previewRound.value === 'all';
     const selected = previewRound.value ? Number(previewRound.value) : follow;
+    const coverage = plan?.roundStates;
+    const status = coverage?.[selected]?.state;
+    let coverageText = '';
+    if (all && coverage) {
+      const labels = {unavailable:'未取得', partial:'部分取得', last_known:'上次已知', empty:'确认无敌人'};
+      coverageText = Object.entries(labels).map(([state, label]) => {
+        const affected = rounds.filter(round => coverage[round]?.state === state);
+        return affected.length ? `${label} · 第 ${affected.join('、')} 回合` : '';
+      }).filter(Boolean).join('　');
+    } else if (status) {
+      coverageText = {unavailable:'尚未取得该回合预告', partial:'该回合已取得部分预告',
+        last_known:'正在显示该回合上次已知的预告', empty:'已确认该回合没有预告敌人'}[status] ?? '';
+    }
+    set('preview-coverage', coverageText);
+    show('preview-coverage', Boolean(coverageText));
     const fallback = preview && scene.frame == null ? scene.enemies : scene.previewEnemies;
     const query = normalizeSearchText(search.value);
     const entries = (all ? rounds : [selected]).map(round =>

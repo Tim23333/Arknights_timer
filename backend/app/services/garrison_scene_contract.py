@@ -46,6 +46,9 @@ def project_garrison_game_topic(snapshot: dict) -> dict:
     for key in _GAME_DOMAINS:
         if result.get('fieldStates', {}).get(key, {}).get('collectionState') != 'current':
             result.pop(key, None)
+    plan = snapshot.get('enemyPlan')
+    if isinstance(plan, dict) and 'roundStates' in plan:
+        result['enemyPlan'] = plan
     shop = result.get('shop')
     if isinstance(shop, dict) and 'characterIdentities' in shop:
         result['shop'] = {key: value for key, value in shop.items() if key != 'characterIdentities'}

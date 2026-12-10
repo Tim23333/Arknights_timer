@@ -99,19 +99,37 @@ class PcMemorySession:
         self._retained_shop_state: tuple[dict, ...] = ()
         self._previous_history: BattleReportHistory | None = None
         self._previous_journal = None
+        self._previous_forecast = None
+        self._opening_forecast = None
+
+    def close(self):
+        if hasattr(self, '_forecast'):
+            self._forecast.close()
+        if self._opening_forecast:
+            self._opening_forecast[1].close()
+            self._opening_forecast = None
 
     def archive_report(self, report: dict) -> dict:
         if report.get('captureSessionId') == self._session:
-            return {**self._report.archive_report(report), **self._journal.checkpoint()}
+            result = {**self._report.archive_report(report), **self._journal.checkpoint()}
+            if forecast := self._forecast.checkpoint():
+                result['forecastCheckpoint'] = forecast
+            return result
         if self._previous_history:
             saved = self._previous_history.archive_report(report)
             self._previous_history = None
             journal, self._previous_journal = self._previous_journal, None
+            if self._previous_forecast:
+                saved['forecastCheckpoint'] = self._previous_forecast
+                self._previous_forecast = None
             return {**saved, **journal.checkpoint()} if journal else saved
         return report
 
     def snapshot(self) -> dict | None:
         return self._view
+
+    def forecast_revision(self):
+        return (self._session, self._forecast.revision) if self._session else None
 
     def persistence_view(self):
         if not self._last or not self._last.get('betaReport'):
@@ -222,6 +240,7 @@ class PcMemorySession:
     def _start(self, key: str, server_key: str | None, sample: dict, number: int) -> None:
         self._previous_history = None
         self._previous_journal = None
+        self._previous_forecast = None
         if hasattr(self, '_journal'):
             self._journal.retire()
             self._resolver.close()
@@ -229,6 +248,9 @@ class PcMemorySession:
             self._closed.append(self._last)
             self._previous_history = self._report
             self._previous_journal = self._journal
+            self._previous_forecast = self._forecast.checkpoint()
+        if hasattr(self, '_forecast'):
+            self._forecast.close()
         self._session = uuid4().hex
         self._key, self._server_key = key, server_key
         self._view = self._last = None
@@ -237,6 +259,13 @@ class PcMemorySession:
         self._ordered_phase = None
         self._retained_shop_state = ()
         self._forecast = EnemyForecast(self._enemy_name)
+        opening, self._opening_forecast = self._opening_forecast, None
+        if opening:
+            if opening[0] == (key, server_key):
+                self._forecast = opening[1]
+                self._forecast.bind(self._session)
+            else:
+                opening[1].close()
         self._protocol_preview = None
         self._frames = CombatFrames()
         self._counts = RefreshCounts()
@@ -271,6 +300,8 @@ class PcMemorySession:
         if restored:
             self._journal.restore(saved.get('evidenceState', {}))
             self._resolver.restore_origins(saved)
+        self._forecast.configure_pc(checkpoint=saved.get('forecastCheckpoint') if restored else None,
+                                    diagnostic=self._diagnostic, budget=getattr(self._work_budget, 'parent', None))
 
     def update(self, snapshot: dict, observed_at: str, owner_token: tuple[int, float], *, wire=None) -> dict | None:
         identity = _match_keys(snapshot, owner_token)
@@ -279,6 +310,8 @@ class PcMemorySession:
                 or phase not in PHASE_LABELS or type(observed) is not int or not -1 <= observed <= 8):
             return None
         key, server_key = identity
+        if wire is not None and not wire.matches(snapshot, owner_token):
+            wire = None
         new_match = key != self._key or bool(server_key and self._server_key and server_key != self._server_key)
         if phase == 8 and not number:
             settlement = (snapshot.get('reportEvidence') or {}).get('settlement') or {}
@@ -287,6 +320,19 @@ class PcMemorySession:
             if not number and not new_match:
                 number = self._number
         if not number:
+            if new_match and phase in (0, 1) and (snapshot.get('enemyForecast') or wire):
+                pregame = {field: snapshot[field] for field in (
+                    'stageId', 'modeId', 'selfSeat', 'observedSeatCode', 'phase', 'round', 'enemyForecast')
+                    if field in snapshot}
+                if self._opening_forecast and self._opening_forecast[0] != identity:
+                    self._opening_forecast[1].close()
+                    self._opening_forecast = None
+                if self._opening_forecast is None:
+                    forecast = EnemyForecast(self._enemy_name)
+                    forecast.configure_pc(budget=getattr(self._work_budget, 'parent', None))
+                    self._opening_forecast = identity, forecast
+                self._opening_forecast[1].observe(key, pregame, wire.opening if wire else None,
+                                                   wire=wire, observed_at=observed_at)
             return None
         if new_match:
             self._start(key, server_key, snapshot, number)
@@ -344,8 +390,7 @@ class PcMemorySession:
         value = {field: snapshot[field] for field in _PUBLIC_SCENE_FIELDS if field in snapshot}
         value.update(status='active', captureSessionId=self._session, round=number, phaseLabel=PHASE_LABELS[phase])
         self._project_fields(value, observed_at)
-        if wire is not None and not wire.matches(snapshot, owner_token):
-            wire = None
+        memory_preview = value.get('enemyPreview')
         supplementary_states = self._supplement_scene(value, wire)
         preview_at = None
         preview_held = False
@@ -360,7 +405,9 @@ class PcMemorySession:
         elif local_view and self._protocol_preview is not None:
             _, _, prior_preview, preview_at = self._protocol_preview
             preview_held = self._apply_protocol_preview(value, prior_preview)
-        value['enemyPlan'] = self._forecast.observe(self._session, value, wire.opening if wire else None)
+        value['enemyPlan'] = self._forecast.observe(self._session, {**value, '_memoryPreview': memory_preview},
+                                                    wire.opening if wire else None, wire=wire, observed_at=observed_at)
+        value.pop('enemyForecast', None)
         shelf = self._shops.observe(self._session, value)
         if phase in COMBAT_PHASES:
             saved = self._shops.last_row(self._session, number, value['selfSeat'])
@@ -411,16 +458,17 @@ class PcMemorySession:
         sample = {**business, 'players': [{**player, '_accountDigest': accounts.get(player['seat'])}
                                           for player in business.get('players', ())]}
         identity = _match_keys(sample, owner)
-        if (identity is None or business.get('captureSessionId') != scope.session
+        if (identity is None or not wire.matches(sample, owner) or business.get('captureSessionId') != scope.session
                 or business.get('phase') != scope.phase or type(number) is not int or not 1 <= number <= 99
                 or scope.round != number and not (scope.phase == 8 and scope.round == 0)):
             return None
-        if identity[0] != self._key:
+        if identity[0] != self._key or identity[1] and self._server_key and identity[1] != self._server_key:
             self._start(*identity, sample, number)
         if number < self._number:
             return None
         self._resolver.observed_at, self._resolver.source_frame = wire.observed_at, None
         value = {**business, 'captureSessionId': self._session}
+        value['enemyPlan'] = self._forecast.observe(self._session, value, wire.opening, protocol_scene=True, wire=wire)
         seats = frozenset(accounts)
         report = self._report.observe(self._session, value, protocol=self._protocol_report(wire, number),
                                       seed=scope.stage_seed, pc_seats=seats)
@@ -448,6 +496,21 @@ class PcMemorySession:
         self._terminal = self._terminal or value.get('finished') is True or scope.phase == 8
         self._view = self._last = value
         return value
+
+    def refresh_forecast(self, sample, owner, wire):
+        """Update the plan when verified protocol evidence changes or is withdrawn."""
+        if self._view is None or self._view.get('meta', {}).get('transport') != 'pc_memory':
+            return None
+        identity = _match_keys(sample, owner)
+        if (identity is None or identity[0] != self._key or identity[1] and identity[1] != self._server_key
+                or wire is not None and not wire.matches(sample, owner)):
+            return None
+        plan = self._forecast.observe(self._session, self._view, wire.opening if wire else None,
+                                      protocol_scene=True, wire=wire)
+        if plan == self._view.get('enemyPlan'):
+            return None
+        self._view = self._last = {**self._view, 'enemyPlan': plan}
+        return self._view
 
     def _apply_protocol_preview(self, value, preview):
         def key(row):

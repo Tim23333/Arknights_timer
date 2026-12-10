@@ -490,6 +490,7 @@ class HostCapture:
         verified_owner, transition_until = None, None
         report_anchor = applied_protocol = None
         protocol_revision = None
+        archived_forecast, next_forecast_archive = None, 0.
         while not stop.is_set():
             with self._lock:
                 if stop.is_set():
@@ -506,18 +507,26 @@ class HostCapture:
                     if self._last_battle and self._last_battle.get('captureSessionId') == session_id:
                         self._last_battle = {**self._last_battle, 'betaReport': persisted['betaReport']}
                 scene_changed = self._scene_poll.tick(memory_scene, owner, now)
-                wire = protocol.snapshot() if protocol is not None else None
+                sample = memory_scene.sample
+                wire = protocol.snapshot(sample, owner[1][:2]) if protocol is not None and owner else None
                 wire_revision = (wire.owner, wire.scope.session, wire.version, wire.closed) if wire is not None else None
-                protocol_changed = memory_scene.sample is None and wire_revision is not None and wire_revision != protocol_revision
-                if (scene_changed or protocol_changed) and owner == self._pc_scene_owner():
-                    sample = memory_scene.sample
+                protocol_changed = wire_revision != protocol_revision
+                if (protocol_changed and not scene_changed and owner and sample
+                        and owner == self._pc_scene_owner() and verified_owner == owner):
+                    protocol_revision = wire_revision
+                    view = self._pc_memory.refresh_forecast(sample, owner[1][:2], wire)
+                    if view and view['captureSessionId'] == self._view.get('captureSessionId'):
+                        self._publish({**self._view, 'enemyPlan': view['enemyPlan']}, self._status)
+                fallback_changed = protocol_changed and sample is None and wire is not None
+                if (scene_changed or fallback_changed) and owner == self._pc_scene_owner():
                     observed_at = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
                     if protocol is not None:
                         applied_protocol = self._checkpoint_closed_protocol(protocol, report_anchor, applied_protocol)
                         protocol.offer_scene(sample, owner[1][:2] if owner else None)
                     protocol_revision = wire_revision
                     view = self._pc_memory.update(sample, observed_at, owner[1][:2], wire=wire) if owner and sample else None
-                    protocol_fallback = view is None and owner and wire is not None
+                    protocol_fallback = view is None and owner and wire is not None and (
+                        sample is None or sample['round'] > 0)
                     if protocol_fallback:
                         view = self._pc_memory.update_protocol(wire, owner[1][:2])
                     if owner != self._pc_scene_owner():
@@ -546,6 +555,7 @@ class HostCapture:
                         pending_evidence = evidence.get('evidenceWatermark', 0) > evidence.get('committedWatermark', 0)
                         if checkpoint != key or now >= next_regular_archive or pending_evidence and now >= next_archive:
                             self._archive(view)
+                            archived_forecast, next_forecast_archive = self._pc_memory.forecast_revision(), now + 3.
                             checkpoint, next_archive, next_regular_archive = key, now + (
                                 5. if evidence.get('persistenceState') == 'failed' else .25), now + 15.
                     else:
@@ -561,6 +571,12 @@ class HostCapture:
                             if self._status == 'capturing':
                                 self._interrupt_memory(checkpoint=self._scene_poll.status != 'unavailable')
                             self._waiting('waiting_match' if owner else 'waiting_game')
+                forecast_revision = self._pc_memory.forecast_revision()
+                if forecast_revision != archived_forecast and now >= next_forecast_archive:
+                    current = self._pc_memory.snapshot()
+                    if current and current.get('betaReport') and owner == verified_owner and self._writer:
+                        self._archive(current)
+                        archived_forecast, next_forecast_archive = forecast_revision, now + 3.
                 if transition_until is not None and (now >= transition_until or owner != verified_owner):
                     verified_owner, transition_until = None, None
                     self._interrupt_memory(checkpoint=self._scene_poll.status != 'unavailable')
@@ -571,6 +587,8 @@ class HostCapture:
         with self._lock:
             self.configure(None, stop_reason='application_closed')
             self._parked_pc = None
+            if self._pc_memory is not None:
+                self._pc_memory.close()
             self._pc_memory = self._parked_memory = None
             self._closed = True
             stopped = self._thread is None

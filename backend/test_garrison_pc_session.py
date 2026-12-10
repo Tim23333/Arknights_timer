@@ -3,7 +3,7 @@ from hashlib import sha256
 import msgpack
 
 from app.services.garrison_pc_session import PcMemorySession, _public_report_evidence
-from app.services.garrison_pc_protocol import ProtocolEvidence
+from app.services.garrison_pc_protocol import PcProtocolLane, ProtocolEvidence, _combine
 from app.services.garrison_protocol_report import MatchScope
 from app.services.garrison_report import BattleReportHistory
 from app.services.garrison_report_store import GarrisonReportStore
@@ -176,6 +176,158 @@ def test_protocol_forecast_and_assist_require_the_same_match_owner_and_roster():
     assert 'enemyPreview' in project_garrison_game_topic(held)
     next_round = session.update(sample(3, 3, enemyPreview=[{**enemy,'count':1}]), LATER, OWNER)
     assert next_round['enemyPreview'][0]['count'] == 1
+
+
+def test_all_round_forecast_survives_protocol_only_fallback_and_memory_recovery() -> None:
+    session = PcMemorySession()
+    opening = [dict(round=number, enemyId='enemy_1325_cbgpro', count=2, actionIndex=1,
+                    typeCode=1, source='level_manager') for number in (1, 2, 3, 5)]
+    memory = session.update(sample(1, 1, enemyForecast={'items': opening}), AT, OWNER)
+    assert set(memory['enemyPlan']['byRound']) == {1, 2, 3, 5}
+
+    scope = MatchScope('wire-session', 'mode_multi', 'act_test_level', 2, 3, 1, stage_seed=925)
+    roster = tuple((player['seat'], player['_accountDigest']) for player in ROSTER)
+    protocol_row = dict(enemyId='enemy_1169_duphlx', count=3, actionIndex=1, typeCode=1, source='scene_sync')
+    wire = ProtocolEvidence(scope, roster, OWNER, None, None, {}, LATER, business={
+        **sample(2, 3), 'status': 'active', 'captureSessionId': scope.session, 'meta': {},
+        'enemyPlan': {'rounds': [2, 4], 'byRound': {2: [protocol_row], 4: [protocol_row]}, 'bosses': {}},
+    })
+    fallback = session.update_protocol(wire, OWNER)
+    assert fallback['enemyPlan']['rounds'] == [1, 2, 3, 4, 5]
+    assert fallback['enemyPlan']['byRound'][2] == memory['enemyPlan']['byRound'][2]
+    assert fallback['enemyPlan']['byRound'][4] == [protocol_row]
+    assert set(wire.business['enemyPlan']['byRound']) == {2, 4}
+
+    recovered = session.update(sample(3, 3), LATER, OWNER)
+    assert recovered['enemyPlan']['byRound'] == fallback['enemyPlan']['byRound']
+    assert recovered['enemyPlan']['roundStates'][4]['state'] == 'last_known'
+    spectator = session.update(sample(3, 3, observedSeatCode=2), LATER, OWNER)
+    assert spectator['enemyPlan']['byRound'] == {}
+    own_board = session.update(sample(3, 3), LATER, OWNER)
+    assert own_board['enemyPlan']['byRound'] == recovered['enemyPlan']['byRound']
+    new_match = session.update({**sample(1, 1), 'stageSeed': 926}, LATER, OWNER)
+    assert new_match['enemyPlan']['byRound'] == {}
+
+
+def test_round_zero_pages_are_retained_only_for_verified_self_and_same_match():
+    session = PcMemorySession()
+    shared = dict(round=5, enemyId='public_enemy', count=2, actionIndex=1, source='level_manager')
+    unscoped = dict(round=6, enemyId='unscoped_enemy', count=3, actionIndex=1, source='scene_sync')
+    assert session.update(sample(0, 1, observedSeatCode=-1, enemyForecast={
+        'items': [shared, unscoped], 'roundStates': {
+            5: {'state': 'complete'}, 6: {'state': 'partial', 'source': 'scene_sync'}
+        }
+    }), AT, OWNER) is None
+    assert session.snapshot() is None
+    assert session.update(sample(0, 1, enemyForecast={'items': [{**shared, 'round': 8}]}), AT, OWNER) is None
+    view = session.update(sample(), LATER, OWNER)
+    assert set(view['enemyPlan']['byRound']) == {5, 8}
+    assert view['enemyPlan']['roundStates'][5]['observedAt'] == AT
+    assert 0 not in view['betaReport']['rounds']
+    spectator = session.update(sample(observedSeatCode=2), LATER, OWNER)
+    assert spectator['enemyPlan']['byRound'] == {}
+
+    next_process = PcMemorySession()
+    next_process.update(sample(0, 1, enemyForecast={'items': [shared]}), AT, OWNER)
+    changed = next_process.update(sample(), LATER, (OWNER[0], OWNER[1] + 60))
+    assert 5 not in changed['enemyPlan']['byRound']
+
+
+def test_closed_opening_only_forecast_supplies_native_without_overwriting_complete_or_empty():
+    scope = MatchScope('wire-session', 'mode_multi', 'act_test_level', 0, 1, 1, stage_seed=925)
+    roster = tuple((p['seat'], p['_accountDigest']) for p in ROSTER)
+    row = dict(enemyId='enemy_protocol', count=3, actionIndex=3, typeCode=1, source='protocol_opening')
+    wire = ProtocolEvidence(scope, roster, OWNER, None, None, {}, AT, closed=True, business={
+        'enemyPlan': {'rounds': [1, 2, 9], 'byRound': {1: [row], 2: [row], 9: [row]}, 'bosses': {}}
+    })
+    lane = PcProtocolLane(None)
+    lane._retain_closed(wire)
+    assert lane.snapshot(sample(), OWNER) is wire
+    session = PcMemorySession()
+    live = session.update(sample(enemyForecast={
+        'rounds': [1, 2], 'items': [{**row, 'round': 1, 'count': 5, 'source': 'level_manager'}],
+        'roundStates': {1: {'state': 'complete'}, 2: {'state': 'empty'}},
+    }), LATER, OWNER)
+    assert live['enemyPlan']['byRound'][2] == []
+    refreshed = session.refresh_forecast(sample(), OWNER, wire)
+    assert refreshed['betaReport'] is live['betaReport']
+    plan = refreshed['enemyPlan']
+    assert plan['byRound'][1][0]['count'] == 5
+    assert plan['byRound'][2] == []
+    assert plan['byRound'][9] == [row]
+    assert plan['roundStates'][9]['state'] == 'last_known'
+    assert plan['roundStates'][9]['observedAt'] == AT
+    assert project_garrison_game_topic(refreshed)['enemyPlan'] == plan
+
+
+def test_identical_reconnected_forecast_recovers_current_provenance():
+    scope = MatchScope('wire-session', 'mode_multi', 'act_test_level', 1, 3, 1, stage_seed=925)
+    roster = tuple((p['seat'], p['_accountDigest']) for p in ROSTER)
+    row = dict(enemyId='enemy_protocol', count=3, actionIndex=3, typeCode=1, source='protocol_opening')
+
+    def evidence(at, state, closed):
+        return ProtocolEvidence(scope, roster, OWNER, None, None, {}, at, closed=closed, business={
+            'enemyPlan': {'rounds': [9], 'byRound': {9: [row]}, 'roundStates': {9: {'state': state}} if state else {}},
+        })
+
+    wire = _combine(evidence(AT, 'partial', True), evidence(LATER, 'complete', False))
+    assert wire.business['enemyPlan']['roundStates'][9]['state'] == 'complete'
+    assert wire.business['enemyPlan']['roundStates'][9]['observedAt'] == LATER
+    legacy = _combine(evidence(AT, 'partial', True), evidence(LATER, '', False))
+    assert legacy.business['enemyPlan']['roundStates'][9]['state'] == 'last_known'
+    assert legacy.business['enemyPlan']['roundStates'][9]['observedAt'] == AT
+    session = PcMemorySession()
+    initial = session.update(sample(), LATER, OWNER, wire=wire)
+    assert initial['enemyPlan']['byRound'][9] == [row]
+
+    withdrawn = session.refresh_forecast(sample(), OWNER, None)
+    assert withdrawn['enemyPlan']['byRound'][9] == [row]
+    assert withdrawn['enemyPlan']['roundStates'][9]['state'] == 'last_known'
+    assert withdrawn['enemyPlan']['roundStates'][9]['observedAt'] == LATER
+    assert withdrawn['betaReport'] is initial['betaReport']
+
+
+def test_forecast_checkpoint_is_restored_from_sqlite_with_original_provenance(tmp_path):
+    store = GarrisonReportStore(tmp_path)
+    session = PcMemorySession()
+    row = dict(round=12, enemyId='enemy_future', count=2, source='level_manager', actionIndex=1)
+    view = session.update(sample(enemyForecast={'items': [row], 'roundStates': {12: {'state': 'complete'}}}), AT, OWNER)
+    report = session.archive_report(view['betaReport'])
+    store.save(report, finished=False)
+    sid = view['captureSessionId']
+    assert store.read(sid)['forecastCheckpoint']['version'] == 1
+    resumed = PcMemorySession(resume_report=store.pc_memory_history).update(sample(2), LATER, OWNER)
+    assert resumed['captureSessionId'] == sid
+    assert resumed['enemyPlan']['byRound'][12][0]['count'] == 2
+    assert resumed['enemyPlan']['roundStates'][12]['state'] == 'last_known'
+    assert resumed['enemyPlan']['roundStates'][12]['observedAt'] == AT
+    other = PcMemorySession(resume_report=store.pc_memory_history).update(sample(2), LATER, (OWNER[0] + 1, OWNER[1]))
+    assert 12 not in other['enemyPlan']['byRound']
+
+
+def test_checkpoint_does_not_restore_protocol_supplement_as_memory(tmp_path):
+    store = GarrisonReportStore(tmp_path)
+    scope = MatchScope('wire-session', 'mode_multi', 'act_test_level', 1, 3, 1, stage_seed=925)
+    roster = tuple((player['seat'], player['_accountDigest']) for player in ROSTER)
+    native = dict(round=12, enemyId='enemy_native', count=2, source='level_manager', actionIndex=1)
+    supplemental = dict(enemyId='enemy_protocol', count=3, source='protocol_opening', actionIndex=2)
+
+    def evidence(rows, state, version):
+        return ProtocolEvidence(scope, roster, OWNER, None, None, {}, AT, version=version, business={
+            'enemyPlan': {'rounds': [12], 'byRound': {12: rows}, 'roundStates': {12: {'state': state}}},
+        })
+
+    session = PcMemorySession()
+    view = session.update(sample(enemyForecast={'items': [native]}), AT, OWNER,
+                          wire=evidence([supplemental], 'complete', 1))
+    assert [row['enemyId'] for row in view['enemyPlan']['byRound'][12]] == ['enemy_native', 'enemy_protocol']
+    store.save(session.archive_report(view['betaReport']), finished=False)
+
+    resumed = PcMemorySession(resume_report=store.pc_memory_history)
+    restored = resumed.update(sample(2), LATER, OWNER)
+    assert restored['enemyPlan']['byRound'][12] == view['enemyPlan']['byRound'][12]
+    updated = resumed.update(sample(2), LATER, OWNER, wire=evidence([], 'empty', 2))
+    assert [row['enemyId'] for row in updated['enemyPlan']['byRound'][12]] == ['enemy_native']
 
 
 def test_archived_assists_become_exact_only_with_full_per_owner_coverage():

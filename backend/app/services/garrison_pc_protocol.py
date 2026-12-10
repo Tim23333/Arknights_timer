@@ -8,12 +8,14 @@ from threading import Event, Lock, Thread
 from time import monotonic
 
 from .garrison_host_session import HostSession
+from .garrison_forecast import EnemyForecast
 from .garrison_protocol_report import MatchScope
 from .garrison_report_evidence import merge_protocol_round
 from .garrison_shop_history import ShopHistory, _memory_weight
 
 
 _LOG = logging.getLogger(__name__)
+_WORK_CAPACITY = 'UI.CAPACITY_EXCEEDED'
 
 
 @dataclass(frozen=True)
@@ -60,8 +62,46 @@ def _combine(left, right):
     for number, row in right.rounds.items():
         rounds[number] = merge_protocol_round(rounds.get(number, {}), row)
     protocol = {**(left.protocol or {}), **(right.protocol or {}), 'rounds': rounds}
-    return replace(right, rounds=rounds, protocol=protocol,
-                   memory_bytes=_memory_weight((protocol, right.business, right.preview)))
+    old = (left.business or {}).get('enemyPlan') or {}
+    new = (right.business or {}).get('enemyPlan') or {}
+    business = right.business
+    if old and business is not None:
+        rows, coverage = dict(old.get('byRound', {})), dict(old.get('roundStates', {}))
+        for number in rows:
+            state = coverage.get(number, {})
+            verified = state.get('verified') or state.get('state')
+            coverage[number] = {**state, 'state': 'last_known',
+                                'observedAt': state.get('observedAt') or left.observed_at}
+            if verified in ('complete', 'empty'):
+                coverage[number]['verified'] = verified
+        new_rows, new_states = new.get('byRound', {}), new.get('roundStates', {})
+        for number in new_rows.keys() | new_states.keys():
+            incoming = new_rows.get(number, [])
+            state = new_states.get(number, {})
+            verified = state.get('verified') or state.get('state')
+            if verified in ('complete', 'empty'):
+                rows[number] = incoming
+            elif incoming:
+                if coverage.get(number, {}).get('verified') in ('complete', 'empty'):
+                    continue
+                rows[number] = EnemyForecast._merge_rows(rows.get(number, []), incoming)
+            else:
+                continue
+            reobserved = state or number not in coverage or incoming != old.get('byRound', {}).get(number)
+            if rows[number] == incoming and reobserved:
+                coverage[number] = {
+                    **state, 'state': 'last_known' if right.closed else state.get('state', 'partial'),
+                    'observedAt': state.get('observedAt') or right.observed_at,
+                }
+                if verified in ('complete', 'empty'):
+                    coverage[number]['verified'] = verified
+        business = {**business, 'enemyPlan': {
+            'rounds': sorted(set(old.get('rounds', ())) | set(new.get('rounds', ()))),
+            'byRound': rows, 'roundStates': coverage,
+            'bosses': {**old.get('bosses', {}), **new.get('bosses', {})},
+        }}
+    return replace(right, rounds=rounds, protocol=protocol, business=business,
+                   memory_bytes=_memory_weight((protocol, business, right.preview)))
 
 
 class PcProtocolLane:
@@ -76,6 +116,8 @@ class PcProtocolLane:
         self._stop = Event()
         self._evidence = None
         self._closed = deque(maxlen=4)
+        self._merged = None
+        self._capacity_reported: set[str] = set()
         self._anchor = None
         self._thread = Thread(target=self._run, name='pc-garrison-protocol-evidence', daemon=True)
 
@@ -93,6 +135,7 @@ class PcProtocolLane:
         with self._lock:
             self._closed.clear()
             self._evidence = None
+            self._drop_merge()
             if self._shared_budget:
                 self._shared_budget.replace(('protocol-cache', id(self)), 0)
 
@@ -104,9 +147,20 @@ class PcProtocolLane:
             if live is not None and not live.matches(sample, owner):
                 live = None
             closed = next((entry for entry in reversed(self._closed) if entry.matches(sample, owner)), None)
-        if live is not None and closed is not None and live.scope.session == closed.scope.session:
-            return _combine(closed, live)
-        return live or closed
+            if live is not None and closed is not None and live.scope.session == closed.scope.session:
+                if self._merged is None:
+                    combined = _combine(closed, live)
+                    selected = (combined if self._reserve('protocol-merge', combined.memory_bytes) else live)
+                    self._merged = closed, live, selected
+                if self._merged[0] is closed and self._merged[1] is live:
+                    return self._merged[2]
+            return live or closed
+
+    def _drop_merge(self):
+        if self._merged is not None:
+            self._merged = None
+            if self._shared_budget:
+                self._shared_budget.replace(('protocol-merge', id(self)), 0)
 
     def closed_snapshot(self, sample, owner):
         with self._lock:
@@ -121,31 +175,39 @@ class PcProtocolLane:
 
     def _publish(self, evidence):
         with self._lock:
+            self._drop_merge()
             if not self._reserve_cache((*self._closed, evidence)):
                 evidence = None
+                self._reserve_cache(self._closed)
             self._evidence = evidence
 
     def _reserve_cache(self, entries):
-        if self._shared_budget is None:
-            return True
         values = {id(row): row for row in entries if row is not None}
-        accepted = self._shared_budget.replace(('protocol-cache', id(self)), sum(row.memory_bytes for row in values.values()))
-        if not accepted:
-            _LOG.error('卫戍完整协议结果超过共享工作预算，未发布该版本', extra={
-                'evt': 'garrison.pc.protocol_capacity', 'code': 'STORAGE.WRITE_FAILED'})
+        return self._reserve('protocol-cache', sum(row.memory_bytes for row in values.values()))
+
+    def _reserve(self, bucket: str, amount: int) -> bool:
+        accepted = self._shared_budget is None or self._shared_budget.replace((bucket, id(self)), amount)
+        if not accepted and bucket not in self._capacity_reported:
+            self._capacity_reported.add(bucket)
+            _LOG.warning('卫戍协议结果超过共享工作预算，使用可用证据', extra={
+                'evt': 'garrison.pc.protocol_capacity', 'code': _WORK_CAPACITY,
+                'budgetBucket': bucket, 'requestedBytes': amount})
         return accepted
 
     def _retain_closed(self, evidence):
-        if not evidence.rounds:
+        plan = (evidence.business or {}).get('enemyPlan') or {}
+        if not evidence.rounds and not plan.get('byRound') and not plan.get('bosses'):
             return
         with self._lock:
+            self._drop_merge()
             for entry in tuple(self._closed):
-                if (entry.owner, entry.scope.session) == (evidence.owner, evidence.scope.session):
+                if (entry.owner, entry.scope.session, entry.accounts) == (evidence.owner, evidence.scope.session,
+                                                                         evidence.accounts):
                     self._closed.remove(entry)
                     evidence = _combine(entry, evidence)
                     break
             self._closed.append(evidence)
-            while self._closed and not self._reserve_cache((*self._closed, self._evidence)):
+            while not self._reserve_cache((*self._closed, self._evidence)) and self._closed:
                 self._closed.popleft()
 
     def _run(self):

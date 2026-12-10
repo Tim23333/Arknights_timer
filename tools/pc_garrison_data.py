@@ -188,39 +188,68 @@ def _round_plans(mem: PcMemoryView, entries: tuple, source: str, expected: int |
     return result
 
 
-def forecast(mem: PcMemoryView, scene: int, game: int, manager: int) -> dict:
+def forecast(mem: PcMemoryView, scene: int, game: int, manager: int, start_round: int = 0) -> dict:
     plans = {}
+    states = {}
+    next_round = 0
     if manager:
         try:
             level = child(mem, manager, 0x80, 'AutoChessLevelEnemyManager')
             listing = mem.pointer(level + 0x18)
             directory = list_rows(mem, listing, '<i4xQ', 32, 'ListDict`2')
-            total = 0
+            branches = {}
+            duplicates = set()
             for number, branch in directory:
-                if not 1 <= number <= 99 or number in plans:
-                    raise PcReadError('garrison_forecast_round_invalid')
-                plans[number] = []
+                if not 1 <= number <= 99 or number in branches:
+                    optional_issue(mem, PcReadError('garrison_forecast_round_invalid'))
+                    duplicates.add(number)
+                    continue
+                branches[number] = branch
+            total = 0
+            for number, branch in sorted(branches.items()):
+                if number in duplicates:
+                    states[number] = {'state': 'unavailable', 'reason': 'ambiguous_round'}
+                    continue
+                if number < start_round:
+                    continue
+                if next_round:
+                    states[number] = {'state': 'unavailable', 'reason': 'scan_pending'}
+                    continue
                 try:
                     entries = list_rows(mem, branch, '<Q', 96)
                 except PcReadError as error:
                     optional_issue(mem, error)
+                    states[number] = {'state': 'unavailable', 'reason': 'branch_unreadable'}
+                    continue
+                if total + len(entries) > 512:
+                    next_round = number
+                    states[number] = {'state': 'unavailable', 'reason': 'scan_pending'}
                     continue
                 total += len(entries)
-                if total > 512:
-                    raise PcReadError('garrison_forecast_row_limit')
                 plans[number] = _round_plans(mem, entries, 'level_manager', number)
+                states[number] = {'state': 'partial' if len(plans[number]) < len(entries)
+                                  else 'complete' if entries else 'empty'}
         except (PcReadError, UnicodeError) as error:
             optional_issue(mem, error)
-            plans.clear()
     try:
         sync = model(mem, scene, 0x20, 'AutoChessBattleSceneRoundEnemyData', 'SceneRoundEnemyData')
         known = {}
         for row in _round_plans(mem, list_rows(mem, mem.pointer(sync + 0x10), '<Q', 512), 'scene_sync'):
             known.setdefault(row['round'], []).append(row)
-        plans.update(known)
+        for number, rows in known.items():
+            if states.get(number, {}).get('state') in ('complete', 'empty'):
+                continue
+            if not plans.get(number):
+                plans[number] = rows
+                states[number] = {'state': 'partial', 'source': 'scene_sync'}
     except (PcReadError, UnicodeError) as error:
         optional_issue(mem, error)
-    result = {'rounds': sorted(plans), 'items': [row for number in sorted(plans) for row in plans[number]]}
+    result = {}
+    if states:
+        result.update(rounds=sorted(states), items=[row for number in sorted(plans) for row in plans[number]],
+                      roundStates=states)
+        if next_round:
+            result['_nextRound'] = next_round
     for name, offset in (('bossId', 0x18), ('hiddenBossId', 0x20)):
         try:
             pointer = mem.pointer(game + offset)
@@ -228,7 +257,32 @@ def forecast(mem: PcMemoryView, scene: int, game: int, manager: int) -> dict:
                 result[name] = key
         except (PcReadError, UnicodeError) as error:
             optional_issue(mem, error)
-    return result if plans or result.keys() - {'rounds', 'items'} else {}
+    return result
+
+
+def stable_forecast(first: dict, second: dict) -> dict:
+    """Keep independently stable rounds when a sibling branch is changing."""
+    def group(sample):
+        result = {}
+        for row in sample.get('items', ()):
+            result.setdefault(row['round'], []).append(row)
+        return result
+
+    left, right = group(first), group(second)
+    first_states, second_states = first.get('roundStates', {}), second.get('roundStates', {})
+    states, rows = {}, []
+    for number in sorted(first_states.keys() | second_states.keys()):
+        if (number in first_states and first_states[number] == second_states.get(number)
+                and left.get(number) == right.get(number)):
+            states[number] = first_states[number]
+            rows.extend(left.get(number, ()))
+        else:
+            states[number] = {'state': 'unavailable', 'reason': 'unstable_sample'}
+    result = {'rounds': list(states), 'roundStates': states, 'items': rows} if states else {}
+    for key in ('bossId', 'hiddenBossId', '_nextRound'):
+        if key in first and first[key] == second.get(key):
+            result[key] = first[key]
+    return result
 
 
 def runtime_players(mem: PcMemoryView, scene: int) -> dict:
