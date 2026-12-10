@@ -11,7 +11,7 @@ test('Token supplements add to existing cells without changing ordinary zero and
   const values = (row, seat) => row[`seat${seat}`].items.map(item => item.value);
   const rows = roundMatrix(report).rows;
   assert.deepEqual(values(rows[1], 1), ['3','13','50','-3']);
-  assert.deepEqual(values(rows[1], 2), ['1','未协防','0','0']);
+  assert.deepEqual(values(rows[1], 2), ['1','未协防','—','—']);
   assert.equal(values(rows[1], 3)[0], '1');
   assert.equal(values(rows.at(-1), 1)[2], '50');
   assert.equal(overviewRows(report)[1].assist1, '13');
@@ -33,7 +33,7 @@ test('display fallbacks are logged once per seat and round across views and pres
     assists_others:{2:1}, assists_others_status:'observed', assist_pairs:[{killer:2,owner:1,count:1}]}}};
   const raw = JSON.stringify(report);
   const view = roundMatrix(report, 3, log);
-  assert.equal(view.rows[0].seat1.items[1].value, '0');
+  assert.equal(view.rows[0].seat1.items[1].value, '—');
   assert.equal(view.rows[1].seat1.items[1].value, '—');
   overviewRows(report, log);
   await new Promise(resolve => setImmediate(resolve));
@@ -44,8 +44,8 @@ test('display fallbacks are logged once per seat and round across views and pres
   const pairs = assistRows(missing, 3, log);
   assistRows(missing, 3, log);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(pairs[0].seat2, '0');
-  assert.equal(pairs[0].total, '0');
+  assert.equal(pairs[0].seat2, '—');
+  assert.equal(pairs[0].total, '—');
   assert.deepEqual(events.slice(1).map(({field, rounds}) => [field, rounds]), [
     ['count', {'3':[1,2]}], ['pair', {'3':[12,21]}],
   ]);
@@ -67,7 +67,7 @@ test('temporary diagnostic failure retries the same bounded batch without waitin
   assert.deepEqual(JSON.parse(requests[2]).rounds, {'25':[12]});
 });
 
-test('only settled rounds display or log zero for unknown assists', () => {
+test('unknown assists display a dash throughout and are logged only after settlement', () => {
   const fallback = [];
   const log = (...fields) => fallback.push(fields);
   const row = {phase:'loading'};
@@ -89,14 +89,14 @@ test('only settled rounds display or log zero for unknown assists', () => {
   assert.equal(overviewRows(report, log)[0].assist2, '1');
   row.phase = 'settle';
   const settledView = roundMatrix(report, 0, log);
-  assert.equal(displayAssist(settledView.rows[0]), '0');
-  assert.equal(displayAssist(settledView.rows.at(-1)), '0');
+  assert.equal(displayAssist(settledView.rows[0]), '—');
+  assert.equal(displayAssist(settledView.rows.at(-1)), '—');
   assert.equal(overviewRows(report, log)[0].assist2, '1');
-  assert.equal(assistRows(report, 1, log)[0].seat2, '0');
+  assert.equal(assistRows(report, 1, log)[0].seat2, '—');
   assert.ok(fallback.some(entry => entry.join('/') === '1/1/pair/2'));
 
   row.phase = 'end';
-  assert.equal(overviewRows(report, log)[0].assist1, '0');
+  assert.equal(overviewRows(report, log)[0].assist1, '—');
   Object.assign(row, {assists_others:{1:0, 2:1}, assists_others_status:'reported'});
   assert.equal(overviewRows(report, log)[0].assist1, '未协防');
 });
@@ -118,11 +118,11 @@ test('settled rounds preserve observed leak values and log unavailable counts an
 
   row.phase = 'settle';
   const raw = structuredClone(report);
-  assert.deepEqual(seat(1), ['0','未协防','0','-7']);
+  assert.deepEqual(seat(1), ['—','未协防','—','-7']);
   assert.deepEqual(seat(3), ['未漏怪','未协防','未漏怪','-4']);
   const overview = overviewRows(report, log);
-  assert.equal(overview[7].leaks4, '0');
-  assert.equal(overview[7].power4, '0');
+  assert.equal(overview[7].leaks4, '—');
+  assert.equal(overview[7].power4, '—');
   assert.equal(overview[8].leaks4, '—');
   assert.equal(overview.at(-1).power4, '—');
   await new Promise(resolve => setImmediate(resolve));
@@ -144,13 +144,13 @@ test('observed assists display plain counts in the matrix, pair details, image d
   const rows = roundMatrix(report).rows;
   const value = (row, seat) => row['seat' + seat].items.find(item => item.key === 'assist').value;
   assert.equal(value(rows[1],2),'1');
-  assert.equal(value(rows[1],1),'0');
+  assert.equal(value(rows[1],1),'—');
   assert.equal(value(rows[0],1),'未协防');
   assert.equal(value(rows.at(-1),2),'3');
   assert.equal(rows[1].seat3.stateLabel,'已退出');
   const detail = assistRows(report,2);
   assert.equal(detail[1].seat1,'1');
-  assert.equal(detail[1].seat2,'0');
+  assert.equal(detail[1].seat2,'—');
   assert.equal(detail[1].total,'1');
   assert.equal(detail[2].total,'已退出');
   const overview = overviewRows(report);
@@ -167,7 +167,7 @@ test('missing round coverage allows only a positive cumulative lower bound', () 
   report.rounds[2].assists_others[1] = 0;
   assert.equal(assist(roundMatrix(report).rows.at(-1)), '—');
   report.rounds[1] = {phase:'settle'};
-  assert.equal(assist(roundMatrix(report).rows.at(-1)), '0');
+  assert.equal(assist(roundMatrix(report).rows.at(-1)), '—');
   report.rounds[1] = {phase:'settle', assists:{1:0}, assists_status:'reported'};
   assert.equal(assist(roundMatrix(report).rows.at(-1)), '未协防');
   assert.equal(overviewRows(report).at(-1).assist1, '未协防');
@@ -191,13 +191,13 @@ test('legacy totals that include self-rescues retain only evidenced cross-seat c
       assist_pairs:[{killer:1, owner:1, count:3}, {killer:2, owner:1, count:2}, {killer:2, owner:1, count:1}]};
     const report = {capture:{source}, players:{1:'一',2:'二',3:'三'}, rounds:{4:row}};
     const view = overviewRows(report).find(item => item.round === 4);
-    assert.deepEqual([view.assist1, view.assist2, view.assist3], ['0','2','未协防']);
+    assert.deepEqual([view.assist1, view.assist2, view.assist3], ['—','2','未协防']);
     const details = assistRows(report,4);
     assert.equal(details[1].seat1, '2');
     assert.equal(details[1].total, '2');
-    assert.equal(details[1].seat3, '0');
+    assert.equal(details[1].seat3, '—');
     row.assists_others = {1:0,2:3,3:0};
-    assert.equal(assistRows(report,4)[1].seat3, '0');
+    assert.equal(assistRows(report,4)[1].seat3, '—');
     row.assists_others[2] = 2;
     assert.equal(assistRows(report,4)[1].seat3, '0');
   }

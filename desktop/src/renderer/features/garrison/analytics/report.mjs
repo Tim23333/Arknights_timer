@@ -113,21 +113,18 @@ const isComplete = ({value, partial}) => value !== null && !partial;
 const renderCell = item => isComplete(item) ? display(Number(item.value.toFixed(2))) : '—';
 const completeZero = item => item.value === 0 && isComplete(item);
 const roundSettled = row => row?.phase === 'settle' || row?.phase === 'end';
-function renderMetric(metric, value, fallback = false) {
+function renderMetric(metric, value) {
   if (metric === 'assist' && completeZero(value)) return '未协防';
   if (metric === 'assist' && value.partial && value.value > 0) return String(value.value);
-  if (metric === 'assist' && fallback && !isComplete(value)) return '0';
   if (metric === 'hp' && isComplete(value) && value.value > 0) return '-' + renderCell(value);
   return renderCell(value);
 }
 
-function roundDisplay(metric, measurement, settled) {
-  const text = renderMetric(metric, measurement);
-  if (text !== '—') return {value:text};
+function renderRoundMetric(metric, measurement) {
   if ((metric === 'leaks' || metric === 'power') && measurement.partial && measurement.value > 0) {
-    return {value:display(Number(measurement.value.toFixed(2)))};
+    return display(Number(measurement.value.toFixed(2)));
   }
-  return settled ? {value:'0', placeholder:true} : {value:text};
+  return renderMetric(metric, measurement);
 }
 
 function total(cells) {
@@ -149,7 +146,7 @@ function leakCell(row, seat) {
 
 export function displayLeaks(row, seat) {
   const value = roundMetric(row, 'leaks', seat);
-  return value.token > 0 ? roundDisplay('leaks', value, false).value : renderCell(value);
+  return value.token > 0 ? renderRoundMetric('leaks', value) : renderCell(value);
 }
 
 function assistCell(value, status) {
@@ -204,7 +201,7 @@ function roundMetric(row, metric, seat) {
 
 export function displayWavePower(row, seat) {
   const value = roundMetric(row, 'power', seat);
-  return value.token > 0 ? roundDisplay('power', value, false).value : renderCell(value);
+  return value.token > 0 ? renderRoundMetric('power', value) : renderCell(value);
 }
 
 const emptyMatrixValues = metrics.map(() => cell(null));
@@ -213,7 +210,7 @@ export function lastRoundNumber(numbers) {
   return listed(numbers).reduce((last, round) => Number.isInteger(round) && round > last && round <= 99 ? round : last, 0);
 }
 
-function matrixItems(values, settled = false, assistFallback = settled) {
+function matrixItems(values, settled = false) {
   const noLeaks = completeZero(values[0]);
   return metrics.map(([key, label], index) => {
     const measurement = values[index];
@@ -224,8 +221,7 @@ function matrixItems(values, settled = false, assistFallback = settled) {
     }
     const result = key === 'hp' && isComplete(measurement) && measurement.value > 0 ? 'hp-loss' : null;
     const noAssist = key === 'assist' && completeZero(measurement) ? 'no-assist' : null;
-    const display = roundDisplay(key, measurement, key === 'assist' ? assistFallback : settled);
-    return {key, label, ...display, result: noAssist ?? result};
+    return {key, label, value:renderRoundMetric(key, measurement), result:noAssist ?? result};
   });
 }
 
@@ -252,19 +248,16 @@ function seatTimeline(report, seat, limit) {
 }
 
 function assistTotal(report, seat, lastObserved, timeline, bosses) {
-  let sum = 0, applicable = false, partial = false, fallback = false;
+  let sum = 0, applicable = false, partial = false;
   for (let round = 1; round <= lastObserved; round++) {
     if (timeline.get(round)?.terminalBefore || bosses.includes(round)) continue;
     applicable = true;
     const row = report.rounds[round];
     const value = row ? roundMetric(row, 'assist', seat) : cell(null);
-    if (!isComplete(value)) {
-      partial = true;
-      if (roundSettled(row)) fallback = true;
-    }
+    if (!isComplete(value)) partial = true;
     sum += value.value ?? 0;
   }
-  return {...cell(applicable ? sum : null, partial), fallback};
+  return cell(applicable ? sum : null, partial);
 }
 
 export function roundMatrix(report, forecastLimit = 0, onFallback) {
@@ -308,11 +301,11 @@ export function roundMatrix(report, forecastLimit = 0, onFallback) {
     rows.forEach(row => {
       const values = observations.get(row.round);
       const state = timeline.get(row.round);
-      const fallback = !state?.terminalBefore && !row.boss && roundSettled(evidence.get(row.round));
-      const items = matrixItems(values ?? emptyMatrixValues, fallback);
-      if (fallback && onFallback) {
+      const settled = !state?.terminalBefore && !row.boss && roundSettled(evidence.get(row.round));
+      const items = matrixItems(values ?? emptyMatrixValues, settled);
+      if (settled && onFallback) {
         for (const item of items) {
-          if (item.placeholder) onFallback(row.round, seat, item.key === 'assist' ? 'count' : item.key);
+          if (item.value === '—') onFallback(row.round, seat, item.key === 'assist' ? 'count' : item.key);
         }
       }
       row[key] = {items, stateLabel:state?.label};
@@ -324,8 +317,9 @@ export function roundMatrix(report, forecastLimit = 0, onFallback) {
     });
     // 合计行是"实时表达式"：对当前全部已观察回合求数值和，不等所有回合结束。
     const assists = assistTotal(report, seat, lastObserved, timeline, bosses);
-    summary[key] = {items:matrixItems(metrics.map(([metric], index) => metric === 'assist'
-      ? assists : liveTotal(recorded.map(values => values[index]))), false, assists.fallback)};
+    const totals = metrics.map(([metric], index) => metric === 'assist'
+      ? assists : liveTotal(recorded.map(values => values[index])));
+    summary[key] = {items:matrixItems(totals)};
   }
   if (rounds.length) rows.push(summary);
   return {columns, rows};
@@ -356,9 +350,9 @@ export function overviewRows(report, onFallback) {
         const settled = roundSettled(row) && !bosses.includes(round) && !state?.terminalBefore && roster.has(seat);
         const zeroPower = settled && metric === 'power' && (value.value === null || value.value === 0)
           && completeZero(roundMetric(row, 'leaks', seat));
-        const shown = zeroPower ? {value:'0'} : roundDisplay(metric, value, settled);
-        if (shown.placeholder) onFallback?.(round, seat, metric === 'assist' ? 'count' : metric);
-        result[key] = state && (state.terminalBefore || shown.value === '—') ? state.label : shown.value;
+        const shown = zeroPower ? '0' : renderRoundMetric(metric, value);
+        if (settled && shown === '—') onFallback?.(round, seat, metric === 'assist' ? 'count' : metric);
+        result[key] = state && (state.terminalBefore || shown === '—') ? state.label : shown;
         if (seen.has(round) && !state?.terminalBefore) aggregate.set(key, [...(aggregate.get(key) ?? []), value]);
       }
     }
@@ -371,7 +365,7 @@ export function overviewRows(report, onFallback) {
   };
   for (const seat of seats) {
     const sum = assistTotal(report, seat, last, timelines.get(seat), bosses);
-    summary['assist' + seat] = renderMetric('assist', sum, sum.fallback && roster.has(seat));
+    summary['assist' + seat] = renderMetric('assist', sum);
   }
   return [...rows, summary];
 }
@@ -417,13 +411,13 @@ export function assistRows(report, round, onFallback) {
   const byKiller = matrix.map((values, index) => {
     const state = states[index];
     const knownSeat = covered.has(seats[index]) || report.players?.[seats[index]] != null;
-    const total = renderMetric('assist', combined.get(seats[index]), settled && knownSeat);
-    if (knownSeat && !state?.terminalBefore && total === '0') onFallback?.(round, seats[index], 'count');
+    const total = renderMetric('assist', combined.get(seats[index]));
+    if (settled && knownSeat && !state?.terminalBefore && total === '—') onFallback?.(round, seats[index], 'count');
     return {id: seats[index], killer: playerName(report, seats[index]),
       ...Object.fromEntries(values.map((value, col) => {
         const active = knownSeat && (covered.has(seats[col]) || report.players?.[seats[col]] != null)
           && !state?.terminalBefore && !states[col]?.terminalBefore;
-        const text = value.value === null ? (settled ? '0' : '—') : String(value.value);
+        const text = display(value.value);
         if (settled && active && col !== index && value.value === null)
           onFallback?.(round, seats[index], 'pair', seats[col]);
         return ['seat' + seats[col], active || (value.token > 0 && !state?.terminalBefore && !states[col]?.terminalBefore) ? text : '—'];

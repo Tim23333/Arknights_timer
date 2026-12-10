@@ -54,7 +54,7 @@ def _record_settlement_fallback(body: dict, labels: dict[str, str]) -> None:
         values = sorted(rounds[number])
         seats = ((f'{pair // 10}→{pair % 10}' for pair in values) if field == 'pair' else map(str, values))
         details.append(f"第 {number} 回合席位 {'、'.join(seats)}")
-    _LOG.info('%s证据不足，界面以 0 占位，实际值未知（战报 %s）%s',
+    _LOG.info('%s证据不足，界面显示 —，实际值未知（战报 %s）%s',
               labels[field], session or '未提供标识', '，'.join(details),
               extra={'evt': body['event'], 'scope': 'garrison'})
 

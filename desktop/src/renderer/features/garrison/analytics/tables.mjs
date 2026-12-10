@@ -432,7 +432,7 @@ export function roundMatrixTable(host) {
       if (status && content.items.every(item => item.value === '—')) {
         return {text:status, content:{status}};
       }
-      const text = content.items.map(({label,value,placeholder}) => `${label} ${placeholder || value === '—' ? '不可用' : value}`).join(' · ');
+      const text = content.items.map(({label,value}) => `${label} ${value === '—' ? '不可用' : value}`).join(' · ');
       return {text, title:status ? `${status} · ${text}` : text, content:status ? {...content, stateLabel:status} : content};
     },
   });

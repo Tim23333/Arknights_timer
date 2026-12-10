@@ -55,7 +55,7 @@ def test_loopback_failure_contract(log, tmp_path):
         assert post(route, fallback)[0] == 200
         record = log.snapshot()['items'][-1]['record']
         assert record['evt'] == fallback['event'] and record['scope'] == 'garrison'
-        assert '实际值未知' in record['msg'] and '第 4 回合席位 1、4' in record['msg']
+        assert '界面显示 —，实际值未知' in record['msg'] and '第 4 回合席位 1、4' in record['msg']
         assert post(route, {**fallback, 'rounds': {'4': [True]}})[0] == 400
         assert post(route, {**fallback, 'field': 'pair', 'rounds': {'4': [21, 24]}})[0] == 200
         assert '第 4 回合席位 2→1、2→4' in log.snapshot()['items'][-1]['record']['msg']
