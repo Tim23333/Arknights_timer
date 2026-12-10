@@ -11,6 +11,38 @@ export function levelPath(value) {
   return normalized.startsWith('roguelike/') ? 'obt/' + normalized : normalized;
 }
 const rogueLevel = /^obt\/roguelike\/ro([1-6])\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+$/;
+const alternateLevel = /^(obt\/roguelike\/ro([1-6])\/)(levelreplacers|dlc\d+)\/(level_rogue\2[_-][a-z0-9_-]+)$/;
+const rogue4BossBase = new Map([
+  ['ro4_b_4_c', ['ro4_b_4', 'level_rogue4_b-4']],
+  ['ro4_b_4_d', ['ro4_b_4_b', 'level_rogue4_b-4-b']],
+  ['ro4_b_5_c', ['ro4_b_5', 'level_rogue4_b-5']],
+  ['ro4_b_5_d', ['ro4_b_5_b', 'level_rogue4_b-5-b']],
+]);
+
+export function roguelikeBaseTarget(target) {
+  if (typeof target?.stageId !== 'string' || !target.stageId) return null;
+  const path = levelPath(target.levelId);
+  const boss = rogue4BossBase.get(target.stageId);
+  if (boss && (!target.topicId || target.topicId === 'rogue_4')) {
+    const prefix = 'obt/roguelike/ro4/';
+    const original = 'level_rogue4_' + target.stageId.slice(4).replaceAll('_','-');
+    if (path === prefix + original) {
+      return {...target,topicId:'rogue_4',stageId:boss[0],levelId:prefix + boss[1]};
+    }
+  }
+  const match = alternateLevel.exec(path);
+  if (!match) return null;
+  const [,prefix,theme,folder,file] = match;
+  const topicId = `rogue_${theme}`;
+  if (target.topicId && target.topicId !== topicId) return null;
+  if (folder === 'levelreplacers') {
+    return {...target,topicId,levelId:prefix + file.replace(/_r\d+$/, '')};
+  }
+  const suffix = `_${folder}`;
+  if (!file.endsWith(suffix)) return null;
+  const stageId = target.stageId.endsWith(suffix) ? target.stageId.slice(0,-suffix.length) : target.stageId;
+  return {...target,topicId,stageId,levelId:prefix + file.slice(0,-suffix.length)};
+}
 
 export function snapshotQuery(snapshotId) {
   return snapshotId ? `&snapshot=${encodeURIComponent(snapshotId)}` : '';

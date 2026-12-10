@@ -21,7 +21,16 @@ test('both map followers load a first-floor focus without a current node in all 
   });
   let rejectElite = false;
   const stageRequests = [];
+  const missingExact = 'review_missing_detail.json:0';
+  const livePath = 'obt/roguelike/ro4/levelreplacers/level_rogue4_1-2_r2';
+  const liveStageId = 'ro4_e_1_2';
+  let missingExactRequests = 0;
   await page.route('**/api/stage-simulator/stage?*', async route => {
+    if (new URL(route.request().url()).searchParams.get('id') === missingExact) {
+      missingExactRequests++;
+      await route.fulfill({status:404,json:{error:'关卡配置不存在'}});
+      return;
+    }
     const response = await route.fetch();
     const body = await response.json();
     stageRequests.push({level:body.config?.levelId,rejectElite});
@@ -49,15 +58,24 @@ test('both map followers load a first-floor focus without a current node in all 
     [4,'Obt/Roguelike/RO4/LevelReplacers/level_rogue4_1-4_r2','normal'],
     [4,'Obt/Roguelike/RO4/LevelReplacers/level_rogue4_1-4_r2','elite'],
     [4,'Obt/Roguelike/RO4/LevelReplacers/level_rogue4_5-8_r1','normal',false,true],
+    [4,'Obt/Roguelike/RO4/LevelReplacers/level_rogue4_1-2_r1','normal',false,false,'ro4_n_1_2','level_rogue4_1-2.json:0'],
+    [4,'Obt/Roguelike/RO4/LevelReplacers/level_rogue4_1-2_r2','elite',false,false,'ro4_n_1_2','level_rogue4_1-2.json:0'],
+    [5,'Obt/Roguelike/RO5/DLC1/level_rogue5_1-1_dlc1','normal',false,false,'ro5_n_1_1','level_rogue5_1-1.json:0'],
+    [6,'Obt/Roguelike/RO6/DLC1/level_rogue6_3-4_dlc1','elite',false,false,'ro6_e_3_4_dlc1','level_rogue6_3-4.json:0'],
+    [4,'Obt/Roguelike/RO4/level_rogue4_b-4-c','normal',false,false,'ro4_b_4_c','level_rogue4_b-4.json:0'],
+    [4,'Obt/Roguelike/RO4/level_rogue4_b-4-d','normal',false,false,'ro4_b_4_d','level_rogue4_b-4-b.json:0'],
+    [4,'Obt/Roguelike/RO4/level_rogue4_b-5-c','normal',false,false,'ro4_b_5_c','level_rogue4_b-5.json:0'],
+    [4,'Obt/Roguelike/RO4/level_rogue4_b-5-d','normal',false,true,'ro4_b_5_d','level_rogue4_b-5-b.json:0'],
     [6,null,'elite',true]];
-  for (const [theme,replacement,variant,unavailable,partial] of cases) {
+  for (const [theme,replacement,variant,unavailable,partial,stageOverride,baseSelection] of cases) {
     rejectElite = Boolean(unavailable);
     const topicId = `rogue_${theme}`;
     const response = await page.request.get(new URL(`/api/resources/roguelike-catalog?topic=${topicId}`,service.url).href);
     assert.equal(response.ok(),true);
     const catalog = await response.json();
-    const battle = Object.entries(catalog.stages).find(([id,stage]) => unavailable ? id === 'ro6_n_1_2' : replacement
-      ? id === (partial ? 'ro4_n_5_8' : 'ro4_n_1_4') : id.startsWith(`ro${theme}_n_1_`) && stage.variant === 'normal');
+    const exactId = stageOverride ?? (unavailable ? 'ro6_n_1_2' : replacement && (partial ? 'ro4_n_5_8' : 'ro4_n_1_4'));
+    const battle = Object.entries(catalog.stages).find(([id,stage]) => exactId
+      ? id === exactId : id.startsWith(`ro${theme}_n_1_`) && stage.variant === 'normal');
     assert.ok(battle,`a first-floor battle exists for ${topicId}`);
     const [stageId,stage] = battle;
     const run = {
@@ -78,9 +96,10 @@ test('both map followers load a first-floor focus without a current node in all 
     await board.scrollIntoViewIfNeeded();
     await board.locator('[data-cell][data-key]').first().waitFor();
     assert.equal(await board.getByRole('img',{name:'空棋盘，暂无地图数据'}).count(),0);
-    const key = await page.locator('#stage-simulator').getAttribute('data-node-target');
-    assert.ok(key?.includes(run.runId),`${topicId} follows the current run`);
-    assert.ok(key.includes(replacement || stage.levelId));
+    await page.waitForFunction(({runId, levelId}) => {
+      const key = document.querySelector('#stage-simulator')?.dataset.nodeTarget;
+      return key?.includes(runId) && key.includes(levelId);
+    }, {runId:run.runId,levelId:replacement || stage.levelId});
     const simulation = page.locator('[data-simulator-viewport]');
     await simulation.scrollIntoViewIfNeeded();
     await simulation.locator('canvas').first().waitFor();
@@ -89,9 +108,21 @@ test('both map followers load a first-floor focus without a current node in all 
       return !panel.querySelector('[data-simulator-play]').disabled ||
         Boolean(panel.querySelector('[data-simulator-static-map]')?.shadowRoot?.querySelector('[data-cell][data-key]'));
     });
+    if (baseSelection) {
+      assert.equal(await page.locator('#stage-simulator [data-stage-picker]').getAttribute('data-stage-selection'),baseSelection);
+      assert.equal(await page.locator('[data-simulator-play]').isEnabled(),true);
+      assert.equal(await page.locator('[data-simulator-variant]').inputValue(),variant);
+      assert.equal(await page.locator('[data-simulator-status]').textContent(),'');
+      if (stageOverride === 'ro4_n_1_2' && variant === 'normal') {
+        await page.locator('[data-simulator-play]').click();
+        await page.waitForFunction(() => /^0:0[1-9] \/ /.test(document.querySelector('[data-simulator-clock]').textContent));
+        await page.locator('[data-simulator-play]').click();
+      }
+    }
     const enemies = page.locator('#enemy-preview-side');
     await enemies.scrollIntoViewIfNeeded();
     if (unavailable) {
+      assert.equal(await page.locator('[data-simulator-play]').isDisabled(),true);
       try {
         await enemies.getByText('暂无法生成此关卡的敌人预告',{exact:true}).waitFor({timeout:8000});
       } catch (error) {
@@ -111,5 +142,42 @@ test('both map followers load a first-floor focus without a current node in all 
     if (partial) await enemies.getByText('部分敌人缺少可核验的数值资料',{exact:true}).waitFor();
     t.diagnostic(`${topicId}: ${stageId} ${replacement || 'base'} ${variant} loaded with enemy preview`);
   }
+  rejectElite = false;
+  await page.route('**/api/stage-simulator/stages', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.stages = body.stages.filter(stage =>
+      stage.id !== liveStageId || stage.levelPath?.toLowerCase() !== livePath);
+    body.stages.push({file:'review_missing_detail.json',row:0,id:liveStageId,levelPath:livePath,name:'公害'});
+    await route.fulfill({response,json:body});
+  });
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.locator('#modules[data-rogue-offline]').waitFor();
+  await page.locator('#overview-global, #global-map-panel').evaluateAll(panels => {
+    for (const panel of panels) panel.open = true;
+  });
+  const stamp = {captureSource:'pc',collectionState:'current',policyGeneration:0,sessionId:'replacement-live',sourceFrame:30};
+  const liveStage = {name:'公害',stageId:'ro4_e_1_2',levelId:'Obt/Roguelike/RO4/LevelReplacers/level_rogue4_1-2_r2'};
+  service.command('soak-replay ' + JSON.stringify({captureEngines:{source:'pc',general_enabled:true},
+    stage:{meta:stamp,stage:liveStage,squad:[]},
+    stage_global:{meta:stamp,identity:{levelId:liveStage.levelId,stageName:liveStage.name},runtime:{state:'PLAYING'}},
+    stage_enemy_preview:{meta:stamp,levelId:liveStage.levelId,context:{variant:'elite'},routes:[]},
+  }));
+  try {
+    await page.waitForFunction(() =>
+      document.querySelector('#stage-simulator [data-stage-picker]').dataset.stageSelection === 'level_rogue4_1-2.json:0' &&
+      !document.querySelector('[data-simulator-play]').disabled,undefined,{timeout:8000});
+  } catch (error) {
+    t.diagnostic(JSON.stringify({stageRequests:stageRequests.slice(-6),ui:await page.evaluate(()=>({
+      status:document.querySelector('[data-simulator-status]').textContent,
+      selection:document.querySelector('#stage-simulator [data-stage-picker]').dataset.stageSelection,
+      nodeTarget:document.querySelector('#stage-simulator').dataset.nodeTarget,
+      offline:document.querySelector('#modules').hasAttribute('data-rogue-offline'),
+    }))}));
+    throw error;
+  }
+  assert.equal(await page.locator('[data-simulator-variant]').inputValue(),'elite');
+  assert.equal(await page.locator('[data-simulator-status]').textContent(),'');
+  assert.equal(missingExactRequests,1);
   assert.deepEqual(errors,[]);
 });

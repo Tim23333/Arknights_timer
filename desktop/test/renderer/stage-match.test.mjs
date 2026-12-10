@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {hasRoguelikePlayback, hasRoguelikePreview, matchRoguelikeStage, matchStage, stageAssetRoot, stageQuery,
+import {hasRoguelikePlayback, hasRoguelikePreview, matchRoguelikeStage, matchStage, roguelikeBaseTarget, stageAssetRoot, stageQuery,
   supportsRoguelikeStage} from '../../src/renderer/features/stage-simulator/stageMatch.mjs';
 
 const selected = {
@@ -28,6 +28,19 @@ test('battle following never substitutes a different known path with the same ba
   assert.equal(matchStage([different],battle),null);
   assert.equal(matchStage([different,legacy,selected],battle),selected);
   assert.equal(matchStage([different,legacy],battle),legacy);
+});
+
+test('base playback matches known alternate paths without crossing stage, theme, or variant', () => {
+  const replacement = {...target,levelId:'Obt/Roguelike/RO6/LevelReplacers/level_rogue6_3-4_r2'};
+  const base = roguelikeBaseTarget(replacement);
+  assert.equal(base.variant,'elite');
+  assert.equal(matchRoguelikeStage([selected],base),selected);
+  assert.equal(matchRoguelikeStage([selected],roguelikeBaseTarget({...replacement,stageId:'ro6_e_2_1'})),null);
+  assert.equal(roguelikeBaseTarget({...replacement,topicId:'rogue_5'}),null);
+  assert.equal(roguelikeBaseTarget({...replacement,levelId:'Obt/Roguelike/RO6/DLC2/level_rogue6_3-4_dlc1'}),null);
+  const dlc = {...target,levelId:'Obt/Roguelike/RO6/DLC1/level_rogue6_3-4_dlc1',stageId:'ro6_e_3_4_dlc1'};
+  assert.equal(matchRoguelikeStage([selected],roguelikeBaseTarget(dlc)),selected);
+  assert.equal(roguelikeBaseTarget(target),null);
 });
 
 test('detail identity and runnable variant are checked separately', () => {

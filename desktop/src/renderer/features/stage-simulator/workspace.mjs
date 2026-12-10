@@ -1,7 +1,7 @@
 import {createSimulatorControls,timeLabel} from './controls.mjs';
-import {hasRoguelikePlayback, hasRoguelikePreview, levelPath, matchRoguelikeStage, matchStage, selector, stageKey,
+import {hasRoguelikePlayback, hasRoguelikePreview, levelPath, matchRoguelikeStage, matchStage, roguelikeBaseTarget, selector, stageKey,
   stageQuery, stageSearchIdentifiers, supportsRoguelikeStage} from './stageMatch.mjs';
-import {failureText, reportDiagnostic, requestJson} from '../../shared/api/diagnostics.mjs';
+import {failureText, reportDiagnostic, requestJson, RequestFailure} from '../../shared/api/diagnostics.mjs';
 import {createMapRenderer} from '../../shared/map/renderer.mjs';
 import {boardFromLevel} from '../deployment-planner/model.mjs';
 import {jsonPeak,MiB,resourceMetadata} from '../../shared/resources/metadataCache.mjs';
@@ -38,6 +38,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
   });
   let stages, listing, loading, playback, snapshotId, manualDraft, latestBattle, followedKey, previewBattleKey;
   let latestNodeTarget, nodeInputs, nodeInputKey, staticBoard, listingUnavailable;
+  let basePlayback = false;
   let retainFollowView = false;
   let pendingRestore;
   let active = false, opened = false, animation = 0, retrySelection = false;
@@ -58,7 +59,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
   const emptyStatus = () => active ? '' : follow.checked ? '等待进入 PC 肉鸽关卡' : '请选择关卡';
 
   function showPreview({map,enemies}) {
-    if (follow.checked && latestNodeTarget) return;
+    if (follow.checked && (latestNodeTarget || basePlayback)) return;
     const preview = {...enemies,snapshotId};
     const configured = usesSavedConditions();
     if (previewBattleKey) {
@@ -186,6 +187,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
     playback = null;
     staticBoard?.destroy();
     staticBoard = null;
+    basePlayback = false;
     previewBattleKey = undefined;
     viewport.replaceChildren();
     play.disabled = reset.disabled = seek.disabled = speed.disabled = true;
@@ -243,6 +245,26 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
     return stage;
   }
 
+  async function followPlayback(target, selected, snapshot, signal, scope) {
+    const playable = async (entry, identity) => {
+      if (!entry || entry.previewOnly) return null;
+      let stage;
+      try { stage = await nodeStage(entry,snapshot,signal,scope); }
+      catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof RequestFailure && error.status === 404) return null;
+        throw error;
+      }
+      return supportsRoguelikeStage(stage,identity,entry,snapshot) && hasRoguelikePlayback(stage,identity) ? stage : null;
+    };
+    const exact = await playable(selected,target);
+    if (exact) return {stage:exact};
+    const base = roguelikeBaseTarget(target);
+    const selection = base && matchRoguelikeStage(stages ?? [],base);
+    const stage = await playable(selection,base);
+    return stage ? {stage,selection} : null;
+  }
+
   async function loadNodeReference(target, signal, withEnemies) {
     const scope = feedback?.scope?.();
     const unavailable = withEnemies ? {state:'failed',rows:[],routes:[],conditions:[],issues:{configuration:'unavailable'},
@@ -279,65 +301,61 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
     return {map:await staticNodeBoard(target,snapshot,signal,scope),enemies:unavailable};
   }
 
-  async function loadStage(nodeTarget, exactStage) {
+  async function loadStage(followTarget, exactStage) {
     const scope = feedback?.scope?.();
     loading?.abort();
     retrySelection = false;
     clear();
     variant.disabled = true;
     const stageId = stagePicker.value;
-    if (!stageId && !nodeTarget) { status.textContent = emptyStatus(); return; }
+    if (!stageId && !followTarget) { status.textContent = emptyStatus(); return; }
     const expectedBattleKey = follow.checked ? latestBattle?.key : undefined;
     const started = performance.now();
     const controller = new AbortController();
     loading = controller;
     status.textContent = follow.checked ? '' : '正在载入关卡和播放素材…';
     try {
-      if (nodeTarget && !exactStage) {
-        await showStaticNode(nodeTarget,controller,scope);
+      const resolved = followTarget && await followPlayback(followTarget,exactStage,snapshotId,controller.signal,scope);
+      if (followTarget && !resolved) {
+        await showStaticNode(followTarget,controller,scope);
         return;
       }
-      const stage = nodeTarget ? await nodeStage(exactStage,snapshotId,controller.signal,scope)
-        : await get(stageQuery(stageId,snapshotId),controller.signal,scope);
+      const stage = resolved?.stage ?? await get(stageQuery(stageId,snapshotId),controller.signal,scope);
       if (controller.signal.aborted) return;
       if (stage.config?.previewOnly) {
-        const target = nodeTarget ?? latestBattle ?? {key:`preview:${snapshotId}:${stageId}`,
+        const target = latestBattle ?? {key:`preview:${snapshotId}:${stageId}`,
           levelId:stage.config.levelId,stageId:stage.config.id};
         await showStaticNode(target,controller,scope);
-        return;
-      }
-      if (nodeTarget && (!supportsRoguelikeStage(stage,nodeTarget,exactStage,snapshotId) ||
-                        !hasRoguelikePlayback(stage,nodeTarget))) {
-        await showStaticNode(nodeTarget,controller,scope);
         return;
       }
       const engine = await import('./original/entry.mjs');
       if (controller.signal.aborted) return;
       const surface = viewport.appendChild(panel.ownerDocument.createElement('div'));
+      basePlayback = Boolean(resolved?.selection);
       const inputs = inputsForSelection();
       const next = await engine.createStagePlayback(surface, stage, {
-        signal: controller.signal, variant: nodeTarget?.variant ?? variant.value, battleInputs:inputs,
-        draft:nodeTarget ? undefined : pendingRestore?.draft,
+        signal: controller.signal, variant: followTarget?.variant ?? variant.value, battleInputs:inputs,
+        draft:followTarget ? undefined : pendingRestore?.draft,
         onChange: () => {
           if (surface.isConnected && !controller.signal.aborted) showTime();
         },
       });
       if (controller.signal.aborted) {next.destroy(); surface.remove(); return;}
       playback = next;
+      if (resolved?.selection) stagePicker.setSelection(selector(resolved.selection),followTarget.stageName || followTarget.stageId);
       previewBattleKey = expectedBattleKey;
       const latestInputs = inputsForSelection();
       if (inputs !== latestInputs) next.changeScenario('useBattleInputs',latestInputs);
       controls.setAssets(stage.portraits,stage.snapshotId);
-      controls.render(next.view,usesSavedConditions(),Boolean(nodeTarget));
+      controls.render(next.view,usesSavedConditions(),Boolean(latestNodeTarget));
       controls.applyDisplay(next);
       showTime();
       showPreview(next.preview);
-      await new Promise(resolve => view.requestAnimationFrame(resolve));
       if (controller.signal.aborted) return;
       panel.dataset.loadMs = String(Math.round(performance.now() - started));
       play.disabled = reset.disabled = speed.disabled = false;
       status.textContent = '';
-      const restore = nodeTarget ? null : pendingRestore;
+      const restore = followTarget ? null : pendingRestore;
       if (restore) {
         await next.durationReady;
         if (controller.signal.aborted || playback !== next) return;
@@ -364,8 +382,8 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
       status.textContent = failureText(error,'地图模拟器无法载入关卡');
       if (!follow.checked && feedback) feedback.fail('模拟关卡载入失败','ui.asset_unavailable',error,scope);
       else void reportDiagnostic('ui.asset_unavailable',error,scope);
-      if (nodeTarget && exactStage) {
-        try { await showStaticNode(nodeTarget,controller,scope); }
+      if (followTarget) {
+        try { await showStaticNode(followTarget,controller,scope); }
         catch (fallbackError) { void reportDiagnostic('ui.asset_unavailable',fallbackError,scope); }
       }
     } finally {
@@ -374,6 +392,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
   }
 
   function inputsForSelection() {
+    if (basePlayback) return undefined;
     if (follow.checked && latestNodeTarget) return nodeInputs;
     const stage = stages?.find(row => selector(row) === stagePicker.value);
     const conditions = runConditions ?? (follow.checked ? liveConditions : null);
@@ -436,11 +455,23 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
       return;
     }
     const next = latestBattle && matchStage(stages ?? [],latestBattle);
-    const key = JSON.stringify([latestBattle?.key, next && selector(next)]);
+    const observedVariant = latestBattle?.context?.variant;
+    const liveVariant = observedVariant === 'elite' || (observedVariant !== 'normal' &&
+      /^ro[1-6]_e_/.test(latestBattle?.stageId)) ? 'elite' : 'normal';
+    const livePath = levelPath(latestBattle?.levelId);
+    const liveTarget = latestBattle && {...latestBattle,variant:liveVariant,
+      levelId:livePath.includes('/') ? livePath : next?.levelPath || livePath};
+    const base = roguelikeBaseTarget(liveTarget);
+    const key = JSON.stringify([latestBattle?.key, next && selector(next), base && liveVariant]);
     if (key === followedKey) return;
     followedKey = key;
     stagePicker.setSelection(next ? selector(next) : '');
     variant.value = 'normal';
+    if (base) {
+      const target = {...liveTarget,topicId:base.topicId};
+      void loadStage(target,matchRoguelikeStage(stages ?? [],target));
+      return;
+    }
     void loadStage();
     if (!next && latestBattle) status.textContent = `${latestBattle.stageName || latestBattle.levelId} · 暂无匹配的播放配置`;
   }
@@ -562,7 +593,7 @@ export function createStageSimulatorWorkspace(panel, onStagePreview, onFollow, f
       loadList();
     }
     syncFollow();
-    if (playback && follow.checked && latestNodeTarget && inputsChanged) changeScenario('useBattleInputs',nodeInputs);
+    if (playback && !basePlayback && follow.checked && latestNodeTarget && inputsChanged) changeScenario('useBattleInputs',nodeInputs);
     if (retrySelection) loadStage();
   }, suspend() {
     opened = false;

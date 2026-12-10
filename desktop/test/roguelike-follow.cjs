@@ -133,7 +133,10 @@ test('roguelike followers restore separate drafts and render a run-owned 3-colum
     await bothExist[0].waitFor();
     for (const control of bothExist) assert.equal(await control.isChecked(),true);
     const emptyBoard = {name:'空棋盘，暂无地图数据'};
-    await page.locator('#global-perspective-map').getByRole('img',emptyBoard).waitFor();
+    const globalBoard = page.locator('#global-perspective-map');
+    await globalBoard.scrollIntoViewIfNeeded();
+    await globalBoard.getByRole('img',emptyBoard).waitFor();
+    await deploy('board').scrollIntoViewIfNeeded();
     await deploy('board').getByRole('img',emptyBoard).waitFor();
     assert.equal(await deploy('board').getByRole('button').count(),0);
     const preview = page.locator('#enemy-preview-side');
@@ -168,11 +171,11 @@ test('roguelike followers restore separate drafts and render a run-owned 3-colum
     assert.equal(await page.locator('[data-rogue="current-node-description"]').textContent(),'刚刚到达的节点。');
     assert.match(await page.locator('[data-rogue="selected-entry"]').textContent(),/构想 −1/);
     assert.match(await page.locator('[data-rogue="selected-effects"]').textContent(),/更强的敌人/);
-    await page.locator('[data-simulator-static-map]').scrollIntoViewIfNeeded();
-    await page.locator('[data-simulator-static-map] [data-cell]').first().waitFor({state:'attached'});
+    await simulator('viewport').scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => !document.querySelector('[data-simulator-play]').disabled);
     const stageMap = page.locator('#global-perspective-map');
     await stageMap.locator('[data-cell][data-key="tile_start"]').first().waitFor({state:'attached'});
-    assert.equal(await simulator('play').isDisabled(),true);
+    assert.equal(await simulator('status').textContent(),'');
     await page.waitForFunction(() => document.querySelector('[data-deploy-stage]').value.includes('信号灯'));
     const fullReplacementPath = 'obt/roguelike/ro4/levelreplacers/level_rogue4_t-2_r1';
     assert.ok(followedPaths.some(key => key?.toLowerCase() === fullReplacementPath));
@@ -184,7 +187,7 @@ test('roguelike followers restore separate drafts and render a run-owned 3-colum
     assert.equal(followedPaths.length,requestsBeforeRepeatedSample);
     await send('roguelike',{...previewRun,selectedNode:null});
     await page.locator('#global-map-retained').waitFor();
-    await page.locator('[data-simulator-static-map] [data-cell]').first().waitFor({state:'attached'});
+    assert.equal(await simulator('play').isDisabled(),false);
     assert.equal(await deploy('board').getByRole('img',emptyBoard).count(),0);
     assert.equal(await page.locator('[data-rogue="selected"]').textContent(),'');
 
