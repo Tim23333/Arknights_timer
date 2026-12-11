@@ -46,6 +46,7 @@ class PayloadInterner:
         self._entries[key]=(value,weight);self.weight+=weight;return value
     def intern(self,value):
         """Only accept a fully validated/frozen payload from EventLog boundary."""
+        container_payload=type(value) in (FrozenMapping,FrozenTuple)
         memo={}
         def node(v):
             kind=type(v)
@@ -70,7 +71,13 @@ class PayloadInterner:
             elif kind is bool:parts=[b'1' if v else b'0'];tag=b'bool'
             elif v is None:parts=[];tag=b'null'
             else:raise ValueError('payload interning requires validated primitive/frozen nodes')
-            fingerprint=self._fingerprint(tag,parts);deep=sys.getsizeof(v)
+            deep=sys.getsizeof(v)
+            if container_payload:
+                # Leaves contribute typed bytes to the parent's fingerprint.
+                # Keeping the original leaf avoids both per-leaf LRU work and
+                # rebuilding parents solely because equal scalar objects differ.
+                return v,tag+b':'+(parts[0] if parts else b''),deep
+            fingerprint=self._fingerprint(tag,parts)
             return (self._reuse(fingerprint,v,deep),fingerprint,deep)
         return node(value)[0]
     def statistics(self):
