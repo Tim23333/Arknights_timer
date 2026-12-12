@@ -207,6 +207,8 @@ npm ci
 
 ### 启动主程序
 
+Windows 开发环境优先使用 `BREEZE_PYTHON` 指定的解释器，其次使用已激活的虚拟环境或仓库根目录的 `.venv`。在项目根目录启动即可使用两端采集。
+
 ```bash
 npm start
 ```
