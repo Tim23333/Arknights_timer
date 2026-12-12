@@ -1,11 +1,15 @@
-import {createBreezePlugin, pet} from '/plugins/breeze/src/index.mjs';
+import {createBreezePlugin, createBreezePrompt, pet} from '/plugins/breeze/src/index.mjs';
 import {preference, reportDiagnostic, requestJson} from '../shared/api/diagnostics.mjs';
 import {registerPluginResources} from '../shared/resources/catalog.mjs';
+import {confirmAction} from '../shared/components/confirmDialog.mjs';
 
 export {pet};
 
 const menu = document.getElementById('pet-menu');
 let anchor;
+export const breezePrompt = createBreezePrompt({
+  document, confirm:confirmAction, anchor:() => anchor ?? document.querySelector('.dshwv-img'),
+});
 
 function positionMenu() {
   if (!anchor || !menu.matches(':popover-open')) return;

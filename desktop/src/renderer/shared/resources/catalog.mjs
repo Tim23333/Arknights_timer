@@ -1,19 +1,28 @@
-import {requestJson} from '../api/diagnostics.mjs';
+import {reportDiagnostic, requestJson} from '../api/diagnostics.mjs';
+import {jsonPeak,metadataKey,MiB,resourceMetadata} from './metadataCache.mjs';
 
-let pending;
 const plugins = new Map();
+const catalogLimit = 4 * MiB;
 
-export function resourceUrl(entry) {
+export function removeUnavailableImage(event) {
+  void reportDiagnostic('ui.asset_unavailable');
+  event.currentTarget.remove();
+}
+
+export function resourceUrl(entry, snapshotId = null) {
   if (!entry || typeof entry.path !== 'string' || !entry.path || entry.path.startsWith('/')
       || entry.path.split('/').some(part => part === '..' || part.includes('\\'))) {
     throw new Error('图片资源路径无效');
   }
-  return '/resources/' + entry.path.split('/').map(encodeURIComponent).join('/');
+  const path = entry.path.split('/').map(encodeURIComponent).join('/');
+  return snapshotId ? `/api/resources/asset/${encodeURIComponent(snapshotId)}/${path}` : '/resources/' + path;
 }
 
-export function loadResourceCatalog() {
-  if (!pending) {
-    pending = requestJson('/resources/catalog.json', {}, '内置图片资源清单不可用').then(catalog => {
+function catalogLoad(snapshotId) {
+  const query = snapshotId ? '?snapshot=' + encodeURIComponent(snapshotId) : '';
+  return {peak:jsonPeak(catalogLimit), async load() {
+    try {
+      const catalog = await requestJson('/resources/catalog.json' + query,{bodyLimit:catalogLimit},'图片资源清单不可用');
       if (catalog?.version !== 1 || !Array.isArray(catalog.entries)) throw new Error('图片资源清单格式无效');
       const ids = new Set();
       for (const entry of catalog.entries) {
@@ -22,9 +31,23 @@ export function loadResourceCatalog() {
         resourceUrl(entry);
       }
       return catalog;
-    }).catch(error => { pending = undefined; throw error; });
-  }
-  return pending;
+    } catch (error) {
+      void reportDiagnostic('ui.asset_unavailable',error);
+      throw error;
+    }
+  }};
+}
+
+export function withResourceCatalog(snapshotId,read) {
+  return resourceMetadata.use(metadataKey('catalog',snapshotId),catalogLoad(snapshotId),read);
+}
+
+export function acquireResourceCatalog(snapshotId) {
+  return resourceMetadata.acquire(metadataKey('catalog',snapshotId),catalogLoad(snapshotId));
+}
+
+export function loadResourceCatalog(snapshotId = null) {
+  return withResourceCatalog(snapshotId,catalog => catalog);
 }
 
 export function registerPluginResources(catalog) {

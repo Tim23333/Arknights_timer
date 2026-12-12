@@ -50,6 +50,25 @@ def test_loopback_failure_contract(log, tmp_path):
         assert 'opaque-value' not in json.dumps(record)
 
         route = 'api/diagnostics/event'
+        fallback = {'event': 'garrison.assist.display_fallback', 'field': 'count',
+                    'session': 'a' * 32, 'rounds': {'4': [1, 4]}}
+        assert post(route, fallback)[0] == 200
+        record = log.snapshot()['items'][-1]['record']
+        assert record['evt'] == fallback['event'] and record['scope'] == 'garrison'
+        assert '界面显示 —，实际值未知' in record['msg'] and '第 4 回合席位 1、4' in record['msg']
+        assert post(route, {**fallback, 'rounds': {'4': [True]}})[0] == 400
+        assert post(route, {**fallback, 'field': 'pair', 'rounds': {'4': [21, 24]}})[0] == 200
+        assert '第 4 回合席位 2→1、2→4' in log.snapshot()['items'][-1]['record']['msg']
+        assert post(route, {**fallback, 'field': 'pair', 'rounds': {'4': [22]}})[0] == 400
+        missing = {**fallback, 'event': 'garrison.settlement.display_fallback',
+                   'field': 'power', 'rounds': {'8': [1, 2, 4]}}
+        assert post(route, missing)[0] == 200
+        record = log.snapshot()['items'][-1]['record']
+        assert record['evt'] == missing['event'] and record['scope'] == 'garrison'
+        assert '漏怪战力证据不足' in record['msg'] and '第 8 回合席位 1、2、4' in record['msg']
+        for data in ({**missing, 'field': 'pair'}, {**missing, 'field': []},
+                     {**missing, 'rounds': {'8': [12]}}):
+            assert post(route, data)[0] == 400
         assert post(route, {'event': 'ui.export_failed', 'stack': 'report.mjs:12:7'}) == (200, {'ok': True})
         record = log.snapshot()['items'][-1]['record']
         assert record['lvl'] == 'error' and record['code'] == 'UI.EXPORT_FAILED'
@@ -61,6 +80,13 @@ def test_loopback_failure_contract(log, tmp_path):
         matches = [r['record'] for r in log.snapshot()['items'] if r['record']['evt'] == 'desktop.renderer-reload']
         assert len(matches) == 1 and matches[0]['lvl'] == 'warn' and matches[0]['exc'] is None
         assert matches[0]['ctx']['systemCode'] == 'EACCES'
+        for action, code in [('floating-note', 'UI.DESKTOP_WINDOW_FAILED'),
+                             ('floating-note-position', 'STORAGE.WRITE_FAILED'),
+                             ('workbench-zoom', 'STORAGE.WRITE_FAILED')]:
+            failure = {**recovered, 'action': action, 'code': code}
+            assert post(route, failure)[0] == 200
+            record = log.snapshot()['items'][-1]['record']
+            assert record['evt'] == 'desktop.' + action and record['code'] == code
         for data, expected in [({**recovered, 'systemCode': 'private-path'}, 400),
                                ({**recovered, 'systemCode': []}, 400),
                                ({'event': 'ui.export_failed', 'systemCode': 'EIO'}, 400),({**recovered, 'action': 'private-path'}, 400),
@@ -81,7 +107,7 @@ def test_loopback_failure_contract(log, tmp_path):
                 held += 1
             assert held == 16
             status, body = post(route, {'event': 'ui.action_failed'})
-            assert status == 503 and body['code'] == 'UI.REQUEST_FAILED'
+            assert status == 503 and body['code'] == 'UI.CAPACITY_EXCEEDED'
             assert log.snapshot()['items'][-1]['record']['evt'] == 'webui.capacity'
             with socket.create_connection(server._server.server_address, timeout=2) as idle:
                 # Rejection must reach a client still preparing its request, without holding admission.
@@ -152,7 +178,8 @@ def test_polling_failure_is_logged_once_until_recovery(method, source, event, ca
     clock = SimpleNamespace(poll_lifecycle=Mock(side_effect=outcomes))
     provider = Mock()
     provider.refresh_sample.side_effect = outcomes
-    runtime = SimpleNamespace(_stop_event=stop, _general_enabled=True, _auto_addressing_enabled=False,
+    runtime = SimpleNamespace(_stop_event=stop, _general_enabled=True, _pc_general_enabled=True,
+                              _auto_addressing_enabled=False,
                               _guest_clock=clock, _provider=provider, _field_policy=Mock(), _websocket_api=None,
                               _capture_source=source, _pc_capture=Mock(), _poll_pc=Mock(side_effect=outcomes))
     runtime._run_memory_worker = LifecycleRuntime._run_memory_worker.__get__(runtime)

@@ -2,22 +2,21 @@
 from collections import OrderedDict, deque
 from dataclasses import replace
 from datetime import datetime, timezone
+from time import monotonic
 from uuid import uuid4
 
+from .garrison_events import COMBAT_PHASES
 from .garrison_forecast import EnemyForecast
-from .garrison_host_recovery import PendingBossRounds
+from .garrison_host_recovery import PendingBossRounds, PendingSettlements, confirm_pc_scene
 from .garrison_operations import LocalOperations, operation_catalog
 from .garrison_packets import Flow, Segment
+from .garrison_pc_fusion import PcSceneFusion
 from .garrison_protocol_report import MatchScope, ProtocolAnalysis
 from .garrison_report import BattleReportHistory
 from .garrison_scene_contract import CONNECTION_LABELS, PHASE_LABELS, scene_field_states
+from .garrison_scene_contract import PHASE_ORDER as _PHASE_ORDER
 from .garrison_shop import RefreshCounts, decorate_shop, load_garrison_catalog
 from .garrison_shop_history import ShopHistory
-
-
-# Alternative phase codes describe the same stage of a round. Pause is unordered.
-_PHASE_ORDER = {0: 0, 1: 1, 2: 2, 3: 2, 102: 2, 103: 2, 100: 3, 4: 4,
-                5: 5, 101: 5, 6: 6, 104: 6, 7: 7, 8: 8}
 
 
 def _hidden_boss_finished(view, report, reason):
@@ -47,6 +46,9 @@ class _OwnedConnection(ProtocolAnalysis):
         self.last_boss_window = None
         self.awaiting_gap_scene = False
         self.renew_gap_wait = False
+        self.rejoin_frame = None
+        self.pending_settlements = PendingSettlements(host._pending_budget)
+        self.suspended_continuous = False
 
     def rebind(self, incoming):
         """Keep verified match evidence and adopt only the new socket's TCP epoch."""
@@ -69,13 +71,19 @@ class _OwnedConnection(ProtocolAnalysis):
         self.pending_boss, self.standby = incoming.pending_boss, None
         self.capture_opened()
 
-    def resume_transport(self):
+    def resume_transport(self, *, continuous=False):
         """Discard observations missed while waiting for a fresh downstream scene."""
         # This observation window starts midstream even when every byte of the
         # confirming scene survived. Events before confirmation were withheld.
         self._ever_midstream = True
         self.awaiting_gap_scene = False
         self._preparation.invalidate()
+        if continuous:
+            # Ownership was suspended, but both reassemblers and every message
+            # boundary survived. Keep phase witnesses until the new scene applies.
+            self.capture_opened()
+            return
+        self.pending_settlements.clear()
         self._streams['up'].discard_pending()
         self._framers['up'].reset()
         self._assist_dates.clear()
@@ -118,9 +126,13 @@ class _OwnedConnection(ProtocolAnalysis):
     def _consume(self, direction, output):
         if self.superseded:
             return
-        if direction == 'up' and self is not self.host._active:
+        if direction == 'up' and self is not self.host._active and self is not self.host._suspended:
             return
+        if output.gap:
+            self.suspended_continuous = False
+            self.pending_settlements.clear()
         if direction == 'down' and output.gap:
+            self.rejoin_frame = None
             self.pending_boss.clear()
             self.standby = None
             active = self is self.host._active
@@ -155,6 +167,19 @@ class _OwnedConnection(ProtocolAnalysis):
         if self.superseded:
             return
         event = frame.event
+        if frame.error:
+            self.suspended_continuous = False
+            self.pending_settlements.clear()
+        if (self is self.host._suspended and direction == 'up' and event is not None
+                and event.get('kind') in ('self_finish', 'help_finish')):
+            if self.suspended_continuous:
+                if not self.pending_settlements.offer(frame, self.scope.round):
+                    self._counters['report_dropped'] += 1
+            else:
+                self._counters['unscoped_messages'] += 1
+            return
+        if direction == 'down' and (frame.error or frame.message in (300, 302)):
+            self.rejoin_frame = None
         if (self.awaiting_gap_scene and self is self.host._suspended and direction == 'down'
                 and (frame.error or event is None or event.get('scene_report_error')
                      or (frame.message == 302 and 'active_seats' not in event))):
@@ -206,6 +231,9 @@ class _OwnedConnection(ProtocolAnalysis):
                 conn.apply_scope(frame)
             elif conn is self and event.get('identity') is None and self.standby is None:
                 self.pending_boss.observe(event)
+                if (frame.message == 302 and event.get('forceEndTime', 0) > 0
+                        and 'active_seats' in event and not event.get('scene_report_error')):
+                    self.rejoin_frame = (monotonic(), frame)
             return
         if conn is not self.host._active:
             return
@@ -224,8 +252,13 @@ class _OwnedConnection(ProtocolAnalysis):
 class HostSession:
     """One writer. Only a FULL_STATE from an owned flow can establish a match."""
 
-    def __init__(self, *, shop_history=None, message_rate=None):
+    def __init__(self, *, shop_history=None, message_rate=None, resume_report=None, evidence_only=False,
+                 on_protocol_close=None, pending_budget=None):
+        self._pending_budget = pending_budget
+        self._resume_report = resume_report
         self._message_rate = message_rate
+        self._evidence_only = evidence_only
+        self._on_protocol_close = on_protocol_close
         self._connections = OrderedDict()
         self._retired = deque(maxlen=32)
         self._closed = deque(maxlen=4)
@@ -239,6 +272,9 @@ class HostSession:
         self._identity = None
         self._view = None
         self._dirty = False
+        self._pc_scene = PcSceneFusion()
+        self._pc_scene_epoch = 0
+        self._had_pc_scene = False
 
     @property
     def suspended_transport(self) -> tuple[Flow, int | None, int, tuple[tuple[str, int, bytes], ...]] | None:
@@ -256,13 +292,20 @@ class HostSession:
     def reset(self, reason='source_reset', *, preserve_transport=False):
         """Suspend a verified TCP stream only when its source can recheck ownership."""
         candidate = self._active or self._suspended
+        was_active = candidate is not None and candidate is self._active
         self._disconnect(self._active, reason)
         self._connections.clear()
         self._suspended = None
+        if not preserve_transport and candidate is not None:
+            candidate.pending_settlements.clear()
         if (preserve_transport and candidate is not None and candidate.has_verified_scope
                 and candidate.scope.phase != 8):
             self._suspended = self._connections[candidate.flow] = candidate
             candidate.renew_gap_wait = True
+            # A real byte/framing gap is handled by _consume/_frame and can never
+            # acquire continuity simply because ownership later recovers.
+            candidate.suspended_continuous = (was_active or candidate.suspended_continuous) and reason not in (
+                'sequence_gap', 'wire_scope_lost', 'tcp_reset', 'connection_restarted')
 
     def _resume(self, conn, frame):
         # The original stream retains an unbroken chain of frame boundaries.
@@ -271,6 +314,7 @@ class HostSession:
         number, phase = event['round'], event['phase']
         terminal = (number, phase) == (0, 8)
         if not event['seats'] <= self._names.keys() or scope.seat not in event['seats']:
+            conn.pending_settlements.clear()
             self._suspended = None
             return
         if number > 0 and number == scope.round - 1 and phase in (7, 8):
@@ -282,14 +326,23 @@ class HostSession:
         self._suspended = None
         if ((not terminal and number < scope.round)
                 or (phase in (0, 1) and scope.phase not in (0, 1))):
+            conn.pending_settlements.clear()
             return
         if number == scope.round:
             previous, current = _PHASE_ORDER.get(scope.phase), _PHASE_ORDER.get(phase)
             if previous is not None and current is not None and current < previous:
+                conn.pending_settlements.clear()
                 return
-        conn.resume_transport()
+        continuous = conn.suspended_continuous
+        conn.resume_transport(continuous=continuous)
         self._active, self._last = conn, None
         self._last_sample = None
+        if continuous:
+            for pending in conn.pending_settlements.drain():
+                ProtocolAnalysis._frame(conn, 'up', pending)
+        else:
+            conn.pending_settlements.clear()
+        conn.suspended_continuous = False
 
     def _update_last_report(self, conn):
         sample = self._last_sample
@@ -301,7 +354,8 @@ class HostSession:
             self._version += 1
 
     def _disconnect(self, connection, reason):
-        if connection is self._suspended:
+        if connection is not None and connection is self._suspended:
+            connection.pending_settlements.clear()
             self._suspended = None
         if self._active is None or self._active is not connection:
             return
@@ -311,10 +365,14 @@ class HostSession:
         connection.capture_closed(reason, {})
         if final is not None:
             report = final.get('betaReport')
-            rows = self._shops.snapshot(final['captureSessionId'])
+            rows = None if self._shops.archive_backed else self._shops.snapshot(final['captureSessionId'])
             if report is not None:
                 report = self._history.refresh_protocol(report, connection.snapshot('disconnected'), final.get('enemyPlan'))
-                if _hidden_boss_finished(final, report, reason):
+                settlement = report.get('settlement') or {}
+                if (final['phase'] in (7, 8) and settlement.get('round') == final['round']
+                        and settlement.get('terminal') is True and settlement.get('bossesSource') == 'synchronized'):
+                    final = {**final, 'finished': True}
+                elif _hidden_boss_finished(final, report, reason):
                     settlement = report.get('settlement') or {}
                     if settlement.get('round') != final['round']:
                         settlement = {}
@@ -323,12 +381,20 @@ class HostSession:
                     final = {**final, 'finished': True}
                 if rows is not None:
                     report['shopHistory'] = {'schema': 1, 'rows': rows}
+                elif self._shops.archive_backed:
+                    report['shopHistoryRef'] = self._shops.reference(final['captureSessionId'])
                 final = {**final, 'betaReport': report}
             self._closed.append(final)
             self._last_sample = final
+        if (self._on_protocol_close is not None and connection.scope is not None
+                and connection._ever_scoped and not connection._identity_conflict):
+            completed = self._protocol_evidence(connection, 'disconnected')
+            if completed is not None:
+                self._on_protocol_close(completed)
         self._shops.interrupt()
         self._operations.interrupt(transient=True)
         self._last = connection
+        self._invalidate_pc_scope()
         self._active = self._view = None
         self._dirty = False
         self._version += 1
@@ -496,10 +562,20 @@ class HostSession:
                 self._retired.append(self._identity)
             self._disconnect(self._active, 'match_changed')
             mode, stage, seed, seat = identity
-            conn.begin_match(MatchScope(uuid4().hex, mode, stage, event['round'], event['phase'], seat, stage_seed=seed))
+            saved = None
+            if self._resume_report and previous is None and event['round'] > 0:
+                saved = self._resume_report(identity, event['player_names'], event['round'])
+            session = saved['captureSessionId'] if saved else uuid4().hex
+            conn.begin_match(MatchScope(session, mode, stage, event['round'], event['phase'], seat, stage_seed=seed))
             self._active, self._identity = conn, identity
             self._history, self._operations, self._forecast = BattleReportHistory(), LocalOperations(), EnemyForecast()
+            self._continued_sessions = (saved['capture'].get('continuedSessions', []) if saved else [])
+            if saved:
+                self._history.set_resume(saved)
+                self._operations.resume(session, saved, stage, seed)
+                self._shops.resume(session, saved, stage, seed, seat=seat)
             self._view, self._last_round = None, 0
+            self._had_pc_scene = False
         self._last = self._suspended = None
         self._last_sample = None
         self._fingerprint = event.get('roster_fingerprint') or (self._fingerprint if same else None)
@@ -533,6 +609,7 @@ class HostSession:
             self._disconnect(conn, 'round_regressed')
             return False
         if (number, phase) != (scope.round, scope.phase):
+            self._invalidate_pc_scope()
             conn.synchronize(MatchScope(scope.session, scope.mode, scope.stage, number, phase,
                                         scope.seat, stage_seed=scope.stage_seed))
         if number:
@@ -577,6 +654,21 @@ class HostSession:
         if kind in ('scope', 'preparation_pieces', 'opening', 'player_update'):
             self._project()
 
+    def last_business(self):
+        return self._last_sample or self.snapshot()
+
+    def verified_evidence(self):
+        conn = self._active
+        if conn is None or not conn.has_verified_scope:
+            return None
+        return self._protocol_evidence(conn, 'connected')
+
+    def _protocol_evidence(self, conn, status):
+        if not self._accounts or self._accounts.keys() != self._names.keys():
+            return None
+        accounts = tuple(sorted((seat, digest.hex()) for seat, digest in self._accounts.items()))
+        return self._version, conn.scope, accounts, self._preview, conn.snapshot(status)
+
     def _project(self):
         conn = self._active
         scope = conn.scope
@@ -596,22 +688,91 @@ class HostSession:
         if inv is not None or shop is not None:
             _project_preparation(value, inv, shop, protocol['squad_names'])
         self._refresh_counts.observe(scope.session, value, sequence_only=True)
-        self._shops.observe(scope.session, value)
+        if self._pc_scene.sample is not None and not self.pc_scene_current:
+            self._pc_scene.clear()
+        domains = self._pc_scene.project(value)
+        shop_row = self._shops.observe(scope.session, value)
+        if value.get('phase') in COMBAT_PHASES:
+            # A reconnect can start in combat, before the renderer has ever seen preparation.
+            previous = self._shops.last_row(scope.session, scope.round, scope.seat)
+            if previous is not None:
+                value['lastPreparation'] = previous
         value['enemyPlan'] = self._forecast.observe(scope.session, value, protocol.get('opening'))
-        value['records'] = self._operations.observe(scope.session, value, protocol.get('inventoryChanges', ()), inv)
+        value['records'] = self._operations.observe(scope.session, value, protocol.get('inventoryChanges', ()),
+                                                     inv if value.get('preparationInventory') is not None else None,
+                                                     shop_row=shop_row if 'shop' in domains else None)
         value['recordsVersion'] = self._operations.version
         report = self._history.observe(scope.session, value, protocol=protocol, seed=scope.stage_seed)
         if report:
             report['capture']['source'] = 'host_protocol'
+            if self._continued_sessions:
+                report['capture']['continuedSessions'] = self._continued_sessions
+            if self._had_pc_scene:
+                report['capture']['pcSceneObserved'] = True
+        if self._pc_scene.sample is not None:
+            value['players'] = [{k: item for k, item in p.items() if k != 'gameFinished'} for p in value['players']]
         value['betaReport'] = report
-        value['fieldStates'] = scene_field_states(value, has_frame_evidence=False)
+        value['fieldStates'] = scene_field_states(value, has_frame_evidence=bool(domains))
+        for key in domains:
+            value['fieldStates'][key].update(source='pc_scene', observedAt=self._pc_scene.observed_at)
         value['meta'] = {'collectionState': 'current', 'reason': None, 'code': None, 'sourceFrame': None,
                          'observedAt': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
                          'source': 'host_protocol'}
         self._view = value
         self._dirty = False
 
+    @property
+    def pc_scene_current(self) -> bool:
+        return self._pc_scene.sample is not None and monotonic() < self._pc_scene.deadline
+
+    @property
+    def pc_scene_scope(self):
+        """Identify the verified match without projecting a report on every incoming packet."""
+        conn = self._active
+        if conn is not None and conn.has_verified_scope:
+            return self._pc_scene_epoch, conn.scope
+        return None
+
+    def _invalidate_pc_scope(self) -> None:
+        self._pc_scene_epoch += 1
+        self._pc_scene.clear()
+        self._pc_scene.frames.scope = None
+
+    def apply_pc_scene(self, sample: dict | None) -> bool:
+        """Take one completed local observation, or withdraw its current fields."""
+        conn = self._active
+        if conn is None and sample is not None:
+            candidates = []
+            now = monotonic()
+            for candidate in self._connections.values():
+                pending = candidate.rejoin_frame
+                if candidate.superseded or not pending or now - pending[0] > 8:
+                    continue
+                verified = confirm_pc_scene(pending[1], sample)
+                if verified:
+                    candidates.append((candidate, verified))
+            if len(candidates) == 1:
+                candidate, verified = candidates[0]
+                candidate.rejoin_frame = None
+                conn = self._bind(candidate, verified)
+                if conn:
+                    conn._ever_midstream = True
+                    conn.apply_scope(verified)
+        if self._evidence_only:
+            return conn is not None and conn.has_verified_scope
+        scope = conn.scope if conn is not None and conn.has_verified_scope else None
+        observed = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+        if not self._pc_scene.receive(scope, sample, observed):
+            return False
+        self._had_pc_scene |= self.pc_scene_current
+        self._version += 1
+        if scope is not None:
+            self._project()
+        return True
+
     def snapshot(self) -> dict | None:
+        if self._pc_scene.sample is not None and not self.pc_scene_current:
+            self.apply_pc_scene(None)
         if self._dirty:
             self._project()
         return self._view

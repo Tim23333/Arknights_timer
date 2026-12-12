@@ -6,6 +6,7 @@ import math
 
 from tools.enemy_health.guest_addressing import GuestBattleClock
 from ..errors import code_for_reason
+from ..models.notifications import OVERVIEW_TOAST_MODES
 
 from .common import AUTO_REFRESH_STEP_TIMEOUT_MS
 from .common import GUEST_READY_TIMEOUT_MS
@@ -67,7 +68,7 @@ class AddressingRuntime:
                 if checked
                 else "自动检测关卡变化已关闭"
             ),
-            semantic="info",
+            semantic="info", modes=OVERVIEW_TOAST_MODES,
         )
         if checked:
             QTimer.singleShot(
@@ -104,7 +105,7 @@ class AddressingRuntime:
         self._connect_scan_worker("guest", worker)
         self._guest_worker = worker
         if self._toast is not None:
-            self._toast.show("正在进行单次自动寻址…", semantic="info")
+            self._toast.show("正在进行单次自动寻址…", semantic="info", modes=OVERVIEW_TOAST_MODES)
         worker.start()
 
     def _on_auto_addressing_toggled(self, checked: bool) -> None:
@@ -122,7 +123,7 @@ class AddressingRuntime:
                 self._guest_clock = None
             self._provider.clear_guest()
             if self._toast is not None:
-                self._toast.show("已关闭自动寻址", semantic="info")
+                self._toast.show("已关闭自动寻址", semantic="info", modes=OVERVIEW_TOAST_MODES)
 
     def _on_guest_addressed(
         self,
@@ -148,7 +149,7 @@ class AddressingRuntime:
             if old_clock is not None and old_clock is not clock:
                 _release_guest_clock(old_clock)
             if self._toast is not None:
-                self._toast.show("已定位，等待游戏时钟和逻辑帧", semantic="info")
+                self._toast.show("已定位，等待游戏时钟和逻辑帧", semantic="info", modes=OVERVIEW_TOAST_MODES)
             QTimer.singleShot(GUEST_READY_TIMEOUT_MS, self, lambda: self._guest_verification_timeout(gen, clock))
         else:
             if not once:
@@ -158,7 +159,7 @@ class AddressingRuntime:
             _LOG.warning("自动寻址失败：%s", (err or "无法连接模拟器")[:200],
                          extra={'evt': 'runtime.addressing.locate', 'code': code})
             if self._toast is not None:
-                self._toast.show("自动寻址失败", level="error", semantic="error", code=code)
+                self._toast.show("自动寻址失败", level="error", semantic="error", code=code, modes=OVERVIEW_TOAST_MODES)
 
     def _awaiting_guest_sample(self, gen: int, clock: GuestBattleClock) -> bool:
         return (not self._closing and self._general_enabled and self._guest_clock is clock
@@ -192,7 +193,7 @@ class AddressingRuntime:
         _LOG.log(logging.INFO if informational else logging.WARNING, "%s（%s）", reason, cause,
                  extra={'evt': 'runtime.addressing.verify', 'code': code})
         if self._toast is not None:
-            self._toast.show(reason, semantic=level, level=level, code=code)
+            self._toast.show(reason, semantic=level, level=level, code=code, modes=OVERVIEW_TOAST_MODES)
 
     def _confirm_guest_clock(self, gen: int, clock: GuestBattleClock, session: str) -> None:
         if not self._awaiting_guest_sample(gen, clock):
@@ -209,7 +210,7 @@ class AddressingRuntime:
             return
         self._guest_verifying_gen = None
         if self._toast is not None:
-            self._toast.show("自动寻址成功，已读到游戏时钟和逻辑帧", semantic="success")
+            self._toast.show("自动寻址成功，已读到游戏时钟和逻辑帧", semantic="success", modes=OVERVIEW_TOAST_MODES)
 
     def _adb_serial_or_default(self) -> str:
         """返回 guest 寻址用的 adb serial（沿用 enemy_reader 配置，回落到 config.json）。
@@ -244,7 +245,7 @@ class AddressingRuntime:
         self._guest_addressing_gen += 1
         self._guest_addressing_active = True
         if self._toast is not None:
-            self._toast.show("正在自动寻址…", semantic="info")
+            self._toast.show("正在自动寻址…", semantic="info", modes=OVERVIEW_TOAST_MODES)
         worker = GuestAddressWorker(self._adb_serial_or_default())
         worker.addressing_gen = self._guest_addressing_gen
         self._connect_scan_worker("guest", worker)
@@ -311,7 +312,7 @@ class AddressingRuntime:
                     self._toast.show(
                         "自动检测等待超时：请先完成游戏时钟寻址",
                         level="warn",
-                        semantic="warn",
+                        semantic="warn", modes=OVERVIEW_TOAST_MODES,
                     )
                 return
             ready_polls["count"] += 1
@@ -389,7 +390,7 @@ class AddressingRuntime:
         self._set_auto_refresh_status(
             "retrying" if self._auto_refresh_retries else "scanning", message, step
         )
-        self._toast.show(message, semantic="info")
+        self._toast.show(message, semantic="info", modes=OVERVIEW_TOAST_MODES)
         _tlog(f"[自动刷新] start step={step}")
         self._auto_refresh_timeout.start(AUTO_REFRESH_STEP_TIMEOUT_MS)
         if step == "deploy":
@@ -438,7 +439,7 @@ class AddressingRuntime:
         self._toast.show(
             "开始全量刷新…" if manual else "检测到关卡切换，开始自动刷新…",
             level="info",
-            semantic="info",
+            semantic="info", modes=OVERVIEW_TOAST_MODES,
         )
         self._start_auto_refresh_step("deploy")
         return True
@@ -492,7 +493,7 @@ class AddressingRuntime:
             "failed" if self._auto_refresh_enabled else "disabled",
             f"自动刷新中止：{reason}",
         )
-        self._toast.show(f"自动刷新中止：{reason}", level="error", semantic="error")
+        self._toast.show(f"自动刷新中止：{reason}", level="error", semantic="error", modes=OVERVIEW_TOAST_MODES)
 
     def _on_auto_refresh_step_done(self, step: str, ok: bool) -> None:
         """单个自动刷新步骤完成；失败重试（≤2），成功推进下一步。"""
@@ -513,7 +514,7 @@ class AddressingRuntime:
                 self._toast.show(
                     f"自动刷新失败，重试 {self._auto_refresh_retries}/2",
                     level="error",
-                    semantic="error",
+                    semantic="error", modes=OVERVIEW_TOAST_MODES,
                 )
                 self._start_auto_refresh_step(step)
                 return
@@ -521,10 +522,10 @@ class AddressingRuntime:
             return
         self._auto_refresh_retries = 0
         if step == "deploy":
-            self._toast.show("操作记录已就绪", level="info", semantic="success")
+            self._toast.show("操作记录已就绪", level="info", semantic="success", modes=OVERVIEW_TOAST_MODES)
             self._start_auto_refresh_step("enemy")
         elif step == "enemy":
-            self._toast.show("敌人数据已就绪", level="info", semantic="success")
+            self._toast.show("敌人数据已就绪", level="info", semantic="success", modes=OVERVIEW_TOAST_MODES)
             self._start_auto_refresh_step("rng")
         elif step == "rng":
             self._auto_refresh_step = None
@@ -537,4 +538,4 @@ class AddressingRuntime:
                     else "全量刷新完成，自动检测仍关闭"
                 ),
             )
-            self._toast.show("全量刷新完成", level="info", semantic="success")
+            self._toast.show("全量刷新完成", level="info", semantic="success", modes=OVERVIEW_TOAST_MODES)

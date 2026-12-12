@@ -72,7 +72,8 @@ def test_history_checkpoint_and_seed_confirmed_late(tmp_path):
     other = GarrisonReportStore(tmp_path)
     archived = other.read(session)
     expected = archived['shopHistory']['rows']
-    assert other.shop_page(session, 1, 1, 3) == {'schema': 1, 'total': 2, 'rows': expected[1:]}
+    page = other.shop_page(session, 1, 1, 3)
+    assert page == {'schema': 1, 'total': 2, 'rows': expected[1:], 'token': archived['shopHistoryRef']['token']}
     next_session = 'b' * 32
     other.shop_history.resume(next_session, archived, 'stage', None)
     other.shop_history.observe(next_session, sample(3, 1))
@@ -132,12 +133,11 @@ def test_paged_api_and_bad_bounds(tmp_path):
 
 def test_large_shop_history_pages_and_revision_switch(tmp_path, monkeypatch):
     import json
+    from contextlib import contextmanager
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
-
     import pytest
     from backend.app.services.garrison_report_store import GarrisonReportStore, _MAX_BYTES
-    from backend.app.services import garrison_shop_archive as segments
 
     session = 'd' * 32
     store = GarrisonReportStore(tmp_path)
@@ -151,34 +151,38 @@ def test_large_shop_history_pages_and_revision_switch(tmp_path, monkeypatch):
     store.save(report, finished=False, revision=1)
     metadata = store.read(session, include_shop=False)
     token = metadata['shopHistoryRef']['token']
-    assert (tmp_path / (session + '.json')).stat().st_size < 4096
+    assert len(json.dumps(metadata)) < 4096
     assert store.read(session)['shopHistory']['rows'] == rows
     started, release = Event(), Event()
-    original = segments.page
+    transaction = store.archive.transaction
 
-    def paused(*args):
-        started.set()
-        assert release.wait(3)
-        return original(*args)
+    @contextmanager
+    def paused(*, write=False):
+        with transaction(write=write) as db:
+            if not write and not started.is_set():
+                started.set()
+                assert release.wait(3)
+            yield db
 
+    assert store.recent() and not started.is_set()
     with monkeypatch.context() as guard:
-        guard.setattr(segments, 'page', paused)
-        assert store.recent() and not started.is_set()
+        guard.setattr(store.archive, 'transaction', paused)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            read = pool.submit(store.shop_page, session, 37, 3, 2, token)
+            reading = pool.submit(store.shop_page, session, 37, 3, 2, token)
             assert started.wait(3)
             new_rows = [*rows, {**rows[-1], 'seq': 139}]
-            save = pool.submit(store.save, {**report, 'shopHistory': {'schema': 1, 'rows': new_rows}},
-                               finished=True, revision=2)
+            saving = pool.submit(store.save, {**report, 'shopHistory': {'schema': 1, 'rows': new_rows}},
+                                 finished=True, revision=2)
             release.set()
-            assert read.result()['rows'] == rows[127:130]
-            save.result()
+            assert reading.result()['rows'] == rows[127:130]
+            saving.result()
     with pytest.raises(ValueError, match='版本'):
         store.shop_page(session, 0, 2, None, token)
     latest = store.read(session)
     assert latest['archive']['finished'] and latest['shopHistory']['rows'] == new_rows
-    assert len(list(tmp_path.glob('*.shop'))) == 1
-    next(tmp_path.glob('*.shop')).write_bytes(b'broken')
+    assert not list(tmp_path.glob('*.shop'))
+    with store.archive.transaction(write=True) as db:
+        db.execute("UPDATE shop_rows SET payload='broken' WHERE session=? AND ordinal=0", (session,))
     assert store.read(session)['shopHistoryStatus'] == 'unavailable'
     assert store.read(session)['archive']['finished']
 
@@ -214,11 +218,11 @@ def test_failed_segment_publication_keeps_old_report_and_removes_staged_file(tmp
     store.save(report, finished=False, revision=1)
     old_paths = set(tmp_path.iterdir())
 
-    def reject(source, target):
+    def reject(_db):
         raise OSError('disk busy')
 
     with monkeypatch.context() as guard:
-        guard.setattr(storage.os, 'replace', reject)
+        guard.setattr(store.archive, '_before_commit', reject)
         with pytest.raises(StorageError):
             store.save(report, finished=True, revision=2)
     assert set(tmp_path.iterdir()) == old_paths
@@ -227,8 +231,8 @@ def test_failed_segment_publication_keeps_old_report_and_removes_staged_file(tmp
     assert previous['shopHistory']['rows'] == rows
     # Include the reference itself in the manifest's size limit.
     with monkeypatch.context() as guard:
-        reference_bytes = (tmp_path / f'{session}.json').stat().st_size
-        guard.setattr(storage, '_MAX_BYTES', reference_bytes + 5)
+        reference_bytes = len(__import__('json').dumps(store.archive.report(session), ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+        guard.setattr(__import__('backend.app.storage.garrison_archive', fromlist=['REPORT_LIMIT']), 'REPORT_LIMIT', reference_bytes + 5)
         with pytest.raises(StorageError):
             store.save({**report, 'title': '1234567890'}, finished=True, revision=2)
     assert set(tmp_path.iterdir()) == old_paths
@@ -258,21 +262,19 @@ def test_concurrent_save_cannot_overwrite_newer_revision(tmp_path, monkeypatch):
     store = GarrisonReportStore(tmp_path)
     report = {'captureSessionId': '8' * 32, 'players': {}, 'rounds': {}}
     paused_old, entered_new, started_new, release = Event(), Event(), Event(), Event()
-    encode = store._encode
 
-    def paused(document):
-        if document['archive']['revision'] == 1:
+    def paused(db):
+        if db.execute('SELECT revision FROM reports').fetchone()[0] == 1:
             paused_old.set()
             assert release.wait(3)
         else:
             entered_new.set()
-        return encode(document)
 
     def finish():
         started_new.set()
         store.save(report, finished=True, revision=2)
 
-    monkeypatch.setattr(store, '_encode', paused)
+    monkeypatch.setattr(store.archive, '_before_commit', paused)
     with ThreadPoolExecutor(max_workers=2) as pool:
         old = pool.submit(store.save, report, finished=False, revision=1)
         assert paused_old.wait(2)

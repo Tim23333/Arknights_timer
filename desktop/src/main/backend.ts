@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path = require('node:path');
 import { setTimeout as delay } from 'node:timers/promises';
 import {createLatestMiniWriter,createMiniEventParser,type NativeMiniInput} from './miniTransport';
+import {backendCommand,type BackendLocation} from './storage/backendCommand';
 export type {NativeMiniInput} from './miniTransport';
 
 export function loopbackOrigin(raw: string): string {
@@ -27,11 +28,7 @@ async function verifyService(origin: string, signal: AbortSignal): Promise<void>
   }
 }
 
-export interface BackendOptions {
-  appPath: string;
-  packaged: boolean;
-  resources: string;
-  executable: string;
+export interface BackendOptions extends BackendLocation {
   dataPath?: string;
 }
 
@@ -66,10 +63,8 @@ export async function connectBackend(opts: BackendOptions, signal: AbortSignal,
   const port = process.env.BREEZE_PORT ?? '8774';
   const origin = loopbackOrigin('http://127.0.0.1:' + port);
   await ensureFreePort(port);
-  const workdir = opts.packaged ? path.join(opts.resources, 'backend') : path.dirname(opts.appPath);
-  const command = opts.packaged ? path.join(workdir, 'breeze-backend.exe') : process.env.BREEZE_PYTHON || 'python';
-  const args = [...(opts.packaged ? [] : [path.join('backend', 'run.py')]),
-    '--webui', '--webui-port', port, '--desktop-host'];
+  const launch = backendCommand(opts);
+  const args = [...launch.prefix,'--webui','--webui-port',port,'--desktop-host'];
   const directory = await mkdtemp(path.join(tmpdir(), 'breeze-start-'));
   const ready = path.join(directory, 'ready.json');
   let child: ChildProcess | undefined;
@@ -101,15 +96,11 @@ export async function connectBackend(opts: BackendOptions, signal: AbortSignal,
 
   try {
     signal.throwIfAborted();
-    child = spawn(command, args, {
-      cwd: workdir,
-      env: {...process.env, BREEZE_DESKTOP_READY_FILE: ready,
+    child = spawn(launch.command, args, {
+      cwd: launch.cwd,
+      env: {...launch.env, BREEZE_DESKTOP_READY_FILE: ready,
         BREEZE_DESKTOP_PARENT_PID:String(process.pid),
-        BREEZE_UI_ROOT: opts.packaged ? path.join(opts.resources, 'ui') : path.join(workdir, 'desktop/dist/renderer'),
-        BREEZE_ART_ROOT: opts.packaged ? path.join(opts.resources, 'art') : path.join(workdir, 'resources'),
-        BREEZE_PLUGIN_ROOT: opts.packaged ? path.join(opts.resources, 'plugins') : path.join(workdir, 'plugins'),
-        ...(opts.dataPath ? {BREEZE_DATA_ROOT:opts.dataPath} : {}),
-        ...(opts.packaged ? { BREEZE_PORTABLE_ROOT: process.env.BREEZE_PORTABLE_ROOT || path.dirname(opts.executable) } : {})},
+        ...(opts.dataPath ? {BREEZE_DATA_ROOT:opts.dataPath} : {})},
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
     });
@@ -131,7 +122,10 @@ export async function connectBackend(opts: BackendOptions, signal: AbortSignal,
     while (Date.now() < deadline) {
       signal.throwIfAborted();
       if (error) throw error;
-      if (completed) throw new Error('后端启动失败。请检查本机端口 ' + port + ' 是否已占用，以及后端日志。');
+      if (completed) {
+        const status = child.exitCode ?? child.signalCode ?? '未知';
+        throw new Error('后端在启动就绪前退出（' + status + '）。请查看后端日志。');
+      }
       let json: string | undefined;
       try { json = await readFile(ready, 'utf8'); }
       catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }

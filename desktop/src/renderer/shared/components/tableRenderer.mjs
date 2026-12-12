@@ -1,11 +1,18 @@
 import {reportDiagnostic} from '../api/diagnostics.mjs';
 import {attributePresentation, paintAttribute} from './attributeValue.mjs';
 import {createTableLayout} from './tableLayout.mjs';
+import {createTableLamps} from './tableLamps.mjs';
 import {setTableEmptyState} from './emptyState.mjs';
 import {createTableColumnOrder} from './tableColumnOrder.mjs';
 import {ENEMY_PORTRAIT_SIZE, enemyPortraitKey, enemyPortraitSource, loadEnemyPortraits} from '../resources/enemyPortraits.mjs';
 
 const enemyColumnWidths = new Map([['name', 190], ['eid', 200], ['enemyId', 200]]);
+
+function sameCell(previous, next) {
+  return previous && previous.text === next.text && previous.title === next.title
+    && previous.freshness === next.freshness && previous.lamp === next.lamp
+    && previous.portrait === next.portrait;
+}
 
 /**
  * Owns keyed rows and stable geometry for a refreshing data table.
@@ -18,12 +25,28 @@ const enemyColumnWidths = new Map([['name', 190], ['eid', 200], ['enemyId', 200]
  * Only visible values, row order or schema changes cause table DOM updates;
  * sampling metadata outside the displayed cells does not invalidate the table.
  */
-export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetail,showFit=false,enemyPortraits=false,renderContent,renderHeader,renderRow,emptyMessage='当前没有可展示数据；请扫描或检查字段策略。'}={}) {
+export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetail,showFit=false,enemyPortraits=false,renderContent,renderHeader,renderRow,incrementalCells=false,emptyMessage='当前没有可展示数据；请扫描或检查字段策略。'}={}) {
   if (enemyPortraits) table.classList.add('enemy-data-table');
   const showAttributeLamps = Boolean(table.closest('[data-attribute-lamps]'));
   const layout = createTableLayout(table);
   const rows = new Map();
+  const paintedCells = incrementalCells && !renderContent && !renderRow ? new WeakMap() : null;
   const body = table.tBodies[0];
+  const lamps = showAttributeLamps && table.hasAttribute('data-grouped-lamps') ? createTableLamps(table) : null;
+  // Keep every sampled value current. Only allocate pulse animations for rows
+  // visible through both the table's scrollport and the document viewport.
+  const note = table.hasAttribute('data-viewport-lamps') ? table.closest('details.index-note') : null;
+  let lampVisibility;
+  function observeLamps() {
+    lampVisibility?.disconnect();
+    const Observer = table.ownerDocument.defaultView?.IntersectionObserver;
+    lampVisibility = Observer && table.hasAttribute('data-viewport-lamps') ? new Observer(entries => {
+      for (const entry of entries) entry.target.toggleAttribute('data-lamps-offscreen', !entry.isIntersecting);
+    }) : null;
+    for (const row of rows.values()) lampVisibility?.observe(row);
+  }
+  observeLamps();
+  note?.addEventListener('breeze-note-document-changed', observeLamps);
   const element = (tag, className, text) => {
     const node = table.ownerDocument.createElement(tag);
     if (className) node.className = className;
@@ -32,7 +55,7 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
   };
   let schema = null, visible = null, appliedColumns = [];
   let latest=null,destroyed=false;
-  let requestedPortraits = false, retryPortraitsAt = 0;
+  let requestedPortraits = false, retryPortraitsAt = 0, portraitLease;
   const order=createTableColumnOrder(table,{
     key:orderKey,store:orderStore,
     fit:showFit ? () => layout.fit() : undefined,
@@ -47,8 +70,9 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
     if (showPortraits && !requestedPortraits && Date.now() >= retryPortraitsAt
         && items.some(item => item.enemyId || item.item?.enemyId)) {
       requestedPortraits = true;
-      loadEnemyPortraits().then(() => {
-        if(destroyed)return;
+      loadEnemyPortraits().then(lease => {
+        if(destroyed){lease.release();return;}
+        portraitLease = lease;
         table.classList.add('enemy-portraits-ready');
         update(...latest);
       })
@@ -60,7 +84,7 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
         });
     }
     const signature = JSON.stringify(columns.map(column => [column.key, column.label, column.width]));
-    const projection = items.map((item, index) => ({
+    const projectRow = (item, index) => ({
       key: String(item.id ?? item.uniqueId ?? item.seq ?? (index + offset)),
       cells: columns.map(column => {
         if (['history', 'detail'].includes(column.key)) return null;
@@ -81,9 +105,11 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
         }
         return cell;
       }),
-    }));
-    const nextVisible = JSON.stringify(projection);
+    });
+    const projection = paintedCells ? null : items.map(projectRow);
+    const nextVisible = projection && JSON.stringify(projection);
     const schemaChanged = signature !== schema;
+    let geometryChanged = schemaChanged;
     if (schemaChanged) {
       // A preference edit moves existing keyed cells. It must not recreate data
       // rows, clear an open detail, lose scroll, or discard field-fitted widths.
@@ -94,8 +120,10 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
       }));
       if(table.tHead.rows.length!==1||table.tHead.firstElementChild!==head)table.tHead.replaceChildren(head);
       if(schema===null)body.replaceChildren();
+      const columnKeys = lamps && new Set(columns.map(column => column.key));
       for(const row of rows.values()){
         const cells=new Map([...row.cells].map(cell=>[cell.dataset.columnKey,cell]));
+        if (lamps) for (const [key, cell] of cells) if (!columnKeys.has(key)) lamps.remove(cell);
         row.replaceChildren(...columns.map(column=>{
           const cell=cells.get(column.key)||element('td');cell.dataset.columnKey=column.key;return cell;
         }));
@@ -108,13 +136,23 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
       order.decorate(columns);
     }
     if (renderHeader) columns.forEach((column, index) => renderHeader(table.tHead.rows[0].cells[index], column));
-    if (!schemaChanged && nextVisible === visible) return false;
+    if (projection && !schemaChanged && nextVisible === visible) return false;
+    let changed = schemaChanged;
     const wanted = new Set();
     let previousRow = null;
-    projection.forEach(({key, cells}, index) => {
+    items.forEach((item, index) => {
+      const {key, cells} = projection?.[index] ?? projectRow(item,index);
       wanted.add(key);
       let row = rows.get(key);
-      if (!row) { row = element('tr'); columns.forEach(column => {const cell=element('td');cell.dataset.columnKey=column.key;row.append(cell);}); rows.set(key, row); body.append(row); }
+      if (!row) {
+        row = element('tr');
+        columns.forEach(column => {const cell=element('td');cell.dataset.columnKey=column.key;row.append(cell);});
+        if (lampVisibility) row.setAttribute('data-lamps-offscreen', '');
+        rows.set(key, row);
+        body.append(row);
+        changed = true;
+        lampVisibility?.observe(row);
+      }
       columns.forEach((column, cellIndex) => {
         const cell = row.children[cellIndex];
         if (column.key === 'history' || column.key === 'detail') {
@@ -124,9 +162,15 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
             else if (onDetail) button.onclick = () => onDetail(key);
             else { button.dataset.detailKind = table.id.startsWith('enemy') ? 'enemy' : 'character'; button.dataset.entity = key; }
             cell.append(button);
+            changed = true;
           }
         } else {
           const value = cells[cellIndex];
+          if (paintedCells) {
+            if (sameCell(paintedCells.get(cell), value)) return;
+            paintedCells.set(cell, value);
+          }
+          changed = true;
           const structured = 'content' in value;
           if (renderContent && cell.hasAttribute('data-structured') !== structured) {
             cell.replaceChildren();
@@ -152,6 +196,7 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
             }
           }
           paintAttribute(cell, value.lamp, value.title);
+          lamps?.update(cell, value.lamp);
           if (value.freshness && cell.dataset.freshness !== value.freshness) cell.dataset.freshness = value.freshness;
           else if (!value.freshness && cell.dataset.freshness) delete cell.dataset.freshness;
         }
@@ -160,15 +205,29 @@ export function createTableRenderer(table, {orderKey=table.id,orderStore,onDetai
       renderRow?.(row, items[index], columns);
       let current = previousRow ? previousRow.nextElementSibling : body.firstElementChild;
       while (current?.hasAttribute('data-table-detail')) current = current.nextElementSibling;
-      if (current !== row) body.insertBefore(row, current || null);
+      if (current !== row) {
+        body.insertBefore(row, current || null);
+        changed = true;
+        geometryChanged = true;
+      }
       previousRow = row;
     });
-    for (const [key, row] of rows) if (!wanted.has(key)) { row.remove(); rows.delete(key); }
+    for (const [key, row] of rows) if (!wanted.has(key)) {
+      lampVisibility?.unobserve(row);
+      if (lamps) for (const cell of row.cells) lamps.remove(cell);
+      row.remove();
+      rows.delete(key);
+      changed = true;
+      geometryChanged = true;
+    }
+    lamps?.place(!geometryChanged);
     setTableEmptyState(table, items.length ? '' : emptyMessage);
     visible = nextVisible;
-    return true;
+    return changed || Boolean(projection);
   }
   return {update, layout, get columns() { return appliedColumns; }, get defaultColumns() { return latest?.[0] || []; }, rowFor: id => rows.get(String(id)),
-    destroy(){if(destroyed)return;destroyed=true;order.destroy();setTableEmptyState(table,'');latest=null;rows.clear();},
+    destroy(){if(destroyed)return;destroyed=true;portraitLease?.release();portraitLease=null;lampVisibility?.disconnect();
+      note?.removeEventListener('breeze-note-document-changed', observeLamps);
+      lamps?.destroy();order.destroy();setTableEmptyState(table,'');latest=null;rows.clear();},
   };
 }

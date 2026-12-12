@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from array import array
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
 import logging
 import math
 import os
 import re
 import struct
+from tempfile import TemporaryFile
 import threading
 import time
 
@@ -17,11 +21,16 @@ import psutil
 
 from tools.timer.process_scan import find_emulator_processes, list_processes
 from tools.timer.ak_memory_reader import AKMemoryReader
+from ..storage_paths import data_root
 from .host_access import HostAccess
 
 
 _LOG = logging.getLogger(__name__)
 CHUNK_BYTES = 4 * 1024 * 1024
+_RESULT_MEMORY_BYTES = 32 * 1024 * 1024
+_RESULT_TOTAL_BYTES = 128 * 1024 * 1024
+_SCAN_TRANSIENT_BYTES = 64 * 1024 * 1024
+_ADDRESS_BYTES = 8
 MAX_RETURNED_CANDIDATES = 100
 MAX_REQUEST_CLIENTS = 128
 # Much longer than the bounded HTTP/Qt command lifetime; inactive pages expire.
@@ -30,24 +39,83 @@ _MUTATIONS = frozenset({'start', 'refine', 'apply', 'cancel', 'authorize'})
 _CLIENT_ID = re.compile(r'[A-Za-z0-9_-]{8,128}\Z')
 
 
-def _scan_values(data: bytes, base: int, minimum: float, maximum: float) -> list[int]:
+def _scan_values(data: bytes, base: int, minimum: float, maximum: float) -> array:
     """Preserve the existing four-byte float scan and clock-structure alignment."""
+    first = (0x28 - base) & 0xFF
+    if first % 4:
+        return array('Q')
     try:
         import numpy as np
     except ImportError:
-        return [
-            base + offset * 4
-            for offset, (value,) in enumerate(
-                struct.iter_unpack("<f", data[: len(data) // 4 * 4])
-            )
-            if minimum <= value <= maximum and (base + offset * 4) & 0xFF == 0x28
-        ]
-    values = np.frombuffer(data[: len(data) // 4 * 4], dtype="<f4")
-    addresses = (
-        np.nonzero((values >= minimum) & (values <= maximum))[0].astype(np.int64) * 4
-        + base
-    )
-    return addresses[(addresses & 0xFF) == 0x28].tolist()
+        return array('Q', (base + offset for offset in range(first, len(data) - 3, 256)
+                           if minimum <= struct.unpack_from('<f', data, offset)[0] <= maximum))
+    values = np.frombuffer(data, count=len(data) // 4, dtype='<f4')[first // 4::64]
+    hits = np.flatnonzero((values >= minimum) & (values <= maximum)).astype(np.uint64)
+    hits *= 256
+    hits += np.uint64(base + first)
+    result = array('Q')
+    result.frombytes(hits.tobytes())
+    return result
+
+
+class _ScanBudgetExceeded(ValueError):
+    pass
+
+
+class _Candidates:
+    """An ordered address vector that can spill to a delete-on-close file."""
+
+    def __init__(self):
+        self._values = array('Q')
+        self._file = None
+        self._file_lock = threading.Lock()
+        self._count = 0
+
+    def __len__(self):
+        return self._count
+
+    def append_batch(self, addresses):
+        total = (self._count + len(addresses)) * _ADDRESS_BYTES
+        if total > _RESULT_TOTAL_BYTES:
+            raise _ScanBudgetExceeded('扫描范围超出预算，请缩小范围后重试')
+        if self._file is None and total <= _RESULT_MEMORY_BYTES:
+            self._values.extend(addresses)
+        else:
+            try:
+                if self._file is None:
+                    directory = data_root() / 'cache' / 'addressing'
+                    directory.mkdir(parents=True, exist_ok=True)
+                    self._file = TemporaryFile(dir=directory, buffering=0)
+                    self._values.tofile(self._file)
+                    self._values = array('Q')
+                addresses.tofile(self._file)
+            except OSError as error:
+                raise _ScanBudgetExceeded('无法暂存扫描结果，请缩小扫描范围或检查存储空间') from error
+        self._count += len(addresses)
+
+    def batch(self, start, count):
+        if self._file is None:
+            return self._values[start:start + count]
+        count = min(count, self._count - start)
+        result = array('Q')
+        with self._file_lock:
+            self._file.seek(start * _ADDRESS_BYTES)
+            result.fromfile(self._file, count)
+        return result
+
+    def __iter__(self):
+        if self._file is None:
+            yield from self._values
+            return
+        for offset in range(0, self._count, 8192):
+            yield from self.batch(offset, 8192)
+
+    def close(self):
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+        self._count = 0
+        self._values = array('Q')
 
 
 class ManualAddressing:
@@ -63,7 +131,7 @@ class ManualAddressing:
         self._cancel = threading.Event()
         self._generation = 0
         self._closed = False
-        self._candidates = []
+        self._candidates = _Candidates()
         self._identity = None
         self._candidate_context = None
         self._request_watermarks: dict[str, tuple[int, float]] = {}
@@ -164,7 +232,7 @@ class ManualAddressing:
                 "candidateCount": len(self._candidates),
                 "candidates": [
                     hex(address)
-                    for address in self._candidates[:MAX_RETURNED_CANDIDATES]
+                    for address in self._candidates.batch(0, MAX_RETURNED_CANDIDATES)
                 ],
                 "stopping": self._cancel.is_set()
                 and self._future is not None
@@ -210,9 +278,9 @@ class ManualAddressing:
                 or self._candidate_context != self._context()
             ):
                 raise ValueError("请先对这个进程完成首次扫描")
-            previous = tuple(self._candidates) if operation == "refine" else ()
+            previous = self._candidates if operation == "refine" else ()
             if operation == "start":
-                self._candidates = []
+                self._candidates.close()
                 self._identity = None
             self._generation += 1
             generation = self._generation
@@ -251,6 +319,7 @@ class ManualAddressing:
         context=0,
     ):
         memory = None
+        candidates = None
         try:
             process_id = expected[0] if expected is not None else None
             memory = self._access.open_process(process, process_id) or pymem.Pymem(
@@ -275,7 +344,11 @@ class ManualAddressing:
                         return
                     self._identity = identity
                     self._candidate_context = context
-                    self._candidates = sorted(candidates)
+                    self._candidates.close()
+                    if isinstance(candidates, _Candidates):
+                        self._candidates, candidates = candidates, None
+                    else:
+                        self._candidates.append_batch(array('Q', sorted(candidates)))
                     self._state = {**self._state, "state": "ready", "progress": 100}
         except Exception as error:
             denied = (
@@ -290,7 +363,7 @@ class ManualAddressing:
                         **self._state,
                         "state": "error",
                         "error": str(error),
-                        "code": "CAPTURE.READ_FAILED",
+                        "code": "UI.REQUEST_REJECTED" if isinstance(error, _ScanBudgetExceeded) else "CAPTURE.READ_FAILED",
                         "requiresAdmin": denied,
                     }
             if not cancel.is_set():
@@ -302,6 +375,8 @@ class ManualAddressing:
                     },
                 )
         finally:
+            if isinstance(candidates, _Candidates):
+                candidates.close()
             if memory is not None:
                 try:
                     memory.close_process()
@@ -340,95 +415,75 @@ class ManualAddressing:
         )
         total = sum(size for _, size in regions)
         scanned = 0
-        candidates = []
-        workers = min(32, max(1, (os.cpu_count() or 1) * 2))
-        # Keep the former scanner's bounded submission and 4 MiB reads.
-        # Cancellation retains each process handle until pending reads finish.
-        with ThreadPoolExecutor(
-            max_workers=workers, thread_name_prefix="host-memory-scan"
-        ) as pool:
-            pending = {}
-
-            def submit():
-                item = next(chunks, None)
-                if item is None or cancel.is_set():
-                    return False
-                base, size = item
-                future = pool.submit(
-                    self._read_chunk,
-                    memory.process_handle,
-                    base,
-                    size,
-                    minimum,
-                    maximum,
-                )
-                pending[future] = size
-                return True
-
-            for _ in range(workers * 2):
-                if not submit():
-                    break
-            while pending:
-                done, _ = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-                for future in done:
-                    scanned += pending.pop(future)
-                    if not future.cancelled():
-                        candidates.extend(future.result())
-                    submit()
-                if cancel.is_set():
-                    for future in pending:
+        candidates = _Candidates()
+        # Reserve two chunk widths per lane for the native buffer, decoded
+        # alignment mask and compact results. Drain in address order.
+        workers = max(1, min((os.cpu_count() or 1) * 2, _SCAN_TRANSIENT_BYTES // (2 * CHUNK_BYTES)))
+        pending = deque()
+        try:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="host-memory-scan") as pool:
+                try:
+                    while not cancel.is_set():
+                        while len(pending) < workers and (item := next(chunks, None)) is not None:
+                            base, size = item
+                            future = pool.submit(self._read_chunk, memory.process_handle,
+                                                 base, size, minimum, maximum)
+                            pending.append((size, future))
+                        if not pending:
+                            break
+                        size, future = pending.popleft()
+                        candidates.append_batch(future.result())
+                        scanned += size
+                        if cancel.is_set():
+                            break
+                        with self._lock:
+                            if cancel is self._cancel:
+                                self._state = {
+                                    **self._state,
+                                    "progress": int(scanned / total * 100) if total else 100,
+                                }
+                finally:
+                    # Retain the process handle until active reads finish.
+                    for _, future in pending:
                         future.cancel()
-                else:
-                    with self._lock:
-                        if cancel is self._cancel:
-                            self._state = {
-                                **self._state,
-                                "progress": (
-                                    int(scanned / total * 100) if total else 100
-                                ),
-                            }
-        return candidates
+            return candidates
+        except BaseException:
+            candidates.close()
+            raise
 
     @staticmethod
     def _read_chunk(handle, base, size, minimum, maximum):
         try:
             data = pymem.memory.read_bytes(handle, base, size)
         except pymem.exception.WinAPIError:
-            return []
+            return array('Q')
         return _scan_values(data, base, minimum, maximum)
 
     @staticmethod
     def _refine(memory, previous, minimum, maximum, cancel):
-        survivors = []
-        index = 0
-        previous = sorted(previous)
-        while index < len(previous):
-            if cancel.is_set():
-                return survivors
-            page_start = previous[index] & ~0xFFF
-            batch = []
-            while index < len(previous) and previous[index] < page_start + 0x1000:
-                batch.append(previous[index])
-                index += 1
-            try:
-                page = pymem.memory.read_bytes(
-                    memory.process_handle, page_start, 0x1000
-                )
-            except pymem.exception.WinAPIError:
-                page = None
-            for address in batch:
+        survivors = _Candidates()
+        try:
+            for page_start, addresses in groupby(previous, key=lambda address: address & ~0xFFF):
+                if cancel.is_set():
+                    break
                 try:
-                    data = (
-                        page[address - page_start : address - page_start + 4]
-                        if page is not None
-                        else pymem.memory.read_bytes(memory.process_handle, address, 4)
-                    )
-                    (value,) = struct.unpack("<f", data)
-                    if minimum <= value <= maximum:
-                        survivors.append(address)
+                    page = pymem.memory.read_bytes(memory.process_handle, page_start, 0x1000)
                 except pymem.exception.WinAPIError:
-                    continue
-        return survivors
+                    page = None
+                batch = array('Q')
+                for address in addresses:
+                    try:
+                        data = (page[address - page_start:address - page_start + 4] if page is not None
+                                else pymem.memory.read_bytes(memory.process_handle, address, 4))
+                        if minimum <= struct.unpack('<f', data)[0] <= maximum:
+                            batch.append(address)
+                    except pymem.exception.WinAPIError:
+                        continue
+                survivors.append_batch(batch)
+            return survivors
+        except BaseException:
+            survivors.close()
+            raise
 
     def _apply(self, params):
         address = params.get("address")
@@ -486,4 +541,7 @@ class ManualAddressing:
                 self._cancel.set()
                 self._pool.shutdown(wait=False, cancel_futures=True)
             access_stopped = self._access.close()
-            return access_stopped and (self._future is None or self._future.done())
+            scan_stopped = self._future is None or self._future.done()
+            if scan_stopped:
+                self._candidates.close()
+            return access_stopped and scan_stopped

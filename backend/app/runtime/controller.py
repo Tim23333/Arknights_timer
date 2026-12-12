@@ -15,15 +15,17 @@ from ..models.enemy import load_visible_columns
 from ..services.departure_history import DepartureHistory
 from ..services.device_watch import EmulatorWatch
 from ..services.error_notice import ErrorNotifier
+from ..services.garrison_scene_notice import SceneNotice
 from ..services.frontend_presentation import FrontendPresentation
 from ..services.garrison_capture import GarrisonCapture
 from ..services.garrison_host_capture import HostCapture
+from ..services.garrison_host_source import HostSource
 from ..services.operations_history import OperationsHistory
-from ..services.pc_client_check import PcClientCheck
 from ..services.garrison_capture import executable_path
 from ..services.garrison_lifecycle import GarrisonLifecycle
 from ..services.garrison_report_store import GarrisonReportStore
 from ..services.timer_provider import TimerDataProvider
+from ..models.notifications import OVERVIEW_TOAST_MODES, GARRISON_TOAST_MODES
 from ..toast import ToastManager
 from ..version import VERSION
 from .common import RNG_PREDICT_LEN
@@ -34,7 +36,7 @@ from .common import _is_admin
 from .common import _tlog
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtCore import QObject
-from PySide6.QtCore import QSettings
+from ..storage.preference_migration import runtime_settings
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
@@ -78,7 +80,9 @@ class BackendRuntime(
     guestSamplePublished = Signal(int, object, str)
     websocketServiceStatus = Signal(dict)
     garrisonSnapshotChanged = Signal()
+    garrisonEnemiesChanged = Signal()
     garrisonProtocolChanged = Signal()
+    pcCaptureChanged = Signal()
     rngRuntimeStatus = Signal(str)
     closed = Signal()
     desktopActionRequested = Signal(str)
@@ -106,7 +110,7 @@ class BackendRuntime(
         self._settings = (
             settings
             if settings is not None
-            else QSettings("ArknightsTools", "ArknightsTimeline")
+            else runtime_settings()
         )
         self._diagnostic_logger = diagnostic_logger
         self._closing = False
@@ -148,12 +152,19 @@ class BackendRuntime(
         engines = self._custom_options.get("capture_engines")
         self._capture_source = "emulator"
         self._pc_source_lock = threading.RLock()
+        self._pc_pending_status = None
+        self._pc_pending_diagnostics = {}
+        self._pc_status_overflow = 0
         self._pc_capture = PcCapture()
+        self._workbench_mode = None
         self._pc_last_sample = None
+        self._pc_main_at = self._pc_clock_at = self._pc_rejected_since = None
         self._pc_timeline_frame = None
         self._pc_stage_key = None
         self._pc_mapped_operations = {}
         self._general_enabled = engines.get("general_default") is not False
+        self._pc_general_enabled = self._general_enabled
+        self._pc_general_epoch = 0
         self._garrison_enabled = engines.get("garrison_default") is True
         store = GarrisonReportStore()
         self._device_garrison = GarrisonCapture(
@@ -162,9 +173,15 @@ class BackendRuntime(
             notify_protocol_status=self.garrisonProtocolChanged.emit,
             report_store=store,
         )
-        self._pc_check = PcClientCheck()
         self._host_garrison = HostCapture(notify=self.garrisonSnapshotChanged.emit, report_store=store,
-                                          detect=self._pc_check.protocol_state,
+                                          notify_pc_enemies=self.garrisonEnemiesChanged.emit,
+                                          read_pc_scene=self._pc_capture.read_garrison_scene,
+                                          read_pc_enemies=self._pc_capture.read_garrison_enemies,
+                                          read_pc_clock=self._pc_capture.read_garrison_clock,
+                                          publish_pc_clock=self._publish_garrison_clock,
+                                          pc_scene_owner=self._pc_capture.garrison_owner,
+                                          enable_pc_scene=self._pc_capture.enable_garrison_scene,
+                                          pc_protocol_source=HostSource,
                                           diagnostic=diagnostic_logger.emit if diagnostic_logger is not None else None)
         self._garrison = self._device_garrison
         self._operations_history = OperationsHistory(diagnostic=diagnostic_logger.emit if diagnostic_logger else None)
@@ -173,6 +190,9 @@ class BackendRuntime(
         self.garrisonSnapshotChanged.connect(
             self._on_garrison_snapshot_changed, Qt.ConnectionType.QueuedConnection
         )
+        self.garrisonEnemiesChanged.connect(
+            self._on_garrison_enemies_changed, Qt.ConnectionType.QueuedConnection
+        )
         self.garrisonProtocolChanged.connect(
             self._refresh_garrison_notice, Qt.ConnectionType.QueuedConnection
         )
@@ -180,16 +200,32 @@ class BackendRuntime(
         self._custom_options.add_listener(
             lambda: self._toast.update_options(self._custom_options.get("toast"))
         )
+        self._battle_adb_notices = ErrorNotifier(
+            self._toast, key="battle-adb", title="模拟器采集", modes=OVERVIEW_TOAST_MODES
+        )
         self._error_notices = ErrorNotifier(
-            self._toast, key="garrison-engine", title="卫戍引擎"
+            self._toast, key="garrison-engine", title="卫戍引擎", modes=GARRISON_TOAST_MODES
         )
         self._protocol_errors = ErrorNotifier(
-            self._toast, cooldown=0, key="garrison-engine", title="卫戍协议"
+            self._toast, cooldown=0, key="garrison-engine", title="卫戍协议", modes=GARRISON_TOAST_MODES
         )
+        self._pc_error_notices = ErrorNotifier(self._toast, key='pc-capture', title='PC 端采集')
+        self._pc_section_key = None
+        self._pc_notice_timer = QTimer(self)
+        self._pc_notice_timer.setSingleShot(True)
+        self._pc_notice_timer.timeout.connect(self._refresh_pc_notice)
+        self.pcCaptureChanged.connect(self._consume_pc_capture_status, Qt.ConnectionType.QueuedConnection)
         self._protocol_crash_visible = False
         self._garrison_lifecycle = GarrisonLifecycle()
         self._garrison_notice_target = None
         self._last_garrison_state = None
+        self._scene_notice_timer = QTimer(self)
+        self._scene_notice_timer.setSingleShot(True)
+        self._scene_notice = SceneNotice(
+            ErrorNotifier(self._toast, key='garrison-pc-scene', title='卫戍增强采集', modes=GARRISON_TOAST_MODES),
+            self._diagnostic_logger, self._scene_notice_timer,
+        )
+        self._scene_notice_timer.timeout.connect(self._refresh_garrison_notice)
         self._garrison_notice_timer = QTimer(self)
         self._garrison_notice_timer.setSingleShot(True)
         self._garrison_notice_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -197,7 +233,7 @@ class BackendRuntime(
 
         self._field_policy = PolicyStore(self._custom_options)
         self._provider.set_capture_policy(self._field_policy.snapshot())
-        host_only = engines.get("garrison_pc_only") is True or self._protocol_tool() == "safe"
+        host_only = self._capture_source == "pc" or self._effective_capture_engines()["protocol_tool"] == "safe"
         memory = MemCore(defer_adb_discovery=host_only and not self._general_enabled)
         self._enemy_reader = EnemyReader(mc=memory, log=_tlog, diagnostics=TEST_BUILD)
         self._character_reader = CharacterReader(self._enemy_reader)
@@ -341,8 +377,9 @@ class BackendRuntime(
     def _ensure_adb(self) -> bool:
         path = self._enemy_reader.mc.adb_path
         if path and os.path.isfile(path):
+            self._battle_adb_notices.resolve()
             return True
-        self._error_notices.notify("ADB.DEVICE_NOT_SELECTED")
+        self._battle_adb_notices.notify("ADB.DEVICE_NOT_SELECTED")
         return False
 
     def _start_timers(self) -> None:
@@ -391,7 +428,6 @@ class BackendRuntime(
             return True
         if not self._closing:
             self._closing = True
-            self._pc_check.set_enabled(False)
             self._stop_emulator_wait()
             self._emulator_pool.shutdown(wait=False, cancel_futures=True)
             self._cache_current_deploy(final_reason="application_closed")
@@ -405,7 +441,7 @@ class BackendRuntime(
             self._auto_addressing_enabled = False
             self._guest_addressing_gen += 1
             self._guest_addressing_active = False
-            for name in ("_rng_timer", "_garrison_notice_timer", "_replay_frame_timer"):
+            for name in ("_rng_timer", "_garrison_notice_timer", "_pc_notice_timer", "_replay_frame_timer"):
                 timer = getattr(self, name, None)
                 if timer is not None:
                     timer.stop()
@@ -498,6 +534,8 @@ class BackendRuntime(
         return {
             "test_build": TEST_BUILD,
             "app_version": VERSION,
+            "capture_source": self._capture_source,
+            "pc_capture": self._pc_capture.status(include_metrics=False),
             "admin": _is_admin(),
             "runtime_root": str(RUNTIME_ROOT),
             "repo_root": str(RUNTIME_ROOT),

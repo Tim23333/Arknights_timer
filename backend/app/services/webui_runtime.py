@@ -17,7 +17,9 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot, Qt
 
 from ..desktop_paths import renderer_root
 from ..errors import BY_CODE, UiError, code_for_reason, code_of
+from ..event_scope import command_scope, event_scope
 from ..field_policy import FIELD_REGISTRY, collection_record, project_snapshot
+from ..logging_setup import RateLimiter
 from ..models.enemy import ENEMY_COLUMN_DEFS, format_column_value
 from ..models.character import CHARACTER_COLUMN_DEFS, format_character_column, build_character_overview
 from ..version import VERSION, VERSION_LABEL
@@ -47,13 +49,13 @@ _PC_LIVE_FIELDS = {
 }
 
 
-def _record_late_command(completed: Future) -> None:
+def _record_late_command(completed: Future, *, scope=None) -> None:
     error = completed.exception()
     if error is not None:
         _LOG.error("超时的界面操作执行失败", exc_info=request_trace(error),
-                   extra={"evt": "webui.command.late", "code": code_of(error, "UI.ACTION_FAILED")})
+                   extra={"evt": "webui.command.late", "code": code_of(error, "UI.ACTION_FAILED"), "scope": scope})
     else:
-        _LOG.info("超时的界面操作已完成", extra={"evt": "webui.command.late"})
+        _LOG.info("超时的界面操作已完成", extra={"evt": "webui.command.late", "scope": scope})
 
 
 def _local_detail_diagnostics(entity, domain, policy):
@@ -112,6 +114,10 @@ class WebUiRuntime(QObject):
         self._pc_enemy_lock = threading.Lock()
         self._pc_enemy_context = None
         self._pc_enemy_ids = frozenset()
+        self._pc_enemy_field_frames = {}
+        self._pc_enemy_field_failures = {}
+        self._pc_scope_log_limiter = RateLimiter()
+        self._pc_logged_failures = set()
         self._values = {}
         self._values_signature = None
         self._versions = {}
@@ -119,7 +125,7 @@ class WebUiRuntime(QObject):
         # source even before scanning. Otherwise reconnect retains the old map.
         self._source_keys = {'stage', 'enemies', 'enemy_pathing', 'characters',
                              'enemy_detail', 'character_detail', 'deploy', 'rng', 'quality',
-                             'stage_global', 'stage_map', 'stage_units'}
+                             'stage_global', 'stage_map', 'stage_units', 'stage_enemy_preview', 'roguelike'}
         self._module_keys = set(self._source_keys)
         self._columns = {"enemy": self._column_defs("enemy", ENEMY_COLUMN_DEFS),
                          "character": self._column_defs("character", CHARACTER_COLUMN_DEFS)}
@@ -132,7 +138,8 @@ class WebUiRuntime(QObject):
             download=self.diagnostics.download,
             streams=self._streams, stream_allowed=window._presentation.stream_allowed,
             report_store=getattr(getattr(window, '_garrison', None), 'report_store', None),
-            health=self.health, operations=window._operations_history.snapshot)
+            health=self.health, operations=window._operations_history.snapshot,
+            workspace_sources=self._workspace_sources)
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self.refresh)
@@ -142,9 +149,25 @@ class WebUiRuntime(QObject):
         api = self.window._websocket_api
         return (getattr(self.window, '_source_epoch', 0), api.session_id if api is not None else None)
 
+    def _workspace_sources(self):
+        window = self.window
+        with window._pc_source_lock:
+            api = window._websocket_api
+            snapshots = api.accepted_sources(
+                ('roguelike', 'stage', 'stage_global', 'stage_enemy_preview')) if api is not None else {}
+            return window._capture_source, window._field_policy.snapshot().generation, snapshots
+
     @property
     def pc_enemy_fast_context(self):
         return self._pc_enemy_context if self.window._presentation.web_active else None
+
+    def publish_garrison_enemies(self, patch: dict | None) -> None:
+        # Use the existing PC fast SSE socket so a report or map packet on the
+        # modules socket cannot delay a newly validated enemy sample.
+        self._streams['enemy-fast'].publish('garrison_enemies', patch)
+
+    def publish_garrison_clock(self, sample: dict | None) -> None:
+        self._streams['clock'].publish('garrison_clock', sample)
 
     def bind_pc_enemy_fast(self, context):
         if context == self._pc_enemy_context:
@@ -153,6 +176,10 @@ class WebUiRuntime(QObject):
             if context != self._pc_enemy_context:
                 self._pc_enemy_context = context
                 self._pc_enemy_ids = frozenset()
+                self._pc_enemy_field_frames.clear()
+                self._pc_enemy_field_failures.clear()
+                self._pc_scope_log_limiter = RateLimiter()
+                self._pc_logged_failures.clear()
                 self._streams['enemy-fast'].publish('enemy_fast', None)
                 for topic in _PC_LIVE_FIELDS:
                     self._streams['enemy-fast'].publish(topic, None)
@@ -172,7 +199,7 @@ class WebUiRuntime(QObject):
             'sessionOrdinal': session_ordinal, 'policyGeneration': policy.generation,
             'captureSource': 'pc', 'sourceFrame': frame if valid else None,
             'latestKnownFrame': sample.frame, 'collectionState': 'current' if valid else 'unavailable',
-            'reason': reading.get('reason', '')}}
+            'reason': reading.get('reason', ''), 'code': code_for_reason(reading.get('reason'))}}
         stream = self._streams['enemy-fast']
         encoded = stream.encode(payload)
         with self._pc_enemy_lock:
@@ -183,14 +210,15 @@ class WebUiRuntime(QObject):
             return stream.publish_encoded('enemy_fast', encoded)
 
     def publish_pc_enemy_fields(self, context, policy, topic, sample, reading):
-        frame = reading['sourceFrame']
+        frame, rows = reading.get('sourceFrame'), reading.get('value')
+        valid = rows is not None and frame is not None
         domain, keys = _PC_LIVE_FIELDS[topic]
         enabled = tuple(key for key in keys if policy.enabled(domain + '.' + key, 'display'))
         current = collection_record(frame, frame, policy.generation, 'current', accepted_frame=frame)
         missing = collection_record(None, frame, policy.generation, 'unavailable', 'pc_field_unverified')
         items = []
         observed = {}
-        for values, usable in reading['value']:
+        for values, usable in rows or ():
             row = {'id': values['id']}
             if topic == 'enemy_paths_live' and 'pathing' in values:
                 path = _validate_pathing_frame(_public_pathing(values['pathing']), frame)
@@ -208,16 +236,55 @@ class WebUiRuntime(QObject):
                     observed[name] = observed.get(name, 0) + 1
             items.append(project_snapshot(domain, _safe(row), policy, 'display'))
         session_id, session_origin, session_ordinal = context[-1]
+        reason = '' if valid else reading.get('reason') or 'source_unavailable'
         payload = {'items': items, 'meta': {'sessionId': session_id, 'sessionOrigin': session_origin,
             'sessionOrdinal': session_ordinal, 'policyGeneration': policy.generation,
-            'captureSource': 'pc', 'sourceFrame': frame, 'latestKnownFrame': sample.frame,
-            'collectionState': 'current', 'observedFields': observed}}
+            'captureSource': 'pc', 'sourceFrame': frame if valid else None,
+            'latestKnownFrame': sample.frame if sample is not None else None,
+            'collectionState': 'current' if valid else 'unavailable', 'observedFields': observed,
+            'reason': reason, 'code': code_for_reason(reason) or ('CAPTURE.SOURCE_UNAVAILABLE' if reason else None)}}
         stream = self._streams['enemy-fast']
-        encoded = stream.encode(payload)
+        encoded = stream.encode(payload) if valid else None
         with self._pc_enemy_lock:
             if context != self._pc_enemy_context or not self.window._presentation.web_active:
                 return False
-            return stream.publish_encoded(topic, encoded)
+            previous = self._pc_enemy_field_failures.get(topic)
+            log_transition, suppressed = False, 0
+            if not valid:
+                if previous and previous['reason'] == reason:
+                    return False
+                payload['meta']['sourceFrame'] = self._pc_enemy_field_frames.get(topic)
+                if sample is None:
+                    payload['meta']['latestKnownFrame'] = payload['meta']['sourceFrame']
+                published = stream.publish(topic, payload)
+                if published:
+                    self._pc_enemy_field_failures[topic] = {'reason': reason, 'code': payload['meta']['code']}
+                    log_transition, suppressed = self._pc_scope_log_limiter.allow(
+                        f"{topic}:{payload['meta']['code']}", time.monotonic())
+                    if log_transition:
+                        self._pc_logged_failures.add(topic)
+            else:
+                published = stream.publish_encoded(topic, encoded)
+                if published:
+                    self._pc_enemy_field_frames[topic] = frame
+                    self._pc_enemy_field_failures.pop(topic, None)
+                    log_transition = topic in self._pc_logged_failures
+                    self._pc_logged_failures.discard(topic)
+        if log_transition:
+            self.diagnostics.logger.emit('info' if valid else 'warn', 'capture.pc.scope',
+                'PC 局部字段读取恢复' if valid else 'PC 局部字段读取失败', code=payload['meta']['code'],
+                limit=False, suppressed=suppressed or None, topic=topic, scope='overview', reason=reason, revision=context[0], sessionId=session_id,
+                policyGeneration=policy.generation, lastAcceptedFrame=payload['meta']['sourceFrame'])
+        return published
+
+    def _pc_status(self, *, include_metrics=False):
+        status = self.window._pc_capture.status(include_metrics=include_metrics)
+        with self._pc_enemy_lock:
+            context = self.pc_enemy_fast_context
+            if (context and context[0] == status.get('revision') and context[3] == status.get('policyGeneration')
+                    and context[-1][0] == status.get('sessionId') and self._pc_enemy_field_failures):
+                status['failedScopes'] = {**status.get('failedScopes', {}), **self._pc_enemy_field_failures}
+        return status
 
     def _expire_detail_targets(self):
         now = time.monotonic()
@@ -337,13 +404,21 @@ class WebUiRuntime(QObject):
         HTTP handlers run on the server thread, so a health read must not block
         on adb, IPC or disk. Everything reported is already in memory.
         """
-        meta = (self.window._garrison.snapshot() or {}).get('meta') or {}
+        window = self.window
+        meta = (window._garrison.snapshot() or {}).get('meta') or {}
+        pc_active = window._capture_source == 'pc' and window._general_capture_enabled()
+        pc = self._pc_status() if pc_active else {}
         errors = self.diagnostics.error_counts(10)
         with self._lock:
             capture = CaptureRate.for_display(self._capture_report, time.perf_counter())
         spec = BY_CODE.get(meta.get('code') or code_for_reason(meta.get('reason')))
-        degraded = (self.window._garrison_enabled and meta.get('collectionState') == 'unavailable'
+        degraded = (window._garrison_enabled and meta.get('collectionState') == 'unavailable'
                     and not meta.get('listening') and (spec is None or spec.severity != 'info'))
+        pc_spec = BY_CODE.get(pc.get('code'))
+        pc_degraded = bool(pc_spec and pc['state'] != 'authorizing' and pc_spec.severity != 'info')
+        pc_degraded |= any(scope['code'] in {'CAPTURE.READ_FAILED', 'CAPTURE.FRAME_INCONSISTENT'}
+                           for scope in pc.get('failedScopes', {}).values())
+        degraded = degraded or pc_degraded
         return {
             'status': 'degraded' if degraded else 'ok',
             'capture': 'error' if degraded else 'ok',
@@ -355,8 +430,9 @@ class WebUiRuntime(QObject):
                              'code': meta.get('code'), 'reason': meta.get('reason'),
                              'listening': bool(meta.get('listening')),
                              'listenSecondsLeft': meta.get('listenSecondsLeft')},
-                'general': {'enabled': self.window._general_enabled,
+                'general': {'enabled': window._general_capture_enabled(),
                             'metrics': capture},
+                'pc': {'enabled': pc_active, 'degraded': pc_degraded, **pc},
                 'adb': {'serial': self.window._enemy_reader.mc.adb_serial,
                         'root': getattr(self, '_adb_root', None)},
                 'logs': self.diagnostics.summary(),
@@ -530,7 +606,7 @@ class WebUiRuntime(QObject):
         # Status values are copied on the Qt owner thread. HTTP only sees these
         # plain dictionaries, including when the WS service is disabled.
         engines = window._effective_capture_engines()
-        host_only = engines.get("garrison_pc_only") is True or engines.get("protocol_tool") == "safe"
+        host_only = window._capture_source == "pc" or engines["protocol_tool"] == "safe"
         result = {**values, "clock": values.get("battle", {}), "version": VERSION,
                   "characterOverview": self._character_overview(values, snapshot, policy)
                       if 'characters' in updated or configuration_changed
@@ -540,9 +616,8 @@ class WebUiRuntime(QObject):
                   "captureEngines": {
                       **engines,
                       "source": window._capture_source,
-                      "pc_capture": window._pc_capture.status(),
-                      "pc_check": window._pc_check.snapshot(),
-                      "general_enabled": window._general_enabled,
+                      "pc_capture": self._pc_status(include_metrics=True),
+                      "general_enabled": window._general_capture_enabled(),
                       "garrison_enabled": window._garrison_enabled,
                       "protocol_enabled": window._garrison_enabled,
                       "protocol_default": engines.get("garrison_default") is True,
@@ -587,14 +662,15 @@ class WebUiRuntime(QObject):
     def call(self, action, params):
         future = Future()
         deadline = time.monotonic() + _COMMAND_TIMEOUT
-        self.request.emit({"action": action, "params": params, "future": future, "deadline": deadline})
+        scope = command_scope(action, params)
+        self.request.emit({"action": action, "params": params, "future": future, "deadline": deadline, "scope": scope})
         wait([future], timeout=max(0.0, deadline - time.monotonic()))
         if not future.done():
             if future.cancel():
                 raise TimeoutError("操作尚未开始，请重试")
             if not future.done():
-                future.add_done_callback(_record_late_command)
-                raise UiError("UI.COMMAND_OUTCOME_UNKNOWN")
+                future.add_done_callback(lambda finished: _record_late_command(finished, scope=scope))
+                raise UiError("UI.COMMAND_OUTCOME_UNKNOWN", scope=scope)
         return future.result()
 
     @Slot(object)
@@ -606,7 +682,8 @@ class WebUiRuntime(QObject):
             future.set_exception(TimeoutError("操作尚未开始，请重试"))
             return
         try:
-            result = self._command(request["action"], request["params"])
+            with event_scope(request.get("scope")):
+                result = self._command(request["action"], request["params"])
         except Exception as exc:
             future.set_exception(exc)
             return
@@ -620,6 +697,8 @@ class WebUiRuntime(QObject):
                 raise ValueError("ADB 操作尚未结束，请等待完成后切换来源")
             w._set_capture_source(params.get("source"))
             return {"accepted": True, "source": w._capture_source}
+        if action == "pc-redetect":
+            return {"accepted": True, "requestId": w._redetect_pc()}
         if action == "pc-scan":
             w._rescan_pc()
             return {"accepted": True}
@@ -633,6 +712,13 @@ class WebUiRuntime(QObject):
             target = params.get('target')
             result = w._switch_frontend(target, params.get('token'), params.get('clientId'))
             if target == 'page-status':
+                if 'workbenchMode' in params:
+                    mode = params['workbenchMode']
+                    if mode not in ('overview', 'roguelike', 'garrison'):
+                        raise ValueError('未知工作台模式')
+                    if mode != w._workbench_mode:
+                        w._workbench_mode = mode
+                        w._sync_exploration_mode()
                 with self._lock:
                     owner = self._detail_targets.get(params.get('clientId'))
                     if owner is not None:
@@ -647,33 +733,28 @@ class WebUiRuntime(QObject):
                 raise ValueError("策略已被其他窗口更新，请刷新后重试")
             w._field_policy.commit(params["fields"])
             return self.policy()
-        if action == 'pc-reconnect':
-            revision = w._pc_check.request_check()
-            w._host_garrison.request_pc_reconnect()
-            return {'accepted': True, 'revision': revision}
+        if action == "garrison-reconnect":
+            if w._capture_source != "pc" or not w._host_garrison.request_pc_reconnect():
+                raise ValueError("请在 PC 端开启卫戍引擎后重试")
+            return {"accepted": True}
         if action == "capture-engine":
             if self.adb_selection.switching:
                 raise ValueError("正在切换 ADB，请完成后再修改采集引擎")
             engine, key, value = params.get("engine"), params.get("key"), params.get("value")
-            if engine not in ("general", "garrison", "protocol") or key not in ("enabled", "default", "tool", "pc_only"):
+            if engine not in ("general", "garrison", "protocol") or key not in ("enabled", "default", "tool"):
                 raise ValueError("不支持的采集引擎选项")
+            if key in ("enabled", "tool") and params.get("source", w._capture_source) != w._capture_source:
+                raise ValueError("采集来源已切换，请按当前来源重新选择")
             if key == "tool":
-                if engine != "protocol" or value not in ("auto", "builtin", "safe"):
-                    raise ValueError("不支持的抓包方式")
-                w._require_emulator_source()
+                if engine != "protocol":
+                    raise ValueError("不支持的卫戍采集方式")
                 w._set_protocol_tool(value)
                 return {"accepted": True}
             if engine == "protocol":
                 raise ValueError("协议启停与启动偏好请使用卫戍引擎设置")
             if type(value) is not bool:
                 raise ValueError("不支持的采集引擎选项")
-            if key == "pc_only":
-                if engine != "garrison":
-                    raise ValueError("仅检测 PC 适用于卫戍引擎")
-                w._require_emulator_source()
-                w._custom_options.set("capture_engines", "garrison_pc_only", value)
-                w._sync_garrison_device()
-            elif key == "default":
+            if key == "default":
                 w._custom_options.set("capture_engines", engine + "_default", value)
             else:
                 w._set_engine_enabled(engine, value)

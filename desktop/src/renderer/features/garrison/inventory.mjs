@@ -1,4 +1,4 @@
-import {garrisonPieceDisplay, handEquipmentText, hasHandEquipment} from './preparation.mjs';
+import {garrisonPieceDisplay, hasHandEquipment} from './preparation.mjs';
 import {garrisonTemplates, squadLookup} from './squadIdentity.mjs';
 
 const labels = {operator:'干员', equipment:'装备', trap:'陷阱'};
@@ -13,13 +13,17 @@ export function inventoryChessId(stageId, modeId, kind, templateId) {
   return null;
 }
 
-function equipmentText(piece, stageId, modeId, imagePack) {
-  const name = id => imagePack?.definition?.(stageId, modeId, id)?.name;
-  if (hasHandEquipment(piece.equipment)) return handEquipmentText(piece, name);
-  const templates = piece.equipmentTemplates;
-  if (!knownTemplates(templates)) return '装备未采集';
-  return handEquipmentText({equipment:templates.map(String)}, number =>
-    name(inventoryChessId(stageId, modeId, 'equipment', Number(number))) || '装备 #' + number);
+function presentEquipment(piece, stageId, modeId, imagePack) {
+  const direct = hasHandEquipment(piece.equipment);
+  const ids = direct ? piece.equipment : piece.equipmentTemplates;
+  if (!direct && !knownTemplates(ids)) return {text:'装备未采集', items:[]};
+  const items = ids.map(id => {
+    const chessId = direct ? id : inventoryChessId(stageId, modeId, 'equipment', id);
+    const definition = chessId && imagePack?.definition?.(stageId, modeId, chessId);
+    return {name:definition?.name || (direct ? id : '装备 #' + id),
+      src:imagePack?.image?.(definition?.iconId || chessId) || ''};
+  });
+  return {text:items.length ? '装备：' + items.map(item => item.name).join('、') : '未装备', items};
 }
 
 function presentCards(snapshot, area, stageId, modeId, imagePack, squadNames) {
@@ -50,9 +54,10 @@ function presentCards(snapshot, area, stageId, modeId, imagePack, squadNames) {
     const characterId = card.characterId || (card.squadType === 1 ? null : selected);
     const ambiguous = selected === null && !characterId;
     const display = garrisonPieceDisplay({...card,chessId,characterId},entry,stageId,modeId);
+    const equipment = presentEquipment(card,stageId,modeId,imagePack);
     items.push({...card,chessId,seat:snapshot.seat,label: (!ambiguous && display.label && display.label !== chessId) ? display.label : generic,
       characterId:ambiguous ? null : display.characterId, portrait:ambiguous ? null : display.portrait,fallback:ambiguous ? null : display.fallback,
-      equipmentText:equipmentText(card,stageId,modeId,imagePack)});
+      equipmentText:equipment.text, equipmentItems:equipment.items});
   }
   return items;
 }
@@ -77,9 +82,9 @@ export function operatorEquipment(row, holder, stageId, modeId, imagePack) {
     && (row.seat == null || row.seat === holder.seat);
   if (!hasHandEquipment(row.equipment) && !knownTemplates(row.equipmentTemplates)
       && samePiece && knownTemplates(holder.equipmentTemplates)) {
-    return {text:holder.equipmentText, synced:true};
+    return {text:holder.equipmentText, items:holder.equipmentItems, synced:true};
   }
-  return {text:equipmentText(row,stageId,modeId,imagePack), synced:false};
+  return {...presentEquipment(row,stageId,modeId,imagePack), synced:false};
 }
 
 export function lineupEquipment(rows, board, stageId, modeId, imagePack) {
@@ -88,6 +93,6 @@ export function lineupEquipment(rows, board, stageId, modeId, imagePack) {
   return rows.map(row => {
     if (row.onBoard === false) return {...row, equipmentText:'—'};
     const gear = operatorEquipment(row,holders.get(row.id),stageId,modeId,imagePack);
-    return {...row, equipmentText:gear.text, equipmentFromPreparation:gear.synced};
+    return {...row, equipmentText:gear.text, equipmentItems:gear.items, equipmentFromPreparation:gear.synced};
   });
 }

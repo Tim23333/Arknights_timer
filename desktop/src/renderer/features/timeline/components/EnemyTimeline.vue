@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { finiteFrame, routeColor } from "../strategy";
+import {useSeekDrag} from '../useSeekDrag.mjs';
 
 const props = defineProps({
   enemies: { type: Array, default: () => [] },
@@ -13,6 +14,7 @@ const props = defineProps({
   playing: { type: Boolean, default: false },
 });
 const emit = defineEmits(["select", "seek"]);
+const startSeekDrag = useSeekDrag(frame => emit('seek', frame));
 
 const laneHeight = 34;
 const defaultVisualFrames = computed(() => Math.max(props.fps * 5, Math.round(52 / props.pxPerSecond * props.fps)));
@@ -123,14 +125,7 @@ function onSeekPointerDown(event) {
   const rect = event.currentTarget.getBoundingClientRect();
   const frameFromX = (clientX) => Math.max(
     0, Math.round(Math.max(0, clientX - rect.left) / props.pxPerSecond * props.fps));
-  emit("seek", frameFromX(event.clientX));
-  const move = (moveEvent) => emit("seek", frameFromX(moveEvent.clientX));
-  const up = () => {
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
-  };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
+  startSeekDrag(event,frameFromX);
 }
 
 function blockTitle(enemy) {

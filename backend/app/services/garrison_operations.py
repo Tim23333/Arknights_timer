@@ -9,6 +9,7 @@ from uuid import uuid4
 from tools.game_data import load_catalog
 from .garrison_events import COMBAT_PHASES, PREPARATION_PHASES, DeploymentHistory
 from .garrison_shop import local_preparation_inventory, refresh_evidence, refresh_kind
+from ..storage.garrison_queries import legacy_operations
 
 
 @lru_cache(maxsize=1)
@@ -293,6 +294,7 @@ class LocalOperations:
 
     def interrupt(self, *, transient=False):
         self.scope = self.shop = self.ready = self.roster = self.roster_source = None
+        self._pending_refresh = None
         self.revision = None
         self.purchase = self.deferred = None
         if transient:
@@ -327,23 +329,7 @@ class LocalOperations:
         ids = {_archive_operation_key(r, seat) for r in self.records}
         saved = archive.get('records')
         if not isinstance(saved, (list, tuple)):
-            labels = {'free': '免费刷新', 'paid': '付费刷新', 'special': '特殊刷新'}
-            saved = [
-                {
-                    'id': f'shop/{r["round"]}/{r["seat"]}/{r["goodsType"]}/{r["seq"]}',
-                    'round': r['round'],
-                    'seat': r['seat'],
-                    'phase': r.get('phase'),
-                    'category': '商店',
-                    'type': labels[r['kind']],
-                    'change': f'刷新序号 {r["seq"]}',
-                }
-                for r in (archive.get('shopHistory') or {}).get('rows', ())
-                if isinstance(r, dict) and all(type(r.get(k)) is int for k in ('round', 'seat', 'goodsType', 'seq'))
-                and r['seat'] == seat and isinstance(r.get('kind'), str) and r['kind'] in labels
-                and not r.get('missing')
-                and (r.get('kind') != 'special' or type(r.get('freeBefore')) is int)
-            ]
+            saved = legacy_operations((archive.get('shopHistory') or {}).get('rows', ()), seat)
         latest_by_id = {}
         for row in saved:
             key = _archive_operation_key(row, seat)
@@ -376,7 +362,7 @@ class LocalOperations:
             self.fused_instances.add(key)
         return True
 
-    def observe(self, session, value, changes=(), inventory=None):
+    def observe(self, session, value, changes=(), inventory=None, *, shop_row=None):
         self.start(session)
         seat, phase, number = value.get('selfSeat'), value['phase'], value['round']
         local = seat == value.get('observedSeatCode') or (
@@ -409,6 +395,7 @@ class LocalOperations:
             self.roster = self.roster_source = self.ready = self.shop = None
             self.revision = self.purchase = self.deferred = None
             self.protocol_shop = None
+            self._pending_refresh = None
             self.pending_sales = []
             self.scope = scope
         if phase in PREPARATION_PHASES:
@@ -426,13 +413,23 @@ class LocalOperations:
                 and shop['refreshSeq'] == self.shop['refreshSeq'] + 1
             ):
                 kind = refresh_kind(refresh_evidence(self.shop),shop)
-                emit(
+                refresh = emit(
                     '商店',
                     {'free': '免费刷新', 'paid': '付费刷新', 'special': '特殊刷新', 'unknown': '商店刷新'}[
                         kind
                     ],
                     change=f'刷新序号 {shop["refreshSeq"]}',
                 )
+                key = (scope, shop['goodsType'], shop['refreshSeq'])
+                self._pending_refresh = (key, refresh['id']) if kind == 'unknown' else None
+            if shop_row and self._pending_refresh and shop_row.get('economySource') == 'pc_scene':
+                identity, identifier = self._pending_refresh
+                labels = {'free': '免费刷新', 'paid': '付费刷新'}
+                if identity == (scope, shop_row['goodsType'], shop_row['seq']) and shop_row['kind'] in labels:
+                    self.records = tuple({**row, 'type': labels[shop_row['kind']]} if row['id'] == identifier else row
+                                         for row in self.records)
+                    self.version += 1
+                    self._pending_refresh = None
             if (
                 not shop
                 or not self.shop

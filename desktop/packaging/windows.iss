@@ -1,9 +1,19 @@
-#define AppName "微风的工具包"
+﻿#define AppName "微风的工具包"
 #define AppVersion GetEnv("BREEZE_SETUP_VERSION")
 #define AppFiles GetEnv("BREEZE_SETUP_FILES")
 #define Driver GetEnv("BREEZE_SETUP_DRIVER")
+#define ManifestHash GetSHA256OfFile(GetEnv("BREEZE_SETUP_MANIFEST"))
+#define LauncherHash GetSHA256OfFile(GetEnv("BREEZE_SETUP_LAUNCHER"))
+#ifdef FixtureAppId
+#define ProductId FixtureAppId
+#else
+#if Driver == ""
+#error Production Setup requires the bundled Npcap installer
+#endif
+#define ProductId "72071201-7851-4EE4-964B-CB19BAEA997F"
+#endif
 [Setup]
-AppId={{72071201-7851-4EE4-964B-CB19BAEA997F}
+AppId={{{#ProductId}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\BreezeToolkit
@@ -16,6 +26,9 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\..\resources\images\app\timeline.ico
+UninstallFilesDir={code:UninstallDirectory}
+; A retired program path can subsequently belong to the user.
+UninstallLogMode=overwrite
 UninstallDisplayIcon={app}\{#AppName}.exe
 OutputDir={#GetEnv("BREEZE_SETUP_OUTPUT")}
 OutputBaseFilename=BreezeToolkit-{#AppVersion}-win-x64-setup
@@ -26,26 +39,28 @@ WizardStyle=modern
 Name: "zhcn"; MessagesFile: "compiler:Default.isl,ChineseSimplified.isl"
 
 [Files]
+Source: "install-program.ps1"; Flags: dontcopy
+Source: "flat-4.0.0.sha256.gz"; Flags: dontcopy
 Source: "npcap-dependency.ps1"; Flags: dontcopy
 #if Driver != ""
 Source: "{#Driver}"; DestName: "vendor-npcap.exe"; Flags: dontcopy
-Source: "{#Driver}"; DestDir: "{app}\resources\dependencies"; DestName: "vendor-npcap.exe"; Flags: ignoreversion
+
 #endif
 #define GameData "resources\backend\_internal\game_data"
-Source: "{#AppFiles}\{#GameData}\*"; DestDir: "{app}\{#GameData}"; Flags: ignoreversion recursesubdirs createallsubdirs setntfscompression
-Source: "{#AppFiles}\*"; Excludes: "\{#GameData}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#AppFiles}\resources\backend\*"; Excludes: "\_internal\game_data\*"; DestDir: "{tmp}\maintenance"; Flags: dontcopy recursesubdirs
+Source: "{#AppFiles}\{#GameData}\*"; DestDir: "{app}\app\{#GameData}"; Flags: ignoreversion uninsneveruninstall recursesubdirs setntfscompression
+Source: "{#AppFiles}\*"; Excludes: "\{#GameData}\*"; DestDir: "{app}\app"; Flags: ignoreversion uninsneveruninstall recursesubdirs
 
-[InstallDelete]
-; Exact language packs shipped by 3.6.4 before the Simplified Chinese release.
-#define RetireLocales(str Prefix, str Codes, str Ext) 'Type: files; Name: "' + Prefix + StringChange(Codes, ' ', Ext + '"' + NewLine + 'Type: files; Name: "' + Prefix) + Ext + '"'
-#define QtTranslations "{app}\resources\backend\_internal\PySide6\translations\"
-#emit RetireLocales('{app}\locales\', 'af am ar bg bn ca cs da de el en-GB en-US es-419 es et fa fi fil fr gu he hi hr hu id it ja kn ko lt lv ml mr ms nb nl pl pt-BR pt-PT ro ru sk sl sr sv sw ta te th tr uk ur vi zh-TW', '.pak')
-#emit RetireLocales(QtTranslations + 'qtbase_', 'ar bg ca cs da de en es fa fi fr gd he hr hu it ja ka kk ko lg lv nl nn pl pt_BR ru sk sv tr uk zh_TW', '.qm')
-#emit RetireLocales(QtTranslations + 'qt_', 'ar bg ca cs da de en es fa fi fr gd gl he hr hu it ja ka kk ko lg lt lv nl nn pl pt_BR pt_PT ru sk sl sv tr uk zh_TW', '.qm')
-#emit RetireLocales(QtTranslations + 'qt_help_', 'ar bg ca cs da de en es fr gl hr hu it ja ka kk ko nl nn pl pt_BR ru sk sl sv tr uk zh_TW', '.qm')
+Source: "{#GetEnv("BREEZE_SETUP_MANIFEST")}"; DestDir: "{app}\app"; DestName: "installed-files.tsv"; Flags: ignoreversion uninsneveruninstall
+Source: "{#GetEnv("BREEZE_SETUP_LAUNCHER")}"; DestDir: "{app}"; DestName: "{#AppName}.exe"; Flags: ignoreversion uninsneveruninstall
+
+[INI]
+Filename: "{app}\app\breeze-installed.ini"; Section: "Install"; Key: "ProductId"; String: "{#ProductId}"
+Filename: "{app}\app\breeze-installed.ini"; Section: "Install"; Key: "Layout"; String: "1"
+Filename: "{app}\app\breeze-installed.ini"; Section: "Install"; Key: "Version"; String: "{#AppVersion}"
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppName}.exe"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppName}.exe"; Flags: uninsneveruninstall; Check: (not WizardNoIcons) and CanWriteShortcut; AfterInstall: RememberShortcut
 
 [Code]
 var
@@ -118,9 +133,15 @@ begin
     ewNoWait, Code) then MsgBox('请用浏览器打开 https://npcap.com/#download', mbInformation, MB_OK);
 end;
 
+#include "installed-layout.iss"
+#ifdef ManifestHash
+#include "uninstall-guard.iss"
+#endif
+
 procedure InitializeWizard;
 begin
-  DriverPage := CreateCustomPage(wpSelectDir, '可选组件', '选择是否安装卫戍网卡监听所需的 Windows 驱动。');
+  InitializeInstallChoice;
+  DriverPage := CreateCustomPage(InstallChoice.ID, '可选组件', '选择是否安装卫戍网卡监听所需的 Windows 驱动。');
   InstallBox := TNewCheckBox.Create(DriverPage);
   InstallBox.Parent := DriverPage.Surface;
   InstallBox.SetBounds(0, 0, DriverPage.SurfaceWidth, ScaleY(24));
@@ -155,6 +176,7 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  if CurPageID = InstallChoice.ID then ShowInstallDetails;
   if (CurPageID = wpPreparing) and (NpcapFailure <> '') and
     (Pos(NpcapFailure, WizardForm.PreparingLabel.Caption) = 1) then
     WizardForm.PreparingLabel.Caption := NpcapFailure;
@@ -181,6 +203,10 @@ var
 #endif
 begin
   Result := True;
+  if CurPageID = InstallChoice.ID then begin
+    Result := ConfirmInstallChoice;
+    if not Result then Exit;
+  end;
   if (CurPageID <> DriverPage.ID) or (not InstallBox.Checked) then Exit;
 #if Driver != ""
   if not BundledDriverReady then begin
@@ -255,11 +281,14 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  Result := CheckInstallTarget;
+  if Result <> '' then Exit;
   NpcapFailure := PrepareNpcap;
   if NpcapFailure <> '' then
     NpcapFailure := NpcapFailure + #13#10 +
       '点“上一步”返回后可重试，也可取消勾选 Npcap 继续安装工具包。';
   Result := NpcapFailure;
+  if Result = '' then Result := PrepareInstallProgram;
 end;
 
 function NeedRestart: Boolean;

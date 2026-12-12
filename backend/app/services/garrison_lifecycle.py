@@ -5,6 +5,8 @@ The observer never starts a worker or reads a device.
 """
 from dataclasses import dataclass
 
+from .error_notice import frame_jitter_only
+
 
 @dataclass(frozen=True)
 class Notice:
@@ -65,13 +67,14 @@ class GarrisonLifecycle:
     def observe(self, snapshot: dict, protocol: str, owner: str | None, *, now: float) -> Notice | None:
         meta = snapshot.get('meta') or {}
         status, reason, code = snapshot.get('status'), meta.get('reason'), meta.get('code')
-        host = meta.get('source') in ('host_protocol', 'pc_detection')
+        host = meta.get('source') == 'host_protocol'
+        pc_memory = meta.get('source') == 'pc_scene'
         if status == 'disabled':
             self.reset()
             return None
         if not host and self.manual_selection(meta):
             self._interrupted = self._linked
-            return self._waiting_notice('select', Notice('需要选择 ADB 设备', '点击「选择 ADB」连接模拟器。', 'warn', 'warn'))
+            return self._waiting_notice('select', Notice('需要选择 ADB 设备', '点击「模拟器」选择 ADB 设备。', 'warn', 'warn'))
         if code and code not in _TRANSIENT and reason != 'scene_finished':
             # The existing actionable-error channel owns the immediate warning.
             self._cancel()
@@ -79,8 +82,9 @@ class GarrisonLifecycle:
             self._interrupted = self._linked
             return None
         previous = snapshot.get('lastBattle') or {}
-        host_finished = host and status == 'active' and snapshot.get('phase') == 8
-        awaiting = reason == 'scene_unbound' or (host and status == 'waiting')
+        host_finished = (host or pc_memory) and (snapshot.get('finished') is True
+                                                 or (status == 'active' and snapshot.get('phase') == 8))
+        awaiting = reason == 'scene_unbound' or ((host or pc_memory) and status == 'waiting')
         closed_current = self.session and previous.get('captureSessionId') == self.session and previous.get('finished') is True
         if reason == 'scene_finished' or host_finished or (awaiting and closed_current):
             self.reset()
@@ -92,25 +96,30 @@ class GarrisonLifecycle:
             return None
         session = snapshot.get('captureSessionId')
         if status == 'active' and meta.get('collectionState') == 'current' and isinstance(session, str) and session:
-            if host and (meta['source'] == 'pc_detection' or protocol != 'capturing' or owner != session):
+            if (host or pc_memory) and (protocol != 'capturing' or owner != session):
                 return self._loss(now)
-            return self._active(session, snapshot.get('round'), protocol, owner, now, host=host)
+            return self._active(session, snapshot.get('round'), protocol, owner, now, host=host, pc_memory=pc_memory)
+        if pc_memory and reason == 'scene_transition' and session == self.session == owner and protocol == 'capturing':
+            self._cancel()
+            return None
+        if pc_memory and frame_jitter_only(meta.get('sceneCode'), meta.get('sceneIssues')):
+            self._cancel()
+            return None
         if self.session:
             if status == 'old' and session and session != self.session:
                 self._cancel()
                 return None
             return self._loss(now)
-        if host:
+        if host or pc_memory:
             self._cancel()
             if self._settled:
                 return None
             target = 'PC 客户端' if meta.get('target') == 'pc' else '模拟器'
             if protocol == 'waiting_game':
                 return self._waiting_notice(protocol, Notice(f'等待{target}启动', '启动后会自动连接。'))
-            if protocol == 'pc_connected':
-                return self._waiting_notice(protocol, Notice('PC 客户端已连接', '要采集对局，请选择安全模式。', semantic='success'))
-            if protocol == 'waiting_match' and meta['source'] == 'host_protocol':
-                return self._waiting_notice(protocol, Notice('卫戍引擎已就绪', '等待本机网卡上的对局连接。'))
+            if protocol == 'waiting_match':
+                text = '进入卫戍对局后会自动采集。' if pc_memory else '等待本机网卡上的对局连接。'
+                return self._waiting_notice(protocol, Notice('卫戍引擎已就绪', text))
             return None
         if protocol == 'opening_armed' and (status == 'locating' or reason in ('scene_unbound', 'scene_pending')):
             self._prepared = True
@@ -132,7 +141,7 @@ class GarrisonLifecycle:
         return None
 
     def _active(self, session: str, round_number: int | None, protocol: str, owner: str | None,
-                now: float, *, host: bool = False) -> Notice | None:
+                now: float, *, host: bool = False, pc_memory: bool = False) -> Notice | None:
         if self.session != session:
             self.reset()
             self.session = session
@@ -151,7 +160,8 @@ class GarrisonLifecycle:
             self._protocol = verified
             if verified:
                 prefix = f'{round_label} · ' if round_label else ''
-                source = '本机网卡已接入本局协议。' if host else '内存和协议数据已接入。'
+                source = ('PC 只读内存采集已接入。' if pc_memory else
+                          '本机网卡已接入本局协议。' if host else '内存和协议数据已接入。')
                 return Notice('已连通本局', prefix + source, semantic='success')
             return Notice('已连通本局', f'正在采集{data_scope}数据。', semantic='success')
         self._cancel()

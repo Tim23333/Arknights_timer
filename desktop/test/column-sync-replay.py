@@ -48,7 +48,7 @@ def run(directory):
     character = {"meta": meta, "items": [{"id": "operator", "name": "合成干员", "kind": "operator",
         "position": {"x": 1, "y": 2, "row": 2, "col": 1},
         "fieldStates": {"character.pos": {"collectionState": "current", "sourceFrame": 100}}}]}
-    clock = {"fixedFrame": 100, "gameTime": 100 / 30, "connected": True,
+    clock = {"fixedFrame": 100, "gameTime": 100 / 30, "realPlayTime": 25, "connected": True,
              "meta": {**meta, "captureSource": "pc"}}
     engines = {"source": "pc", "general_enabled": True, "garrison_enabled": False,
                "pc_capture": {"state": "current", "message": "已读取 PC 战斗数据"}}
@@ -59,7 +59,7 @@ def run(directory):
                  "service": {}, "options": {}, "policyGeneration": 0},
         lambda: policy, lambda *_: policy,
         lambda *_: {"ok": True, "accepted": True}, lambda _: "# 离线列顺序验收",
-        asset_dir=ROOT / "desktop/src/renderer", streams=streams,
+        asset_dir=ROOT / "desktop/dist/renderer", streams=streams,
         pet_root=directory / "pet", background_root=directory / "backgrounds",
         preferences=WebUiPreferences(directory / "columns.json"),
     )
@@ -99,11 +99,15 @@ def run(directory):
                         rows.insert(1, spawned)
                     enemies = {"items": rows, "meta": sample_meta}
                 streams["clock"].publish("clock", {**clock, "fixedFrame": frame,
-                    "gameTime": frame / 30, "meta": {**clock["meta"], **sample_meta}})
+                    "gameTime": frame / 30, "realPlayTime": frame / 4,
+                    "meta": {**clock["meta"], **sample_meta}})
                 streams["modules"].publish("enemies", enemies)
                 streams["modules"].publish("captureEngines", {**engines,
                     "pc_capture": {**engines["pc_capture"], "metrics": {"samples": frame}}})
                 print(json.dumps({"frame": frame}), flush=True)
+            elif command == "clock-unavailable":
+                streams["clock"].publish("clock", {"connected": False, "meta": {
+                    **clock["meta"], "sourceFrame": None, "collectionState": "unavailable"}})
             elif command == "close":
                 break
     finally:
@@ -111,7 +115,5 @@ def run(directory):
 
 
 if __name__ == "__main__":
-    cache = ROOT / ".cache/frontend-unification/column-sync"
-    cache.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="offline-", dir=cache) as temporary:
+    with tempfile.TemporaryDirectory(prefix="column-sync-offline-") as temporary:
         run(Path(temporary))

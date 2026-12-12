@@ -113,7 +113,8 @@ def test_locked_oldest_then_next_and_no_space_fallback(tmp_path, monkeypatch):
         manager.log('x' * 2300)
         assert manager.log_path.read_bytes() == initial
         assert manager.summary()['dropped'] == 1
-        assert 'x' * 2300 in manager.snapshot_lines()[-1]
+        from backend.app.logging_setup import MESSAGE_LIMIT
+        assert manager.snapshot_lines()[-1].endswith('x' * MESSAGE_LIMIT + '…')
     finally:
         manager.close()
 

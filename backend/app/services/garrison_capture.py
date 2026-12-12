@@ -4,7 +4,7 @@ import logging
 import os
 import subprocess
 import threading
-from collections import Counter, deque
+from collections import deque
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -26,6 +26,7 @@ from .garrison_forecast import EnemyForecast
 from .garrison_protocol_capture import GarrisonProtocolCapture, GuestProcess
 from .garrison_protocol_report import MatchScope, OPENING_WAIT_SECONDS, opening_signature
 from .garrison_report import BattleReportHistory
+from .garrison_scene_projection import apply_formation as _apply_formation, attach_preview_details
 from .garrison_shop import RefreshCounts, decorate_shop, load_garrison_catalog, local_preparation_inventory
 from .garrison_transport import GarrisonMemory
 from .engine_errors import classify_failure
@@ -127,51 +128,6 @@ def transition_of(previous: dict, current: dict) -> tuple | None:
             after.get('collectionState') or 'unknown', after.get('code'))
 
 
-def attach_preview_details(plan, evidence):
-    """Join confirmed preview objects without assigning stats to ambiguous plan rows."""
-    if not evidence or not evidence['items']:
-        return plan
-    plan_rows = plan or ()
-    counts = Counter(row['enemyId'] for row in plan_rows)
-    preview_counts = Counter(row['enemyId'] for row in evidence['items'])
-    fields = ('hp', 'maxHp', 'attack', 'defense', 'resistance', 'skills')
-    by_id = {
-        row['enemyId']: {'sourceFrame': evidence['sourceFrame'],
-                         **{key: row[key] for key in fields if key in row}}
-        for row in evidence['items'] if preview_counts[row['enemyId']] == 1
-    }
-    result = [
-        {**row, 'preview': by_id[row['enemyId']]}
-        if counts[row['enemyId']] == 1 and row['enemyId'] in by_id else row
-        for row in plan_rows
-    ]
-    result.extend({'enemyId': enemy_id, 'preview': detail}
-                  for enemy_id, detail in by_id.items() if enemy_id not in counts)
-    return result or plan
-
-
-def _apply_formation(value: dict) -> None:
-    if value['phase'] not in PREPARATION_PHASES:
-        return
-    formation = (value.get('chessState') or {}).pop('formation', None)
-    if not isinstance(formation, list):
-        return
-    lineup = value.get('lineup')
-    if lineup is None:
-        value['preparationLineup'] = {'items': formation, 'placedOnly': True}
-        return
-    placed = {item['id']: item for item in formation}
-    rows = []
-    for row in lineup:
-        piece = placed.pop(row['id'], None)
-        if piece and piece['chessId'] == row['chessId']:
-            row = {**row, **piece}
-        else:
-            row = {**row, 'onBoard': False}
-        rows.append(row)
-    value['preparationLineup'] = {'items': [*rows, *placed.values()], 'placedOnly': False}
-
-
 def executable_path(runtime_root, bundled):
     suffix = '.exe' if os.name == 'nt' else ''
     path = Path(runtime_root)
@@ -204,6 +160,7 @@ class GarrisonCapture:
         self._forecast = EnemyForecast(self._enemy_name)
         self._report = BattleReportHistory()
         self.report_store = report_store
+        self._archive_owner = uuid4().hex
         self._archive_writer = ArchiveWriter(report_store) if report_store is not None else None
         self._archive_revisions = count()
         self._last_battle = None
@@ -397,7 +354,7 @@ class GarrisonCapture:
             self._wake.set()
             stopped = self._thread is None or not self._thread.is_alive()
         if self._archive_writer:
-            self._archive_writer.flush()
+            self._archive_writer.flush(owner=self._archive_owner)
         return protocol_closed and stopped
 
     def _stop_process(self):
@@ -424,7 +381,7 @@ class GarrisonCapture:
     def _save_report(self, value: dict, finished: bool, revision: int, deferred) -> None:
         report = value.get('betaReport')
         if self._archive_writer and report:
-            self._archive_writer.submit(report, finished, revision, after_unlock=deferred.callback)
+            self._archive_writer.submit(report, finished, revision, after_unlock=deferred.callback, owner=self._archive_owner)
 
     def _prepare_report_resume(self, generation, session, stage_id, seed, self_seat=None) -> None:
         """Resolve a new match once. Cold archive reads must not hold the publisher lock."""

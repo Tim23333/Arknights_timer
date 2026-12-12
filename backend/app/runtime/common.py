@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import time
 from ..version import VERSION
+from ..event_scope import current_scope
 
 RUNTIME_ROOT = (
     Path(sys._MEIPASS)
@@ -31,12 +32,13 @@ except Exception:
 _DIAGNOSTIC_LOGGER = None
 
 
-def _tlog(*parts):
+def _tlog(*parts, scope=None):
     message = " ".join(str(part) for part in parts)
+    scope = scope or current_scope() or 'overview'
     if _DIAGNOSTIC_LOGGER is not None:
-        _DIAGNOSTIC_LOGGER.log(message)
+        _DIAGNOSTIC_LOGGER.log(message, scope=scope)
     elif TEST_BUILD:
-        logging.getLogger("breeze.runtime").info(message)
+        logging.getLogger("breeze.runtime").info(message, extra={'scope': scope})
 
 
 def _is_admin():
@@ -93,7 +95,7 @@ BEGINNER_GUIDE_FALLBACK = """# 新手使用教程
 教程文件暂时无法读取。请确认程序文件完整，或在项目的 `docs` 目录中打开
 `新手使用教程.md`。
 
-快速开始：启动已开启 Root 权限的 MuMu 12 和游戏，点击“选择 ADB”选择模拟器
+快速开始：启动已开启 Root 权限的 MuMu 12 和游戏，点击“模拟器”选择模拟器
 自带的 `adb.exe` 与在线设备；进入关卡后依次启用自动寻址、扫描关卡及操作、
 开始扫描敌人和扫描随机数。
 """

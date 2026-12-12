@@ -1,51 +1,173 @@
 import {createPager} from '../../shared/components/pagination.mjs';
 import {setTableEmptyState} from '../../shared/components/emptyState.mjs';
 import {createStaticTableColumnOrder} from '../../shared/components/tableColumnOrder.mjs';
+import {EVENT_SCOPE_LABELS, validEventScope} from '../../shared/data/eventScope.mjs';
+import {createSearchIndex, normalizeSearchText} from '../../shared/search/index.mjs';
+
+const columns = [
+  {key:'seq',label:'序号'}, {key:'time',label:'时间'}, {key:'level',label:'级别'},
+  {key:'scope',label:'所属区间'}, {key:'code',label:'错误码'}, {key:'thread',label:'线程'}, {key:'message',label:'消息'},
+];
+const searchFields = {
+  message:{values:row => row.message, weight:0.60, pinyin:true},
+  metadata:{values:row => [row.code, row.thread, row.event, row.level, row.scopeLabel], weight:0.40, pinyin:true},
+  raw:{values:row => [row.text, row.details]},
+};
+const SEARCH_BATCH_SIZE = 384;
+
+function logEntry(item) {
+  const record = item.record ?? {};
+  const scope = validEventScope(record.scope) ? record.scope : null;
+  const context = Object.entries(record.ctx ?? {}).map(([key, value]) => `${key}=${value}`);
+  const exception = record.exc?.stack || (record.exc ? `${record.exc.type}: ${record.exc.msg}` : '');
+  return {
+    seq:item.seq, scope, scopeLabel:EVENT_SCOPE_LABELS[scope] ?? '—',
+    time:record.ts?.replace('T',' ').slice(0,23), level:(record.lvl ?? item.level)?.toUpperCase(),
+    code:record.code ?? item.code, thread:record.th, message:record.msg ?? item.text ?? '',
+    details:[...context, exception].filter(Boolean).join('\n'), event:record.evt, text:item.text,
+  };
+}
+
+function tableRow(doc, record) {
+  const row = doc.createElement('tr');
+  const values = {...record, scope:record.scopeLabel};
+  for (const {key} of columns) {
+    const cell = row.insertCell();
+    cell.dataset.columnKey = key;
+    if (key === 'message' && record.details) {
+      const details = doc.createElement('details');
+      const summary = doc.createElement('summary');
+      summary.textContent = record.message || '日志详情';
+      const content = doc.createElement('pre');
+      content.textContent = record.details;
+      details.append(summary, content);
+      cell.append(details);
+    } else {
+      cell.textContent = values[key] ?? '—';
+      if ((key === 'thread' || key === 'code') && values[key]) cell.title = values[key];
+    }
+  }
+  return row;
+}
 
 /** Session-scoped incremental diagnostics with independent popup and complete disk exports. */
 export function createLogs({command, toast, visible, openPopup}) {
   const get = id => document.getElementById(id);
   const table = get('log-table');
-  const columnOrder=createStaticTableColumnOrder(table,[{key:'seq',label:'序号'},{key:'text',label:'日志'}]);
+  const columnOrder=createStaticTableColumnOrder(table,columns);
+  const scopeFilter = get('logs-scope');
+  const searchInput = get('logs-search');
+  const expanded = new Set();
   columnOrder.apply();
   let rows = [], cursor = 0, session = null, pausedRows = null, busy = false, loaded = false, stopped = false;
+  let renderedSession = null;
   let timer, generation = 0;
+  let query = '', searchMatches = new WeakMap(), searchTimer;
   const pager = createPager('实时日志', () => { get('logs-follow').checked = false; render(); }, 15);
   table.parentElement.before(pager.element);
+  function resetSearch() {
+    clearTimeout(searchTimer);
+    searchTimer = undefined;
+    searchMatches = new WeakMap();
+  }
+  function indexMatches(batch) {
+    const matched = new Set(createSearchIndex(batch, searchFields).search(query));
+    for (const row of batch) searchMatches.set(row, matched.has(row));
+  }
+  function filterSearch(source) {
+    if (!query) return source;
+    if (searchTimer !== undefined) return null;
+    const pending = source.filter(row => !searchMatches.has(row));
+    if (pending.length > SEARCH_BATCH_SIZE) {
+      let offset = 0;
+      const step = () => {
+        indexMatches(pending.slice(offset, offset + SEARCH_BATCH_SIZE));
+        offset += SEARCH_BATCH_SIZE;
+        if (offset < pending.length) {
+          searchTimer = setTimeout(step, 0);
+        } else {
+          searchTimer = undefined;
+          render();
+        }
+      };
+      // Yield between batches so a large log history does not block typing.
+      searchTimer = setTimeout(step, 0);
+      return null;
+    }
+    if (pending.length) indexMatches(pending);
+    return source.filter(row => searchMatches.get(row));
+  }
   function adoptSession(id) {
     if (session === id) return;
     if (session === null) { session = id; return; }
     generation++;
     session = id;
     rows = []; cursor = 0; loaded = false; pausedRows = null;
+    resetSearch();
+    expanded.clear();
     get('logs-paused').checked = false;
     get('logs-export').hidden = true;
     get('log-task-status').textContent = '';
   }
   function render() {
     if (!visible()) return;
-    const query = get('logs-search').value.toLowerCase();
-    const source = (pausedRows ?? rows).filter(row => row.text.toLowerCase().includes(query));
+    const scope = scopeFilter.value;
+    let source = pausedRows ?? rows;
+    if (scope) source = source.filter(row => scope === (row.scope ?? 'unknown'));
+    source = filterSearch(source);
+    if (!source) return;
     let page = pager.slice(source);
     if (get('logs-follow').checked && !pausedRows) { pager.last(); page = pager.slice(source); }
     const body = table.tBodies[0];
-    const emptyText = !loaded ? '正在读取日志…' : query ? '没有匹配的日志' : pausedRows ? '暂停时没有可显示的日志' : '暂无日志（或已清空显示），等待新日志';
-    const signature = JSON.stringify([page.items, page.items.length ? null : emptyText]);
+    const emptyText = !loaded ? '正在读取日志…' : query || scope ? '没有匹配的日志' : pausedRows ? '暂停时没有可显示的日志' : '暂无日志（或已清空显示），等待新日志';
+    const signature = JSON.stringify([session, page.items.map(row => row.seq), page.items.length ? null : emptyText]);
     if (body.dataset.signature === signature) return;
     body.dataset.signature = signature;
-    const fragment = document.createDocumentFragment();
+    if (renderedSession !== session) {
+      body.replaceChildren();
+      renderedSession = session;
+    }
+    const visibleRows = new Set(page.items.map(row => String(row.seq)));
+    const existingRows = new Map();
+    for (const row of [...body.rows]) {
+      if (visibleRows.has(row.dataset.sequence)) existingRows.set(row.dataset.sequence, row);
+      else row.remove();
+    }
+    let index = 0;
     for (const row of page.items) {
-      const tr = document.createElement('tr'); const seq = document.createElement('td'); const text = document.createElement('td');
-      seq.textContent = row.seq; text.textContent = row.text; tr.append(seq, text); fragment.append(tr);
+      const key = String(row.seq);
+      const tr = existingRows.get(key) ?? tableRow(document, row);
+      if (!existingRows.has(key)) {
+        tr.dataset.sequence = key;
+        const details = tr.querySelector('details');
+        if (details) {
+          details.open = expanded.has(row.seq);
+          details.ontoggle = () => {
+            if (!details.isConnected) return;
+            if (details.open) expanded.add(row.seq);
+            else expanded.delete(row.seq);
+          };
+        }
+      }
+      if (body.rows[index] !== tr) body.insertBefore(tr, body.rows[index] ?? null);
+      index++;
     }
     setTableEmptyState(table, page.items.length ? '' : emptyText);
-    body.replaceChildren(fragment);
     columnOrder.apply();
     if (get('logs-follow').checked && !pausedRows) table.parentElement.scrollTop = table.parentElement.scrollHeight;
   }
   get('logs-paused').onchange = event => { pausedRows = event.target.checked ? [...rows] : null; render(); };
-  get('logs-follow').onchange = render; get('logs-search').oninput = render;
-  get('logs-clear').onclick = () => { rows = []; if (pausedRows) pausedRows = []; render(); toast('已清空列表，日志文件仍在'); };
+  get('logs-follow').onchange = render;
+  searchInput.oninput = event => {
+    if (event.isComposing) return;
+    const nextQuery = normalizeSearchText(searchInput.value);
+    if (nextQuery === query) return;
+    query = nextQuery;
+    resetSearch();
+    render();
+  };
+  scopeFilter.onchange = render;
+  get('logs-clear').onclick = () => { rows = []; expanded.clear(); if (pausedRows) pausedRows = []; resetSearch(); render(); toast('已清空列表，日志文件仍在'); };
   if (get('logs-popup')) get('logs-popup').onclick = openPopup;
   if (get('logs-window')) {
     // A native link gives embedded browsers a complete navigation target rather
@@ -110,7 +232,11 @@ export function createLogs({command, toast, visible, openPopup}) {
         adoptSession(snapshot.sessionId);
         if (get('log-task-status').textContent.startsWith('日志读取失败：')) get('log-task-status').textContent = '日志连接已恢复；网页缓存最近 10000 行。';
         if (snapshot.gap) get('log-task-status').textContent = '部分早期行已离开网页缓存，可通过完整日志导出查看。';
-        rows.push(...snapshot.items); rows = rows.slice(-10000); cursor = snapshot.nextCursor; loaded = true;
+        rows.push(...snapshot.items.map(logEntry)); rows = rows.slice(-10000);
+        if (rows.length && expanded.size) for (const seq of expanded) {
+          if (seq < rows[0].seq) expanded.delete(seq);
+        }
+        cursor = snapshot.nextCursor; loaded = true;
         get('log-path').textContent = snapshot.logPath;
         render();
       }
@@ -119,7 +245,7 @@ export function createLogs({command, toast, visible, openPopup}) {
     }
     finally { if (!stopped) timer = setTimeout(poll, 750); }
   }
-  window.addEventListener('pagehide', () => { stopped = true; clearTimeout(timer); }, {once:true});
+  window.addEventListener('pagehide', () => { stopped = true; clearTimeout(timer); resetSearch(); }, {once:true});
   render();
   poll();
   return {metadata(meta) {

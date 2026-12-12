@@ -172,6 +172,30 @@ def snapshot_android(work: Path, serial: str) -> tuple[Path, dict]:
     return root / 'fields.cs', info
 
 
+def _pc_preview_fields(raw: dict) -> dict:
+    """Build flattened field offsets from verified member and inline struct offsets."""
+    result = {}
+    mode = raw.get(('', 'GameModeFactory.RoguelikeGameMode'), {})
+    inputs = raw.get(('Torappu.Battle.Roguelike', 'RoguelikeInput'), {})
+    meta = raw.get(('Torappu.Battle', 'BattleRoguelikeMeta'), {})
+    inout = raw.get(('Torappu.Battle', 'BattleInOut'), {})
+    parameters = raw.get(('', 'BattleInOut.InParams'), {})
+    attributes = raw.get(('Torappu', 'AttributesData'), {})
+    if 'massLevel' in attributes:
+        result['PcPreviewStaticFields'] = {'MASS_LEVEL': hex(attributes['massLevel'])}
+    if 'm_input' in mode:
+        result['PcRoguelikeGameModeFields'] = {'INPUT': hex(mode['m_input'])}
+    if {'relicBuffs', 'meta'} <= inputs.keys() and 'topicId' in meta:
+        result['PcRoguelikeInputFields'] = {
+            'RELIC_BUFFS': hex(inputs['relicBuffs']), 'TOPIC_ID': hex(inputs['meta'] + meta['topicId'])}
+    if '<input>k__BackingField' in inout and {'levelData', 'difficulty'} <= parameters.keys():
+        offset = inout['<input>k__BackingField']
+        result['PcBattleInOutFields'] = {
+            'INPUT_LEVEL': hex(offset + parameters['levelData']),
+            'INPUT_DIFFICULTY': hex(offset + parameters['difficulty'])}
+    return result
+
+
 def profile(dump: Path, platform: str, source: dict, *, defaults=None):
     classes, enums, missing, fatal = build_offsets(dump)
     if fatal:
@@ -179,6 +203,11 @@ def profile(dump: Path, platform: str, source: dict, *, defaults=None):
     raw, _ = parse_dump(dump)
     complete = {name: dict(values) for name, values in (defaults or {}).items()
                 if name not in enums}
+    if platform == 'pc_x64':
+        for name in ('PcRoguelikeGameModeFields', 'PcRoguelikeInputFields', 'PcBattleInOutFields',
+                     'PcPreviewStaticFields'):
+            complete.pop(name, None)
+        classes.update(_pc_preview_fields(raw))
     for name, fields in classes.items():
         complete.setdefault(name, {}).update(fields)
     bc = raw.get(('Torappu.Battle', 'BattleController'), {})

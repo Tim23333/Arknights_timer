@@ -13,6 +13,15 @@ npm start
 
 可通过 `BREEZE_PYTHON` 指定 Python 解释器。独立后台开发使用 `python backend/run.py --webui --webui-port 8774`；`--desktop-host` 和 ready-file/父进程管道由 Electron 内部配置，手工启动不使用这个参数。
 
+Windows 源码启动时，Electron 会核对它启动的进程 PID 和后台就绪文件中的 PID。如果使用虚拟环境后提示“后端启动标识与本窗口不匹配”，请检查该环境的 Python 启动器是否又创建了一个进程。可在已激活虚拟环境的 PowerShell 中直接指定基础解释器，并保留当前环境的依赖目录。以下设置只影响当前终端及其子进程。
+
+```powershell
+$env:BREEZE_PYTHON = python -c "import sys; print(sys._base_executable)"
+$packages = python -c "import sysconfig; print(sysconfig.get_path('purelib'))"
+$env:PYTHONPATH = (@($packages, $env:PYTHONPATH) | Where-Object { $_ }) -join ';'
+npm start
+```
+
 Windows x64 单文件免安装版：
 
 ```powershell
@@ -40,6 +49,35 @@ python backend/build_exe.py --onedir --console --name breeze-backend
 Windows 桌面发行包只包含 Electron 和 Qt 的简体中文翻译。运行 `npm run make:installer` 时会复核 ZIP 的语言文件。安装器采用 LZMA2 压缩，并在支持 NTFS 压缩的卷上对只读游戏数据启用透明压缩。游戏表的路径、文件内容和清单哈希保持一致。
 
 调整 Windows 安装流程后，可按 [Npcap 安装向导验收记录](../docs/NPCAP_INSTALLER_ACCEPTANCE.md) 复测驱动成功后的续装、失败重试与跳过。记录附有完整安装包的故障复现步骤和独立测试向导的构建命令。
+
+### Windows 安装版的更新与数据归属
+
+运行 `npm run make` 后，将 `BREEZE_NPCAP_REDIST_INSTALLER` 指向获准分发的 Npcap 安装文件，执行 `npm run make:installer`。正式安装包位于
+`desktop/out/make/setup/win32/x64/bundled/`，对应的 `.release.json` 记录安装包、输入 ZIP 和内置 Npcap 安装程序的 SHA-256。
+安装版由当前 Windows 用户安装，默认位置为 `%LOCALAPPDATA%\Programs\BreezeToolkit`。
+
+```text
+微风的工具包.exe      桌面启动器，开始菜单指向这里
+app/                 Electron、Python 后台、随包资源、版本标识和程序文件清单
+data/                默认数据目录，以及 Electron 的 desktop-profile
+uninstall/           首次安装的卸载程序与日志
+```
+
+旧版平铺安装原地升级后，卸载文件继续位于原来的目录。每次安装以当前版本的文件记录替换旧卸载记录，已退役的程序路径可以重新用于存放个人文件。
+
+普通卸载会核验当前用户的安装登记、程序目录标识和两份文件清单。归属无法确认时会停止，清单损坏可用同版安装包修复。程序文件通过同一个 Windows 句柄核对安装时的文件标识、SHA-256 并删除。修改过的文件、同名替换项、被占用的文件和指向外部的子目录会保留，界面列出路径和原因，静默卸载可通过 `/LOG` 查看。系统只移除仍为空的原程序目录，用户数据和导出文件保留。
+安装版通过 `%LOCALAPPDATA%\BreezeToolkit\bootstrap\data-location.json` 找到当前数据目录。
+迁移过数据的用户继续使用已经选定的目录。便携 ZIP 和单文件 EXE 在程序旁的
+`bootstrap/` 保存位置指针。指针描述数据位置，用户设置位于实际数据目录的 `config/`。
+
+| 操作 | 设置、卫戍战报、草稿、自定义素材、受管导出 | 手动另存到桌面等外部目录的文件 | 已安装资源版本与激活选择 |
+|---|---|---|---|
+| 更新覆盖（默认） | 保留，旧版设置按需迁入 | 保留 | 保留 |
+| 完全覆盖 | 清除，下一次打开时使用默认设置 | 保留 | 保留 |
+
+“受管导出”指工具包数据目录下的 `exports/`。完全覆盖还会清理受管缓存、日志和浏览器状态。
+遇到占用、无法核对的外置数据目录或尚未完成的数据迁移，先关闭工具包或完成迁移，再重试。
+首次安装可以选择存放安装包和普通文件的目录。若启动器、程序目录、卸载目录或数据目录等与现有内容冲突，向导会指出具体名称。已有安装仍按安装登记和数据归属记录处理。
 
 正式发布输出在 `desktop/out/make/zip/win32/x64/`，包含完整桌面 ZIP 和 `.release.json` 字节数/SHA256 清单。用户解压整个 ZIP，打开「微风的工具包.exe」，无需系统 Python 或 Rust。用户数据在可写程序目录旁的 data，应用资源在 resources 中只读提供。
 

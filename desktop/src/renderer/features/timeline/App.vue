@@ -1,6 +1,10 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { version as FRONTEND_VERSION } from "../../../../package.json";
+import { workspaceRequest } from "../../shared/api/workspaceStorage.mjs";
+import { failureText } from "../../shared/api/diagnostics.mjs";
+import { createWorkspacePersistence, readBrowserWorkspace, sameWorkspaceValue } from "../../shared/data/workspacePersistence.mjs";
+import { createBrowserWorkspaceRecovery } from "../../shared/data/workspaceRecovery.mjs";
 import StageMap from "./components/StageMap.vue";
 import EnemyTimeline from "./components/EnemyTimeline.vue";
 import OperatorTimeline from "./components/OperatorTimeline.vue";
@@ -22,12 +26,34 @@ import {
 const CACHE_KEY = "ak_strategy_workspace_v1";
 const stageFileInput = ref(null);
 const statusText = ref("请导入后端导出的关卡/出怪 JSON");
+const storageProblem = ref("");
 const pxPerSecond = ref(12);
 const stagePackage = ref(normalizeStagePackage({}));
 const operatorGroups = ref(emptyGroups());
 const selectedEnemyId = ref("");
 const selectedActionRef = ref(null);
 let saveTimer = null;
+let editRevision = 0, queuedRevision = 0, hydrating = false, loadingWorkspace = true, destroyed = false;
+let storedWorkspaceVerified = false, recoveredPayload = null, blockBlindSave = false;
+
+const readLegacyWorkspace = () => readBrowserWorkspace(window.localStorage,CACHE_KEY,
+  value => value?.schema === "arknights-stage-strategy" && value.schemaVersion === 1);
+const persistence = createWorkspacePersistence({
+  request:(op,data,options) => workspaceRequest('timeline',op,data,options),
+  readLegacy:readLegacyWorkspace,
+  keyOf:() => 'recent-workspace',
+  targetOf:document => document ?? null,
+  applyWrite:(_document,payload) => payload,
+  recovery:createBrowserWorkspaceRecovery(() => window.localStorage,CACHE_KEY),
+  onProblem(error,phase) {
+    if (destroyed) return;
+    const messages = {read:'无法恢复排轴草稿',migration:'旧排轴草稿迁移待完成',
+      write:'无法自动保存排轴，可导出当前草稿',recovery:'近期编辑待处理，可导出当前排轴'};
+    storageProblem.value = failureText(error?.status === 409 && phase === 'write'
+      ? new Error('排轴已在另一个窗口更新，可先导出当前草稿') : error,messages[phase]);
+  },
+  onSaved() {if (!destroyed) storageProblem.value = '';},
+});
 
 const selectedEnemy = computed(() => stagePackage.value.enemySpawns.find(
   (enemy) => String(enemy.id) === String(selectedEnemyId.value),
@@ -311,7 +337,8 @@ async function importJson(event) {
   if (!file) return;
   try {
     applyImportedPayload(JSON.parse(await file.text()));
-    persistWorkspace();
+    await nextTick();
+    void persistWorkspace();
   } catch (error) {
     statusText.value = `导入失败：${error instanceof Error ? error.message : "JSON 无法解析"}`;
   } finally {
@@ -386,44 +413,110 @@ function updateOptionalEnemyFrame(field, value) {
   selectedEnemy.value[field] = value === "" || !Number.isFinite(number) ? null : Math.max(0, Math.round(number));
 }
 
-function persistWorkspace() {
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(buildWorkspacePayload()));
-  } catch {
-    // 浏览器禁用存储时不影响导入、编辑和下载。
+function clearSaveTimer() {
+  if (saveTimer === null) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+}
+
+function detectConcurrentStartup(data) {
+  if (editRevision && data && !sameWorkspaceValue(recoveredPayload,data)) {
+    blockBlindSave = true;
+    storageProblem.value = '已有排轴草稿尚未恢复，可先导出当前编辑内容';
+  }
+}
+
+async function persistWorkspace({keepalive = false} = {}) {
+  clearSaveTimer();
+  if (hydrating || !editRevision) return;
+  if (loadingWorkspace) {
+    if (keepalive) {queueWorkspace(false);persistence.checkpoint();}
+    return;
+  }
+  if (keepalive && !storedWorkspaceVerified) {
+    queueWorkspace(false);
+    persistence.checkpoint();
+    return;
+  }
+  if (!storedWorkspaceVerified) {
+    try {
+      const {data} = await persistence.restore();
+      storedWorkspaceVerified = true;
+      detectConcurrentStartup(data);
+    } catch {
+      queueWorkspace(false);
+      if (keepalive) persistence.checkpoint();
+      return;
+    }
+  }
+  queueWorkspace(!blockBlindSave);
+  if (keepalive) persistence.checkpoint();
+  return persistence.flush({keepalive});
+}
+
+function queueWorkspace(verified) {
+  if (editRevision !== queuedRevision) {
+    persistence.queue(buildWorkspacePayload(),{verified});
+    queuedRevision = editRevision;
   }
 }
 
 function schedulePersist() {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(persistWorkspace, 250);
+  if (hydrating) return;
+  editRevision++;
+  clearSaveTimer();
+  saveTimer = setTimeout(() => {void persistWorkspace();},250);
 }
 
-function restoreWorkspace() {
-  const raw = localStorage.getItem(CACHE_KEY);
-  if (!raw) return;
+function applyRestoredWorkspace(payload) {
+  const normalized = normalizeStagePackage(payload);
+  stagePackage.value = normalized;
+  // 旧工作区坐标采用底部基准。operatorActions 已随资源归一化翻转。
+  const flipRows = payload.positionsTopBased ? 0 : (Number(normalized.map?.rows) || 0);
+  operatorGroups.value = payload.operatorPlan && typeof payload.operatorPlan === 'object'
+    ? flipGroupsPos(normalizeOperatorPlan(payload.operatorPlan),flipRows)
+    : groupsFromActions(normalized.operatorActions || []);
+  const zoom = Number(payload.timeline?.pxPerSecond);
+  if (Number.isFinite(zoom)) pxPerSecond.value = Math.min(36,Math.max(4,zoom));
+  statusText.value = '已恢复上次未导出的本地排轴';
+}
+
+async function restoreWorkspace() {
   try {
-    const payload = JSON.parse(raw);
-    const normalized = normalizeStagePackage(payload);
-    stagePackage.value = normalized;
-    // 与 applyImportedPayload 一致：旧工作区(无 positionsTopBased 标记)的
-    // operatorPlan 坐标需随包翻转；operatorActions 直接用 normalized 的(已翻转)
-    const flipRows = payload.positionsTopBased ? 0 : (Number(normalized.map?.rows) || 0);
-    operatorGroups.value = payload.operatorPlan && typeof payload.operatorPlan === "object"
-      ? flipGroupsPos(normalizeOperatorPlan(payload.operatorPlan), flipRows)
-      : groupsFromActions(normalized.operatorActions || []);
-    const zoom = Number(payload.timeline?.pxPerSecond);
-    if (Number.isFinite(zoom)) pxPerSecond.value = Math.min(36, Math.max(4, zoom));
-    statusText.value = "已恢复上次未导出的本地排轴";
-  } catch {
-    localStorage.removeItem(CACHE_KEY);
+    let payload;
+    try {
+      const {data,legacy,localRecovery} = await persistence.restore();
+      storedWorkspaceVerified = true;
+      detectConcurrentStartup(data);
+      payload = localRecovery ?? data ?? legacy;
+    } catch {
+      if (!editRevision) payload = readLegacyWorkspace()?.data;
+    }
+    if (!destroyed && !editRevision && payload) {
+      hydrating = true;
+      applyRestoredWorkspace(payload);
+      recoveredPayload = payload;
+      await nextTick();
+    }
+  } catch (error) {
+    if (!destroyed) storageProblem.value = failureText(error,'无法恢复排轴草稿');
+  } finally {
+    hydrating = loadingWorkspace = false;
+    if (!destroyed && storedWorkspaceVerified && editRevision) void persistWorkspace();
   }
 }
 
+const flushWorkspace = () => {void persistWorkspace({keepalive:true});};
 watch([stagePackage, operatorGroups, pxPerSecond], schedulePersist, { deep: true });
 onMounted(() => {
   document.title = `明日方舟地图与排轴工具 v${FRONTEND_VERSION}`;
-  restoreWorkspace();
+  window.addEventListener('pagehide',flushWorkspace);
+  void restoreWorkspace();
+});
+onBeforeUnmount(() => {
+  destroyed = true;
+  window.removeEventListener('pagehide',flushWorkspace);
+  flushWorkspace();
 });
 </script>
 
@@ -458,7 +551,7 @@ onMounted(() => {
       <div class="metric"><span>运行时动态</span><strong>{{ enemyKindCounts.dynamic }}</strong></div>
     </section>
 
-    <div class="status-bar">{{ statusText }}</div>
+    <div class="status-bar" role="status">{{ storageProblem || statusText }}</div>
 
     <div class="playback-bar">
       <button class="primary" type="button" @click="togglePlay">{{ playing ? "⏸ 暂停" : "▶ 播放" }}</button>

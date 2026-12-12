@@ -22,3 +22,14 @@ def data_root() -> Path:
     root = (portable_root() if getattr(sys, 'frozen', False)
             else Path(__file__).resolve().parents[2])
     return root / 'data'
+
+
+def store_path(store_id: str, *, root: Path | None = None) -> Path:
+    """Resolve a registered store from the shared migration contract."""
+    from .storage.registry_generated import STORES
+
+    try:
+        relative = STORES[store_id]['relativePath']
+    except KeyError:
+        raise ValueError(f'未登记的运行时存储：{store_id}') from None
+    return (data_root() if root is None else Path(root)) / relative

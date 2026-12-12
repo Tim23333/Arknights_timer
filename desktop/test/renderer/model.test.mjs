@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {assessField, pathValues, metaLabel, metaParts, formatClock, policyFields, entityColumnValue, createEnemyRosterProjection} from "../../src/renderer/shared/data/model.mjs";
-import {createEnemyLiveFieldProjection, enemyLiveDetail} from '../../src/renderer/shared/data/model.mjs';
+import {createEnemyLiveFieldProjection, enemyLiveDetail, readEntityColumnInput, formatEntityColumnInput} from '../../src/renderer/shared/data/model.mjs';
 
 test('independent PC enemy fields keep their own frames and reject old sessions and retired units', () => {
   const project = createEnemyLiveFieldProjection();
@@ -64,6 +64,23 @@ test('positions display only x and y at the selected decimal precision', () => {
   assert.equal(entityColumnValue(character, {key:'pos', path:'characters.items[].position'}, 0, 1), '(1.0, 2.0)');
   assert.equal(entityColumnValue({position:{row:2, col:0}}, {key:'pos'}, 0, 0), '(0, 2)');
   assert.equal(entityColumnValue({position:{row:2}}, {key:'pos'}, 0), '—');
+});
+
+test('deferred formatting matches entity display for sampled, missing and preformatted values', () => {
+  const cases = [
+    [{key:'hp'}, {hp:0}],
+    [{key:'hp'}, {columns:{hp:null}}],
+    [{key:'active', path:'characters.items[].active'}, {active:false}],
+    [{key:'list'}, {list:[]}],
+    [{key:'skill', path:'skills[].name'}, {skills:[{name:'技能'}]}],
+    [{key:'missing', path:'absent.nested'}, {}],
+    [{key:'pos'}, {position:{col:0,row:1.345}}],
+    [{key:'pos'}, {position:{col:1},columns:{pos:'(1, 3)'}}],
+  ];
+  for (const [column,row] of cases) {
+    const input = readEntityColumnInput(row, column, 0);
+    assert.equal(formatEntityColumnInput(input, column, 3), String(entityColumnValue(row, column, 0, 3)));
+  }
 });
 
 test("WS probe accepts zero and empty status list but not null or missing fields", () => {

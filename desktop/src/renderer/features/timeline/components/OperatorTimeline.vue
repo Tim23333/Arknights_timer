@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { buildOperatorLifecycles } from "../strategy";
+import {useSeekDrag} from '../useSeekDrag.mjs';
 
 const props = defineProps({
   groups: { type: Object, required: true },
@@ -12,6 +13,7 @@ const props = defineProps({
   playing: { type: Boolean, default: false },
 });
 const emit = defineEmits(["add-oper", "remove-oper", "rename-oper", "add-action", "select-action", "seek"]);
+const startSeekDrag = useSeekDrag(frame => emit('seek', frame));
 
 const CATEGORY_META = {
   deploy: { label: "部署", color: "#53b7ff" },
@@ -118,14 +120,7 @@ function onSeekPointerDown(event) {
   const rect = event.currentTarget.getBoundingClientRect();
   const frameFromX = (clientX) => Math.max(
     0, Math.round(Math.max(0, clientX - rect.left) / props.pxPerSecond * props.fps));
-  emit("seek", frameFromX(event.clientX));
-  const move = (moveEvent) => emit("seek", frameFromX(moveEvent.clientX));
-  const up = () => {
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
-  };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
+  startSeekDrag(event,frameFromX);
 }
 </script>
 

@@ -254,14 +254,14 @@ def _runtime_players(reader: Reader) -> tuple[list[dict], dict]:
 
 
 def _scene(reader: Reader) -> dict:
-    _, phase, number, _ = reader.read('bBBq')
+    _, phase, number, force_end = reader.read('bBBq')
     if phase not in _PHASES or not 0 <= number <= 99 or (number == 0 and phase not in (0, 1, 8)):
         raise WireError('scene_scope', reader.offset - 10)
     players, damage = _runtime_players(reader)
     seats = frozenset(row['seat'] for row in players)
     active = frozenset(row['seat'] for row in players if not row['gameFinished'] or row['hp'] > 0)
     scope = {'kind': 'scope', 'phase': phase, 'round': number, 'seats': seats,
-             'scene_players': players}
+             'scene_players': players, 'forceEndTime': force_end}
     if phase in (7, 8) and number > 0 and damage and damage.keys() == seats:
         scope['scene_boss_settlement'] = damage
     if len(reader.data) - reader.offset < 16:

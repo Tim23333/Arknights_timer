@@ -1,6 +1,7 @@
 import {element, reportTable} from './analytics/tables.mjs';
 import {createEmptyState} from '../../shared/components/emptyState.mjs';
 import {garrisonTemplates, squadLookup} from './squadIdentity.mjs';
+import {reportDiagnostic} from '../../shared/api/diagnostics.mjs';
 
 export const categories = ['商店','手牌','棋盘','装备','合成','准备','作战'];
 const columns = [['phaseLabel','阶段',96],['type','操作',142],['name','对象',176],['change','变化',340]]
@@ -99,19 +100,24 @@ export function createOperationLog(host, filter, display) {
     latest = [scene,imagePack];
     const records = scene.records ?? [];
     const live = !scene.historical && !scene.settlement;
-    const next = JSON.stringify([scene.session,scene.round,scene.selfSeat,scene.modeId,scene.stageId,scene.squadNames,live,filter.value,scene.recordsVersion ?? records,scene.message]);
+    const next = JSON.stringify([scene.session,scene.round,scene.selfSeat,scene.modeId,scene.stageId,scene.squadNames,live,filter.value,scene.recordsVersion ?? records,scene.message,scene.operationSource?.key]);
     if (next === signature && pack === imagePack) return;
     signature = next;
     pack = imagePack;
     if (identity !== scene.session) {
       identity = scene.session;
+      for (const group of groups.values()) group.requestAbort?.abort();
       groups.clear(); expansion.clear(); host.replaceChildren(); currentRound = null;
     }
     const byRound = new Map();
+    const archiveSource = scene.operationSource;
     for (const row of operationRecords(records, scene.selfSeat)) {
       if (filter.value && row.category !== filter.value) continue;
       if (!byRound.has(row.round)) byRound.set(row.round,[]);
       byRound.get(row.round).push(row);
+    }
+    if (archiveSource && (!filter.value || filter.value === '商店')) {
+      for (const n of archiveSource.rounds) if (!byRound.has(n)) byRound.set(n,[]);
     }
     if (!filter.value && live && Number.isInteger(scene.round) && !byRound.has(scene.round)) {
       byRound.set(scene.round,[]);
@@ -145,7 +151,7 @@ export function createOperationLog(host, filter, display) {
       return {...row,name:name || '—',change:change || '—',phaseLabel:phases[row.phase] ?? (row.category === '作战' ? '作战' : '—')};
     }
     for (const [n,group] of groups) {
-      if (!byRound.has(n)) { group.node.remove(); groups.delete(n); }
+      if (!byRound.has(n)) { group.requestAbort?.abort();group.node.remove();groups.delete(n); }
     }
     if (!rounds.length) {
       host.replaceChildren(createEmptyState(doc,scene.message || '暂无符合条件的本席操作。'));
@@ -168,6 +174,11 @@ export function createOperationLog(host, filter, display) {
           if (node.open !== group.expected) expansion.set(n,node.open);
           group.expected = undefined;
           if (node.open) group.paint();
+          else if (group.archiveState) {
+            group.requestAbort?.abort();
+            group.archiveState = null;
+            group.table?.([]);
+          }
         });
       }
       const {node,summary,scroll} = group;
@@ -175,8 +186,55 @@ export function createOperationLog(host, filter, display) {
       const title = '第 ' + n + ' 回合 · ' + rows.length + ' 条';
       if (summary.textContent !== title) summary.textContent = title;
       group.paint = () => {
-        group.table ??= reportTable(scroll,columns,'本席操作记录 · 第 ' + n + ' 回合');
-        group.table(rows.map(cells));
+        group.table ??= reportTable(scroll,columns,'本席操作记录 · 第 ' + n + ' 回合', {paginated:!archiveSource});
+        if (!archiveSource) {group.table(rows.map(cells));return;}
+        if (!group.archiveControls) {
+          const bar = element(doc,'div'), previous = element(doc,'button','上一页');
+          const next = element(doc,'button','下一页'), status = element(doc,'span');
+          bar.className = 'module-toolbar pagination';
+          previous.type = next.type = 'button';
+          previous.className = next.className = 'button';
+          status.className = 'pagination-status';
+          status.setAttribute('role','status');
+          bar.append(previous,status,next);
+          node.insertBefore(bar,scroll);
+          group.archiveControls = {previous,next,status};
+          previous.onclick = () => {group.archiveState.offset = Math.max(0,group.archiveState.offset-25);group.paint();};
+          next.onclick = () => {group.archiveState.offset += 25;group.paint();};
+        }
+        if (group.archiveState?.source !== archiveSource) {
+          group.requestAbort?.abort();
+          group.archiveState = {source:archiveSource,offset:0};
+        }
+        const state = group.archiveState;
+        const {previous,next,status} = group.archiveControls;
+        if (state.pageOffset === state.offset && state.page) {
+          group.table(state.page.rows.map(cells));
+          summary.textContent = '第 ' + n + ' 回合 · ' + state.page.total + ' 条';
+          status.textContent = state.page.total ? (1+Math.floor(state.offset/25))+' / '+Math.ceil(state.page.total/25) : '';
+          previous.disabled = state.offset === 0;
+          next.disabled = state.offset + 25 >= state.page.total;
+          return;
+        }
+        if (state.loadingOffset === state.offset) return;
+        group.requestAbort?.abort();
+        group.requestAbort = new AbortController();
+        state.loadingOffset = state.offset;
+        previous.disabled = next.disabled = true;
+        status.textContent = '正在读取…';
+        const requestedOffset = state.offset;
+        void archiveSource.loadPage(n,requestedOffset,25,{signal:group.requestAbort.signal}).then(page => {
+          if (group.archiveState !== state || groups.get(n) !== group || !node.open) return;
+          state.page=page;state.pageOffset=requestedOffset;state.loadingOffset=undefined;
+          group.paint();
+        }).catch(error => {
+          if (group.archiveState !== state || groups.get(n) !== group || !node.open) return;
+          if (error?.name === 'AbortError') return;
+          void reportDiagnostic('ui.request_failed',error);
+          state.loadingOffset=undefined;
+          status.textContent = '操作记录读取失败，请重新打开本回合。';
+          group.table([]);
+        });
       };
       if (!group.initialized || changedRound) {
         group.expected = expansion.get(n) ?? (n === active || (rounds.length === 1 && Boolean(filter.value)));
@@ -189,5 +247,8 @@ export function createOperationLog(host, filter, display) {
       previous = node;
     }
   }
-  return {update};
+  return {update,destroy() {
+    for (const group of groups.values()) group.requestAbort?.abort();
+    groups.clear();expansion.clear();latest=null;host.replaceChildren();
+  }};
 }

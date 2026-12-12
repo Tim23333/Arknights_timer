@@ -135,7 +135,8 @@ export function createBossDetail(root, onSeat) {
     const row=value.rounds[n] ?? {};
     const squads = value.capture?.protocol_squad_names;
     const catalog = garrisonCatalogKey();
-    if (row!==cacheRow || cacheHistory!==value.shopHistory?.rows || cacheSquads!==squads || cacheCatalog!==catalog) {
+    const identityRows = value.shopIdentityEvidence ?? value.shopHistory?.rows;
+    if (row!==cacheRow || cacheHistory!==identityRows || cacheSquads!==squads || cacheCatalog!==catalog) {
       names=bossIdentities(value,n);
       if (!groups || hitRows !== row.boss_uplink_rows) {
         hitRows=row.boss_uplink_rows;
@@ -143,7 +144,7 @@ export function createBossDetail(root, onSeat) {
       }
       boards=bossBoards(row);
       if (board>=boards.length) board=0;
-      cacheRow=row; cacheHistory=value.shopHistory?.rows; cacheSquads=squads; cacheCatalog=catalog;
+      cacheRow=row; cacheHistory=identityRows; cacheSquads=squads; cacheCatalog=catalog;
     }
     draw();
   };

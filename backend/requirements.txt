@@ -1,6 +1,7 @@
 # ===== 运行时 =====
 PySide6          # 桌面 GUI（backend/desktop_app、tools 各 UI）
 pymem            # Windows 进程内存读取（timer / speed_scanner / enemy_health host 模式）
+msgpack>=1.0,<2  # 卫戍场景进程间传递保留整数席位键，不反序列化可执行对象
 psutil           # 进程枚举（timer/process_scan、enemy_health/memcore）
 Pillow           # WebUI 桌宠的本地图片导入校验
 websockets>=16,<17  # 后端 WS 数据服务（backend/app/services/websocket_api.py）

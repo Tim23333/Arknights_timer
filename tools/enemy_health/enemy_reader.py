@@ -15,10 +15,9 @@
 import copy
 import math
 import os
-import sys
 import time
-import pickle
 from tools.game_data import fingerprint
+from tools.locator_cache import cache_path, is_address, locator_scope, read_cache, write_cache
 import struct
 import tempfile
 import threading
@@ -121,12 +120,13 @@ def summarize_custom_shields(buffs, enemy_id=''):
             })
     return total, mask, sources
 
-if getattr(sys, 'frozen', False):
-    # 打包模式: _MEIPASS 是每次启动重建的临时目录, 缓存放 exe 旁以便跨启动复用
-    from backend.app.storage_paths import portable_root
-    CACHE_FILE = os.path.join(portable_root(), 'enemy_cache.pkl')
-else:
-    CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'enemy_cache.pkl')
+CACHE_FILE = cache_path('enemy_cache.json')
+_CACHE_KIND = 'enemy_locator'
+_CACHE_FIELDS = {
+    'items': 'items_addr', 'list': 'list_addr', 'sched': 'sched_addr', 'bc': 'bc_addr',
+    'unit_manager': 'unit_manager_addr', 'unit_enemies': 'unit_enemies_addr',
+}
+_MAX_CACHED_ENEMIES = 4096
 
 
 def _u64(b, o):
@@ -2750,50 +2750,83 @@ class EnemyReader:
         except Exception:
             return False
 
+    def _locator_scope(self):
+        instance = getattr(self.mc, 'process_instance', None)
+        if not instance:
+            return None
+        return locator_scope(fingerprint(), {
+            'pid': self.mc.pid, 'process_instance': instance,
+            'package': getattr(self.mc, 'package', None),
+            'adb_serial': getattr(self.mc, 'adb_serial', None),
+        })
+
+    def _restore_locator_cache(self):
+        previous = None
+        try:
+            scope = self._locator_scope()
+            if scope is None:
+                return False
+            cache = read_cache(self.cache_file, _CACHE_KIND, scope)
+            if (cache is None or not all(is_address(cache.get(key)) for key in _CACHE_FIELDS)
+                    or not cache['list']):
+                return False
+            enemies = cache.get('enemies')
+            if (not isinstance(enemies, list) or len(enemies) > _MAX_CACHED_ENEMIES
+                    or not all(is_address(address) and address for address in enemies)):
+                return False
+            bound_fields = (*_CACHE_FIELDS.values(), 'enemy_addrs', '_uf_items', '_uf_cnt', '_uf_ptrs')
+            previous = {field: getattr(self, field) for field in bound_fields}
+            for key, field in _CACHE_FIELDS.items():
+                setattr(self, field, cache[key])
+            if not self._validate_chain():
+                return False
+            scheduler_enemies = self._read_live_enemy_list(self.list_addr) or []
+            self.enemy_addrs = self._union_enemy_ptrs(
+                self._uf_ptrs if self.unit_enemies_addr else [], scheduler_enemies)
+            self.log(f"[缓存] 地址链有效 (敌人 {len(self.enemy_addrs)} 个, List @ {hex(self.list_addr)})")
+            previous = None
+            return True
+        except FileNotFoundError:
+            return False
+        except Exception as error:
+            self.log(f"[缓存] 无效: {error}")
+            return False
+        finally:
+            if previous is not None:
+                for field, value in previous.items():
+                    setattr(self, field, value)
+
+    def _save_locator_cache(self):
+        try:
+            scope = self._locator_scope()
+            if scope is None:
+                return
+            payload = {key: getattr(self, field) for key, field in _CACHE_FIELDS.items()}
+            if len(self.enemy_addrs) > _MAX_CACHED_ENEMIES:
+                return
+            write_cache(self.cache_file, _CACHE_KIND, scope, {**payload, 'enemies': self.enemy_addrs})
+        except (OSError, ValueError, TypeError) as error:
+            self.log(f"[缓存] 敌人定位缓存未保存: {error}")
+
     def bootstrap(self, force=False):
         """发现地址链 (优先用缓存)"""
         from .scan_timing import scan_phase
         with scan_phase(self.log, '敌人图鉴准备'):
             self._load_handbook_codes()
         if not force and os.path.isfile(self.cache_file):
-            try:
-                c = pickle.load(open(self.cache_file, 'rb'))
-                if (c.get('ver') in (3, 4) and c.get('pid') == self.mc.pid
-                        and getattr(self.mc, 'process_instance', None)
-                        and c.get('process_instance') == self.mc.process_instance
-                        and c.get('game_data') == fingerprint()):
-                    self.enemy_addrs = c['enemies']
-                    self.items_addr = c['items']
-                    self.list_addr = c['list']
-                    self.sched_addr = c.get('sched', 0)
-                    self.bc_addr = c.get('bc', 0)
-                    self.unit_manager_addr = c.get('unit_manager', 0)
-                    self.unit_enemies_addr = c.get('unit_enemies', 0)
-                    if self._validate_chain():
-                        scheduler_enemies = self._read_live_enemy_list(self.list_addr) or []
-                        self.enemy_addrs = self._union_enemy_ptrs(
-                            self._uf_ptrs if self.unit_enemies_addr else [],
-                            scheduler_enemies)
-                        self.log(f"[缓存] 地址链有效 (敌人 {len(self.enemy_addrs)} 个, "
-                                 f"List @ {hex(self.list_addr)})")
-                        self._last_bootstrap = time.time()
-                        self._load_spawn_plan()
-                        self._prefill()
-                        return True
-            except Exception as e:
-                self.log(f"[缓存] 无效: {e}")
+            if self._restore_locator_cache():
+                try:
+                    self._last_bootstrap = time.time()
+                    self._load_spawn_plan()
+                    self._prefill()
+                    return True
+                except Exception as error:
+                    self.log(f"[缓存] 无效: {error}")
             self.log("[缓存] 已失效, 重新扫描 ...")
 
         # 主路径不依赖场上已有 Enemy：开局即可从关卡 LevelData 取得完整顺序。
         if self.with_bc and self._bootstrap_via_battle_controller():
-            pickle.dump({'ver': 4, 'pid': self.mc.pid, 'game_data': fingerprint(),
-                         'process_instance': getattr(self.mc, 'process_instance', None),
-                         'enemies': self.enemy_addrs,
-                         'items': self.items_addr, 'list': self.list_addr,
-                         'sched': self.sched_addr, 'bc': self.bc_addr,
-                         'unit_manager': self.unit_manager_addr,
-                         'unit_enemies': self.unit_enemies_addr},
-                        open(self.cache_file, 'wb'))
+            self._save_locator_cache()
             self._last_bootstrap = time.time()
             self._load_spawn_plan()
             self._prefill()
@@ -2844,14 +2877,7 @@ class EnemyReader:
             if snap is not None:
                 snap.discard()
 
-        pickle.dump({'ver': 4, 'pid': self.mc.pid, 'game_data': fingerprint(),
-                     'process_instance': getattr(self.mc, 'process_instance', None),
-                     'enemies': self.enemy_addrs,
-                     'items': self.items_addr, 'list': self.list_addr,
-                     'sched': self.sched_addr, 'bc': self.bc_addr,
-                     'unit_manager': self.unit_manager_addr,
-                     'unit_enemies': self.unit_enemies_addr},
-                    open(self.cache_file, 'wb'))
+        self._save_locator_cache()
         self._last_bootstrap = time.time()
         self._load_spawn_plan()
         self._prefill()

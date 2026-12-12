@@ -28,6 +28,19 @@ from backend.app.services.websocket_api import WebSocketApi
 from backend.app.version import VERSION_LABEL
 
 
+class CaptureEngineCommandTests(unittest.TestCase):
+    def test_enabling_an_engine_keeps_the_requested_capture_source(self):
+        window = SimpleNamespace(_capture_source="pc", _set_engine_enabled=Mock())
+        runtime = SimpleNamespace(window=window, adb_selection=SimpleNamespace(switching=False))
+        request = {"engine": "garrison", "key": "enabled", "value": True}
+        with self.assertRaisesRegex(ValueError, "采集来源已切换"):
+            WebUiRuntime._command(runtime, "capture-engine", {**request, "source": "emulator"})
+        window._set_engine_enabled.assert_not_called()
+        self.assertEqual(WebUiRuntime._command(runtime, "capture-engine", {**request, "source": "pc"}),
+                         {"accepted": True})
+        window._set_engine_enabled.assert_called_once_with("garrison", True)
+
+
 class SourceWatcherTests(unittest.TestCase):
     def test_failed_qt_wakeup_retries_the_same_revision_without_leaving_it_pending(self):
         runtime = SimpleNamespace(_presentation_revision=1, _module_pending=threading.Event(),
@@ -58,17 +71,19 @@ class WebUiRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.app = QApplication.instance() or QApplication([])
         self.app.setQuitOnLastWindowClosed(False)
-        test_root = Path(__file__).resolve().parents[1] / "UsedMD"
-        test_root.mkdir(exist_ok=True)
+        scratch_root = Path(__file__).resolve().parents[1] / 'desktop/out/dev-scratch'
+        candidate = Path(tempfile.gettempdir()).resolve()
+        test_root = candidate if candidate.is_relative_to(scratch_root) else scratch_root
+        test_root.mkdir(parents=True, exist_ok=True)
         self.directory = tempfile.TemporaryDirectory(prefix="webui-test-", dir=test_root)
         self.stack = ExitStack()
         options = desktop_app.CustomOptions(Path(self.directory.name) / 'options.json')
         settings = QSettings(str(Path(self.directory.name) / "qt.ini"), QSettings.Format.IniFormat)
         self.stack.enter_context(patch.dict(os.environ, {'BREEZE_DATA_ROOT': str(Path(self.directory.name) / 'data')}))
         logger = desktop_app.DiagnosticLogManager(Path(self.directory.name) / 'logs')
+        self.stack.callback(logger.close)
         self.window = desktop_app.BackendRuntime(options=options, settings=settings,
             diagnostic_logger=logger, start_services=False)
-        self.stack.callback(logger.close)
         self.stack.callback(self.window._departure_history.close)
         self.stack.callback(self.window._manual_addressing.close)
         self.stack.callback(lambda: self.window._emulator_pool.shutdown(wait=False, cancel_futures=True))
@@ -102,6 +117,28 @@ class WebUiRuntimeTests(unittest.TestCase):
                 self.app.processEvents()
                 time.sleep(.005)
             return future.result(timeout=1)
+
+    def test_exploration_reaches_local_http_and_survives_battle_session_change(self):
+        api = self.window._websocket_api
+        snapshot = {'topicId': 'rogue_6', 'runId': 'run', 'resources': {'gold': 0},
+                    'selectedNode': None, 'items': [], 'tickets': []}
+        api.publish_pc_roguelike(snapshot, '')
+        snapshot['resources']['gold'] = 100
+        api.begin_session()
+        self.runtime.refresh()
+        current = self.request('api/state')['roguelike']
+        self.assertEqual(current['runId'], 'run')
+        self.assertEqual(current['resources'], {'gold': 0})
+        self.assertIsNone(current['selectedNode'])
+        self.assertEqual(current['tickets'], [])
+        self.assertEqual(current['meta']['collectionState'], 'current')
+
+        api.publish_pc_roguelike({}, 'source_stopped')
+        self.runtime.refresh()
+        expired = self.request('api/state')['roguelike']
+        self.assertEqual(expired['meta']['collectionState'], 'unavailable')
+        self.assertEqual(expired['meta']['code'], 'CAPTURE.SOURCE_STOPPED')
+        self.assertNotIn('runId', expired)
 
     def test_operations_history_reaches_local_http_without_game_ws(self):
         from tools.enemy_health.frame_metrics import CaptureRate
@@ -155,6 +192,101 @@ class WebUiRuntimeTests(unittest.TestCase):
                 self.assertEqual(health['status'], status)
                 self.assertEqual(health['subsystems']['garrison']['code'], code)
 
+    def test_client_mode_switch_logs_and_notifies_once_per_transition(self):
+        window = self.window
+        window._general_enabled = False
+        for source in ('pc', 'pc', 'emulator', 'emulator'):
+            self.assertEqual(self.adb_command('capture-source', source=source)['source'], source)
+        state = self.request('api/state')
+        events = [item for item in state['notifications']['items'] if item.get('key') == 'capture-source']
+        self.assertEqual([item['text'] for item in events], ['已切换至PC端', '已切换至模拟器'])
+        self.assertEqual([item['modes'] for item in events], [['global'], ['global']])
+        self.assertTrue(all(item['semantic'] == 'success' for item in events))
+        records = [row['record'] for row in window._diagnostic_logger.snapshot()['items']]
+        switches = [row['ctx'] for row in records if row['evt'] == 'capture.source_changed']
+        self.assertEqual([(row['previousSource'], row['source']) for row in switches], [('emulator', 'pc'), ('pc', 'emulator')])
+        self.assertLess(switches[0]['sourceEpoch'], switches[1]['sourceEpoch'])
+
+    def test_pc_capture_expires_only_failed_scopes_and_recovers_on_same_paused_frame(self):
+        from backend.app.runtime.pc_capture import PcCaptureResult
+        from tools.pc_battle import PcBattleSample
+
+        window = self.window
+        window._general_enabled = False
+        self.adb_command('capture-source', source='pc')
+        api, capture = window._websocket_api, window._pc_capture
+        revision = capture._revision
+        level = 'level_test'
+        sample = PcBattleSample((100, 200, level), level, 84, 2.8, 2.79, 2, 1)
+        process = (123, 4.5, 1)
+        good = PcCaptureResult('current', 'PC 战局采集中', sample, process, {'enemies': {'value': []}})
+        rejected = PcCaptureResult('frame_inconsistent', 'PC 采样未通过帧一致性校验')
+        now = 10.
+        reading = good
+        clock = SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter)
+
+        def state(topic):
+            return api.accepted_sources((topic,)).get(topic, {})
+
+        with patch(f'{window._poll_pc.__module__}.time', clock), \
+                patch.object(capture, 'poll', side_effect=lambda *_, **_options: (revision, reading)), \
+                patch.object(capture, 'poll_clock', side_effect=lambda _: (revision, process, sample, {})), \
+                patch.object(capture, 'is_clock_current', return_value=True):
+            window._poll_pc()
+            self.assertTrue(state('battle')['connected'])
+            self.assertEqual(state('enemies')['meta']['sourceFrame'], 84)
+
+            now = 10.5
+            reading = rejected
+            window._poll_pc()
+            self.assertTrue(state('battle')['connected'])
+            self.assertEqual(state('enemies')['meta']['collectionState'], 'current')
+
+            now = 11.2
+            window._poll_pc_clock()
+            window._poll_pc()
+            self.assertTrue(state('battle')['connected'])
+            self.assertEqual(state('enemies')['meta']['collectionState'], 'unavailable')
+            self.assertEqual(state('enemies')['meta']['latestKnownFrame'], 84)
+            self.assertEqual(state('enemies')['meta']['code'], 'CAPTURE.FRAME_INCONSISTENT')
+            self.assertEqual(self.runtime.health()['status'], 'degraded')
+
+            now = 12.4
+            for _ in range(10):
+                window._poll_pc()
+            self.assertFalse(state('battle')['connected'])
+            self.assertEqual(state('battle')['meta']['latestKnownFrame'], 84)
+            self.assertEqual(state('battle')['meta']['code'], 'CAPTURE.FRAME_INCONSISTENT')
+            self.app.processEvents()
+            notices = self.runtime.diagnostics.notifications()['items']
+            self.assertFalse(any(item.get('key') == 'pc-capture' for item in notices))
+
+            now = 12.5
+            reading = good
+            window._poll_pc()
+            self.assertTrue(state('battle')['connected'])
+            self.assertEqual(state('enemies')['meta']['sourceFrame'], 84)
+            self.assertEqual(self.runtime.health()['status'], 'ok')
+
+            reading = PcCaptureResult('read_failed', 'PC 读取失败，正在重试')
+            window._poll_pc()
+            self.app.processEvents()
+            self.assertTrue(window._pc_notice_timer.isActive())
+            window._refresh_pc_notice()
+            window._refresh_pc_notice()
+            reading = good
+            window._poll_pc()
+            self.app.processEvents()
+            notices = [item for item in self.runtime.diagnostics.notifications()['items'] if item.get('key') == 'pc-capture']
+            self.assertEqual([item['text'] for item in notices[-2:]], ['读取失败', '已恢复正常'])
+            self.assertEqual([item['scope'] for item in notices[-2:]], ['overview', 'overview'])
+            self.assertEqual(sum(item['text'] == '读取失败' for item in notices), 1)
+
+            self.adb_command('capture-source', source='emulator')
+            self.adb_command('capture-source', source='pc')
+            window._poll_pc()
+            self.assertNotIn('fixedFrame', state('battle') or {})
+
     def test_garrison_same_capture_state_is_logged_only_once(self):
         window = self.window
         with patch.object(window._garrison, "take_pending_snapshot",
@@ -183,6 +315,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         match = [row for row in items if row.get('key') == 'garrison-engine']
         self.assertEqual(len(match), 1)
         self.assertEqual((match[0]['title'], match[0]['text']), ('已连通本局', '正在采集第 3 回合数据。'))
+        self.assertEqual(match[0]['modes'], ['garrison'])
         item = next(item for item in window._toast.items if item.key == 'garrison-engine')
         self.assertEqual((item.title, item.text), (match[0]['title'], match[0]['text']))
 
@@ -202,7 +335,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         keyed = [row for row in rows if row.get('key') == 'garrison-engine']
         self.assertEqual([row['semantic'] for row in keyed], ['error', 'error', 'success'])
         self.assertEqual(keyed[0]['code'], 'ADB.ROOT_MISSING')
-        self.assertNotIn('code', keyed[1])
+        self.assertEqual(keyed[1]['code'], 'ENGINE.ARCH_UNSUPPORTED')
         self.assertIn('架构', keyed[1]['text'])
 
     def test_persistent_protocol_crash_has_priority_over_delayed_connection(self):
@@ -852,7 +985,8 @@ class WebUiRuntimeTests(unittest.TestCase):
 
     def test_adb_cancel_while_stopping_restores_preference_but_never_switches(self):
         self.window._auto_refresh_enabled = True
-        with self.adb_io() as io, patch.object(self.window, '_stop_enemy_poll', return_value=False):
+        with (self.adb_io() as io, patch.object(self.window, '_stop_enemy_poll', return_value=False),
+              patch.object(self.window, '_enemy_poll', object())):
             job = self.adb_command('adb', path='D:/unused/adb.exe', serial='device-a')
             deadline = time.monotonic() + 3
             while job['status'] == 'running' and time.monotonic() < deadline:
@@ -940,10 +1074,34 @@ class WebUiRuntimeTests(unittest.TestCase):
         payload = next(json.loads(packet)['data'] for _, topic, packet in packets if topic == 'enemy_buffs_live')
         self.assertEqual(payload['items'][0]['fieldStates']['enemy_detail.buffs']['sourceFrame'], 104)
         self.assertEqual(payload['items'][0]['buffs'], [{'key': 'buff'}])
+        self.assertTrue(self.runtime.publish_pc_enemy_fields(context, policy, 'enemy_buffs_live', sample,
+                                                             {'value': None, 'reason': 'frame_inconsistent'}))
+        packets = self.runtime._streams['enemy-fast'].read_after({}, timeout=0)
+        payload = next(json.loads(packet)['data'] for _, topic, packet in packets if topic == 'enemy_buffs_live')
+        self.assertEqual(payload['items'], [])
+        self.assertEqual(payload['meta']['sourceFrame'], 104)
+        self.assertEqual(payload['meta']['collectionState'], 'unavailable')
+        self.assertEqual(payload['meta']['code'], 'CAPTURE.FRAME_INCONSISTENT')
         self.runtime.bind_pc_enemy_fast(None)
         self.assertFalse(self.runtime.publish_pc_enemy_fast(context, policy, sample, reading))
         self.assertFalse(self.runtime.publish_pc_enemy_fields(context, policy, 'enemy_buffs_live', sample, buffs))
         self.assertTrue(all(json.loads(packet)['data'] is None for _, _, packet in self.runtime._streams['enemy-fast'].read_after({}, timeout=0)))
+
+    def test_pc_repeated_field_jitter_publishes_every_transition_with_one_log_pair(self):
+        policy = self.window._field_policy.snapshot()
+        context = (1, (1, 0., 1), (1, 2, 'level'), policy.generation, ('session', 'origin', 1))
+        self.runtime.bind_pc_enemy_fast(context)
+        publish = self.runtime.publish_pc_enemy_fields
+        with patch.object(self.runtime.diagnostics.logger, 'emit') as emit:
+            for frame in range(1, 9):
+                sample = SimpleNamespace(frame=frame)
+                self.assertTrue(publish(context, policy, 'enemy_buffs_live', sample,
+                                        {'value': None, 'reason': 'frame_inconsistent'}))
+                self.assertTrue(publish(context, policy, 'enemy_buffs_live', sample,
+                                        {'value': [], 'sourceFrame': frame}))
+            self.assertEqual([call.args[0] for call in emit.call_args_list], ['warn', 'info'])
+            self.assertEqual(emit.call_args.kwargs['lastAcceptedFrame'], 1)
+            self.assertEqual(self.runtime._pc_enemy_field_frames['enemy_buffs_live'], 8)
 
     def test_failed_publication_retries_the_same_versions(self):
         self.runtime._values_signature = None

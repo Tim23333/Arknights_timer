@@ -34,7 +34,7 @@ internal static class PortableLauncher
             {
                 UseShellExecute = false,
                 WorkingDirectory = runtime,
-                Arguments = string.Join(" ", args.Select(QuoteArgument)),
+                Arguments = string.Join(" ", args.Select(LauncherArguments.Quote)),
             };
             start.EnvironmentVariables["BREEZE_PORTABLE_ROOT"] = portableRoot;
             using (var app = Process.Start(start))
@@ -42,7 +42,10 @@ internal static class PortableLauncher
         }
         catch (Exception error)
         {
-            MessageBox.Show(error.Message, Product + "无法启动", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            string reason = error is PathTooLongException
+                ? "解压路径过长。请将单文件版移到较短的可写目录后重试。"
+                : error.Message;
+            MessageBox.Show(reason, Product + "无法启动", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -58,7 +61,10 @@ internal static class PortableLauncher
             {
                 if (File.Exists(Path.Combine(runtime, ApplicationFile))) return;
                 Directory.CreateDirectory(cache);
-                string stage = Path.Combine(cache, ".extract-" + Guid.NewGuid().ToString("N"));
+                // Leave room for nested payload paths during .NET Framework extraction.
+                string stage;
+                do { stage = Path.Combine(cache, Path.GetRandomFileName()); }
+                while (Directory.Exists(stage) || File.Exists(stage));
                 try
                 {
                     using (var archive = Assembly.GetExecutingAssembly().GetManifestResourceStream("Breeze.Payload"))
@@ -82,18 +88,4 @@ internal static class PortableLauncher
         }
     }
 
-    // A run of backslashes before a quote or the closing quote must be escaped.
-    private static string QuoteArgument(string argument)
-    {
-        var result = new StringBuilder("\"");
-        int slashes = 0;
-        foreach (char character in argument)
-        {
-            if (character == '\\') { slashes++; continue; }
-            result.Append('\\', character == '"' ? slashes * 2 + 1 : slashes);
-            result.Append(character);
-            slashes = 0;
-        }
-        return result.Append('\\', slashes * 2).Append('"').ToString();
-    }
 }

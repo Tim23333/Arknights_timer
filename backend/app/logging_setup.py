@@ -12,6 +12,7 @@ Field contract (order fixed, reserved keys never reused by context):
     evt   dotted event name, closed vocabulary per domain
     code  catalog code (see app/errors) or null
     dom   adb|engine|capture|contract|storage|data|ui|null
+    scope global|overview|garrison|roguelike|null
     sid   session identifier
     th    thread name
     msg   human readable text
@@ -28,9 +29,16 @@ import json
 import logging
 import math
 import os
+import re
+import reprlib
 import threading
 import time
+import traceback
+from collections import OrderedDict, deque
 from pathlib import Path
+
+from .errors import code_of, scope_of, spec_for
+from .event_scope import EventScope, SCOPE_LABELS, current_scope, producer_scope, valid_scope
 
 LEVELS = ('trace', 'debug', 'info', 'warn', 'error')
 LEVEL_ORDER = {name: index for index, name in enumerate(LEVELS)}
@@ -41,8 +49,28 @@ MAX_BYTES = 8 * 1024 * 1024
 KEEP_BACKUPS = 3
 CONTEXT_LIMIT = 24
 STRING_LIMIT = 400
+MESSAGE_LIMIT = 2048
+STACK_LIMIT = 8000
 
-_RESERVED = frozenset({'ts', 'lvl', 'sev', 'seq', 'evt', 'code', 'dom',
+_SECRET_KEYS = frozenset({
+    'password', 'passwd', 'pwd', 'secret', 'token', 'accesstoken', 'refreshtoken',
+    'authorization', 'proxyauthorization', 'cookie', 'setcookie', 'apikey',
+    'clientsecret', 'sessiontoken', 'privatekey', 'adbserial',
+})
+_SECRET_FIELD = re.compile(
+    r'''(?ix)(?<![\w-])((?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie|'''
+    r'''password|passwd|pwd|secret|(?:access|refresh|session)?[-_]?token|'''
+    r'''api[-_]?key|client[-_]?secret|private[-_]?key|adb[-_]?serial)(["']?\s*[:=]\s*)'''
+    r'''("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|(?:bearer|basic)\s+[^\s,;]+|[^\s,;]+)''')
+_COOKIE_HEADER = re.compile(r'(?im)(\b(?:set-)?cookie:[ \t]*)[^\r\n]+')
+_URL = re.compile(r'''(?i)\bhttps?://[^\s<>"']+''')
+_ABSOLUTE_PATH = re.compile(
+    r'''(?ix)(?P<quote>["'])(?:[a-z]:[\\/]|\\\\|/(?:home|users|tmp|var|opt|mnt|srv|private)/).*?(?P=quote)'''
+    r'''|(?<![\w:/])(?:[a-z]:[\\/]|\\\\|/(?:home|users|tmp|var|opt|mnt|srv|private)/)'''
+    r'''(?:[^<>:"'|,;\])\r\n\\/]+[\\/])*[^\s<>"'|,;\])]+''')
+_PATH_START = re.compile(r'(?i)^(?:[a-z]:[\\/]|\\\\|/(?:home|users|tmp|var|opt|mnt|srv|private)/)')
+
+_RESERVED = frozenset({'ts', 'lvl', 'sev', 'seq', 'evt', 'code', 'dom', 'scope',
                        'sid', 'th', 'msg', 'ctx', 'exc'})
 
 
@@ -55,18 +83,104 @@ def now_iso(timestamp: float | None = None) -> str:
     return f'{time.strftime("%Y-%m-%dT%H:%M:%S", local)}.{int((stamp % 1) * 1000):03d}{zone}'
 
 
+def _is_secret_key(key: str) -> bool:
+    return re.sub(r'[^a-z0-9]', '', key.lower()) in _SECRET_KEYS
+
+
+def _redact_secret(match: re.Match) -> str:
+    key, separator, value = match.groups()
+    quote = value[0] if value[0] in ('"', "'") else ''
+    return f'{key}{separator}{quote}[已隐藏]{quote}'
+
+
+def _redact_url(match: re.Match) -> str:
+    scheme, rest = re.split(r'://', match[0], maxsplit=1)
+    without_query = re.split(r'[?#]', rest, maxsplit=1)[0]
+    authority, slash, path = without_query.partition('/')
+    return f'{scheme}://{authority.rsplit("@", 1)[-1]}{slash}{path}'
+
+
+def redact_text(value: str, limit: int = MESSAGE_LIMIT) -> str:
+    if len(value) > limit:
+        value = value[:limit] + '…'
+    if ':' in value or '=' in value:
+        value = _COOKIE_HEADER.sub(r'\1[已隐藏]', value)
+        value = _SECRET_FIELD.sub(_redact_secret, value)
+    if '://' in value:
+        value = _URL.sub(_redact_url, value)
+    if '\\' in value or '/' in value:
+        value = _ABSOLUTE_PATH.sub('[本机路径]', value)
+    return value if len(value) <= limit else value[:limit] + '…'
+
+
+def _redact_value(value: str) -> str:
+    return '[本机路径]' if _PATH_START.match(value) else redact_text(value, STRING_LIMIT)
+
+
+def redact_metadata(value, *, max_nodes: int = 256) -> object:
+    """Keep the runtime context readable while bounding nested support metadata."""
+    remaining = max_nodes
+
+    def visit(item, depth: int):
+        nonlocal remaining
+        if remaining <= 0 or depth >= 5:
+            return '…'
+        remaining -= 1
+        if isinstance(item, dict):
+            result = {}
+            for index, (key, field) in enumerate(item.items()):
+                if remaining <= 0 or index >= 64:
+                    break
+                key = redact_text(str(key), 64)
+                if _is_secret_key(key):
+                    remaining -= 1
+                    result[key] = '[已隐藏]'
+                else:
+                    result[key] = visit(field, depth + 1)
+            return result
+        if isinstance(item, (tuple, list)):
+            return [visit(field, depth + 1) for field in item[:64] if remaining > 0]
+        if isinstance(item, float) and not math.isfinite(item):
+            return None
+        if isinstance(item, (int, float, bool)) or item is None:
+            return item
+        return _redact_value(item if isinstance(item, str) else reprlib.repr(item))
+
+    return visit(value, 0)
+
+
 def _short(value) -> object:
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, (int, float, bool)) or value is None:
+    if isinstance(value, str):
+        return _redact_value(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, (int, bool)) or value is None:
         return value
-    text = str(value)
-    return text if len(text) <= STRING_LIMIT else text[:STRING_LIMIT] + '…'
+    clean = redact_metadata(value, max_nodes=24)
+    if isinstance(clean, (dict, list)):
+        return redact_text(reprlib.repr(clean), STRING_LIMIT)
+    return clean
+
+
+def _exception_stack(exc: BaseException) -> str:
+    traces = []
+    seen = set()
+    while exc is not None and id(exc) not in seen and len(traces) < 4:
+        seen.add(id(exc))
+        frames = deque(traceback.walk_tb(exc.__traceback__), maxlen=24)
+        lines = ['Traceback (most recent call last):']
+        for frame, line in frames:
+            name = frame.f_code.co_filename.replace('\\', '/').rsplit('/', 1)[-1]
+            lines.append(f'  File "{name}", line {line}, in {frame.f_code.co_name}')
+        lines.append(f'{type(exc).__name__}: {redact_text(str(exc), STRING_LIMIT)}')
+        traces.append('\n'.join(lines))
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return '\n\n'.join(reversed(traces))
 
 
 def build_record(*, level: str, event: str, message: str, session_id: str,
                  thread: str, sequence: int, code: str | None = None,
-                 domain: str | None = None, context: dict | None = None,
+                 domain: str | None = None, scope: EventScope | None = None, context: dict | None = None,
                  exc: dict | None = None, timestamp: float | None = None) -> dict:
     """Assemble one record with the fixed field order."""
     clean: dict[str, object] = {}
@@ -75,20 +189,26 @@ def build_record(*, level: str, event: str, message: str, session_id: str,
             continue
         if len(clean) >= CONTEXT_LIMIT:
             break
-        clean[str(key)[:40]] = _short(value)
+        key = redact_text(str(key), 40)
+        clean[key] = '[已隐藏]' if _is_secret_key(key) else _short(value)
     return {
         'ts': now_iso(timestamp),
         'lvl': level,
         'sev': SEVERITY[level],
         'seq': sequence,
-        'evt': event,
+        'evt': redact_text(event, 128),
         'code': code,
         'dom': domain,
+        'scope': valid_scope(scope),
         'sid': session_id,
-        'th': thread,
-        'msg': message,
+        'th': redact_text(thread, 128),
+        'msg': redact_text(message),
         'ctx': clean,
-        'exc': exc,
+        'exc': (None if exc is None else {
+            'type': redact_text(exc['type'], 100),
+            'msg': redact_text(exc['msg'], STRING_LIMIT),
+            'stack': redact_text(exc['stack'], STACK_LIMIT),
+        }),
     }
 
 
@@ -98,18 +218,20 @@ THREAD_WIDTH = 18   # 最长内建线程名 DiagnosticSnapshot = 18
 
 
 def render(record: dict) -> str:
-    """Human projection of a record; the only thing UI and text export show.
+    """Human projection for text exports, including records predating scope.
 
-    列顺序固定为 时间 │ 级别 │ 码 │ 线程 │ 消息，空码用 ``-`` 占位，
+    列顺序固定为 时间 │ 级别 │ 区间 │ 码 │ 线程 │ 消息，缺失字段用 ``-`` 占位，
     因此每行消息都从同一列开始，等宽字体下天然对齐。
     """
     stamp = str(record.get('ts', ''))
     if 'T' in stamp:
         stamp = stamp.replace('T', ' ')[:23]
     level = str(record.get('lvl', 'info')).upper().ljust(5)
+    scope = SCOPE_LABELS.get(valid_scope(record.get('scope')), '-')
+    scope += ' ' * (4 - (len(scope) * 2 if scope != '-' else 1))
     code = str(record.get('code') or '-').ljust(CODE_WIDTH)
     thread = str(record.get('th') or '-').ljust(THREAD_WIDTH)
-    line = f'{stamp} {level} {code} {thread} {record.get("msg", "")}'.rstrip()
+    line = f'{stamp} {level} {scope} {code} {thread} {record.get("msg", "")}'.rstrip()
     context = record.get('ctx') or {}
     if context:
         line += ' | ' + ' '.join(f'{key}={value}' for key, value in context.items())
@@ -233,19 +355,27 @@ class JsonlSink:
 class RateLimiter:
     """Deduplicate repeating states without hiding that they happened."""
 
-    def __init__(self, window: float = 20.0, burst: int = 1) -> None:
+    def __init__(self, window: float = 20.0, burst: int = 1, *, max_keys: int = 1024) -> None:
         self.window = window
         self.burst = max(1, burst)
         self._lock = threading.Lock()
-        self._seen: dict[str, list[float]] = {}
+        self.max_keys = max(1, max_keys)
+        self._seen: OrderedDict[str, list[float]] = OrderedDict()
         self._suppressed: dict[str, int] = {}
 
     def allow(self, key: str, now: float) -> tuple[bool, int]:
         with self._lock:
+            if key not in self._seen and len(self._seen) >= self.max_keys:
+                oldest, remaining = next(iter(self._seen.items()))
+                if now - remaining[-1] < self.window:
+                    return False, 0
+                self._seen.popitem(last=False)
+                self._suppressed.pop(oldest, None)
             stamps = [stamp for stamp in self._seen.get(key, ()) if now - stamp < self.window]
             if len(stamps) < self.burst:
                 stamps.append(now)
                 self._seen[key] = stamps
+                self._seen.move_to_end(key)
                 suppressed = self._suppressed.pop(key, 0)
                 return True, suppressed
             self._seen[key] = stamps
@@ -273,22 +403,24 @@ class TimelineLogger:
         return LEVEL_ORDER.get(level, 9) >= LEVEL_ORDER[self.minimum]
 
     def emit(self, level: str, event: str, message: str | None = None, *,
-             code: str | None = None, domain: str | None = None,
+             code: str | None = None, domain: str | None = None, scope: EventScope | None = None,
              exc: BaseException | None = None, limit: bool = True, remote_stack: str | None = None,
              **context) -> dict | None:
         if not self.enabled(level):
             return None
         now = self._clock()
+        if exc is not None:
+            code = code or code_of(exc, 'UI.ACTION_FAILED')
+        scope = valid_scope(scope) or scope_of(exc) or producer_scope(event) or current_scope()
         if code and not domain:
             # Domain follows the catalog so records stay groupable without the
             # caller repeating it (and without a second source of truth).
             try:
-                from .errors import spec_for
                 domain = spec_for(code).domain
             except KeyError:
                 domain = None
         if limit and code:
-            allowed, suppressed = self.limiter.allow(f'{code}|{event}|{level}', time.monotonic())
+            allowed, suppressed = self.limiter.allow(f'{scope}|{code[:100]}|{event[:128]}|{level}', time.monotonic())
             if not allowed:
                 with self._lock:
                     self.suppressed += 1
@@ -299,19 +431,17 @@ class TimelineLogger:
         if remote_stack and level == "error":
             payload = {"type": "JavaScriptError", "msg": message or "", "stack": remote_stack}
         elif exc is not None:
-            import traceback
             payload = {
                 'type': type(exc).__name__,
-                'msg': str(exc)[:STRING_LIMIT],
-                'stack': ''.join(traceback.format_exception(
-                    type(exc), exc, exc.__traceback__)).rstrip()[:8000],
+                'msg': str(exc),
+                'stack': _exception_stack(exc),
             }
         with self._lock:
             self._sequence += 1
             record = build_record(
                 level=level, event=event, message=message or '',
                 session_id=self.session_id, thread=threading.current_thread().name,
-                sequence=self._sequence, code=code, domain=domain,
+                sequence=self._sequence, code=code, domain=domain, scope=scope,
                 context=context, exc=payload, timestamp=now)
             self.sink.write(record)
             self.counts[level] = self.counts.get(level, 0) + 1
@@ -384,9 +514,10 @@ class _StdlibHandler(logging.Handler):
             event = getattr(record, 'evt', None) or f'log.{record.name}'
             self.sink.emit(
                 level, event, message,
-                code=code, limit=bool(code),
+                code=code, scope=valid_scope(getattr(record, 'scope', None)), limit=bool(code) or bool(record.exc_info),
                 logger=record.name, module=record.module, http_status=getattr(record, 'http_status', None),
-                systemCode=getattr(record, 'systemCode', None), remote_stack=getattr(record, 'remote_stack', None),
+                systemCode=getattr(record, 'systemCode', None), action=getattr(record, 'action', None),
+                remote_stack=getattr(record, 'remote_stack', None),
                 exc=record.exc_info[1] if record.exc_info else None)
         except Exception:
             # The logging boundary cannot report its own failure through itself.

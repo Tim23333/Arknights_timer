@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import ctypes as c
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+
+import psutil
 
 from .garrison_packets import SUPPORTED_LINKS, Segment, decode_segment
 
@@ -43,6 +46,42 @@ _Bytes = c.POINTER(c.c_ubyte)
 _CharBuffer = c.POINTER(c.c_char)
 _HeaderPtr = c.POINTER(_Header)
 _SNAPLEN = 262144
+_BUFFER_BYTES = 4 * 1024 * 1024
+_LOG = logging.getLogger(__name__)
+
+
+class _BpfProgram(c.Structure):
+    _fields_ = [('length', c.c_uint), ('instructions', c.c_void_p)]
+
+
+def _local_service_ports() -> list[int]:
+    """Exclude only TCP listeners that this backend owns on its local UI address."""
+    try:
+        sockets = psutil.Process().net_connections(kind='tcp4')
+    except (OSError, psutil.Error):
+        return []
+    return sorted({s.laddr.port for s in sockets if s.status == 'LISTEN' and s.laddr.ip == '127.0.0.1'})
+
+
+def _filter_capture_queue(lib, handle, link: int, ports: list[int]) -> None:
+    # Use negative predicates so tagged Ethernet and IPv6 extension headers still
+    # reach the existing decoder. The first bytes of a new game flow can use any port.
+    rules = ['not (ip and not ip proto 6)', 'not (ip6 and ip6[6] = 17)']
+    if ports:
+        endpoints = ' or '.join(f'tcp port {p}' for p in ports)
+        rules.append(f'not (ip src host 127.0.0.1 and ip dst host 127.0.0.1 and ({endpoints}))')
+    program = _BpfProgram()
+    expression = ' and '.join(rules).encode('ascii')
+    if lib.pcap_compile(handle, c.byref(program), expression, 1, 0xffffffff) != 0:
+        _LOG.warning('卫戍网卡队列过滤器编译失败，继续使用软件过滤 (link=%s)', link,
+                     extra={'evt': 'garrison.protocol.queue_filter'})
+        return
+    try:
+        if lib.pcap_setfilter(handle, c.byref(program)) != 0:
+            _LOG.warning('卫戍网卡队列过滤器未生效，继续使用软件过滤 (link=%s)', link,
+                         extra={'evt': 'garrison.protocol.queue_filter'})
+    finally:
+        lib.pcap_freecode(c.byref(program))
 
 
 def _system_dll() -> c.CDLL:
@@ -92,6 +131,7 @@ class Npcap:
             'pcap_freealldevs': (None, [_DevicePtr]),
             'pcap_create': (_Handle, [c.c_char_p, _CharBuffer]),
             'pcap_set_snaplen': (c.c_int, [_Handle, c.c_int]),
+            'pcap_set_buffer_size': (c.c_int, [_Handle, c.c_int]),
             'pcap_set_promisc': (c.c_int, [_Handle, c.c_int]),
             'pcap_set_timeout': (c.c_int, [_Handle, c.c_int]),
             'pcap_set_immediate_mode': (c.c_int, [_Handle, c.c_int]),
@@ -100,6 +140,9 @@ class Npcap:
             'pcap_setnonblock': (c.c_int, [_Handle, c.c_int, _CharBuffer]),
             'pcap_next_ex': (c.c_int, [_Handle, c.POINTER(_HeaderPtr), c.POINTER(_Bytes)]),
             'pcap_stats': (c.c_int, [_Handle, c.POINTER(_Stats)]),
+            'pcap_compile': (c.c_int, [_Handle, c.POINTER(_BpfProgram), c.c_char_p, c.c_int, c.c_uint32]),
+            'pcap_setfilter': (c.c_int, [_Handle, c.POINTER(_BpfProgram)]),
+            'pcap_freecode': (None, [c.POINTER(_BpfProgram)]),
             'pcap_close': (None, [_Handle]),
         }
         try:
@@ -138,6 +181,8 @@ class Npcap:
         if not handle:
             raise SourceError('capture_unavailable')
         try:
+            if lib.pcap_set_buffer_size(handle, _BUFFER_BYTES) < 0:
+                _LOG.warning('卫戍网卡使用驱动默认接收缓冲区', extra={'evt': 'garrison.protocol.queue_buffer'})
             for option, value in ((lib.pcap_set_snaplen, _SNAPLEN), (lib.pcap_set_promisc, 0),
                                   (lib.pcap_set_timeout, 50), (lib.pcap_set_immediate_mode, 1)):
                 if option(handle, value) < 0:
@@ -152,6 +197,7 @@ class Npcap:
             link = lib.pcap_datalink(handle)
             if link not in SUPPORTED_LINKS:
                 raise SourceError('waiting_adapter')
+            _filter_capture_queue(lib, handle, link, _local_service_ports())
             return NativeAdapter(lib, handle, link)
         except BaseException:
             lib.pcap_close(handle)

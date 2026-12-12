@@ -33,6 +33,31 @@ class PcReadError(ValueError):
     pass
 
 
+def pc_read_reason(error: Exception) -> str:
+    """Public reason for a failed read. Never expose process addresses or native error text."""
+    if isinstance(error, (ReadFailure, PcReadError)):
+        reason = str(error)
+        if reason in ('source_unavailable', 'not_collected', 'scene_pending', 'binding_invalid',
+                      'preview_budget_exceeded'):
+            return reason
+        if reason in ('frame_inconsistent', 'inconsistent_capture') or reason.endswith(('_changed', '_replaced')):
+            return 'inconsistent_capture'
+        if reason.endswith(('_unavailable', '_missing')) or reason in (
+            'unknown_theme_item',
+            'unknown_exploration_topic',
+        ):
+            return 'source_unavailable'
+        if reason == 'object_identity_mismatch':
+            return 'binding_invalid'
+    return 'read_failed'
+
+
+def pc_read_code(error: Exception) -> str:
+    from backend.app.errors.catalog import code_for_reason
+
+    return code_for_reason(pc_read_reason(error)) or 'CAPTURE.READ_FAILED'
+
+
 # Names and byte offsets verified in the PC 2.8.01 metadata. The shared
 # decoder verifies the owner, PlayerSide table and each element layout.
 _PC_COUNTERS = {
@@ -237,13 +262,18 @@ class PcMemoryView:
             raise PcReadError('invalid_list_size')
         return size
 
-    def list_records(self, address, fmt, limit, expected='List`1'):
+    def list_records(self, address, fmt, limit, expected='List`1', *, max_capacity=None):
         if not address:
             return ()
         self.expect(address, expected)
         head = self.unpack(address + 0x10, '<Qii')
         array, count, _ = head
-        capacity = self.unpack(array + 0x18, '<Q')[0] if array else 0
+        if max_capacity is not None and array:
+            bounds, capacity = self.unpack(array + 0x10, '<QQ')
+            if bounds or capacity > max_capacity:
+                raise PcReadError('invalid_list_shape')
+        else:
+            capacity = self.unpack(array + 0x18, '<Q')[0] if array else 0
         if not 0 <= count <= min(capacity, limit):
             raise PcReadError('invalid_list_size')
         raw = self.read(array + 0x20, count * struct.calcsize(fmt)) if count else b''
@@ -266,11 +296,12 @@ ENEMY_LIVE_SCOPES = ('enemy_skills_live', 'enemy_paths_live', 'enemy_buffs_live'
 
 class PcDomainReader:
     def __init__(self, memory, profile, *, stage_type_slot=None, handbook_type_slot=None, unity=None,
-                 enemy_id_key=None, enemy_catalog=None):
+                 enemy_id_key=None, enemy_catalog=None, frame_reader=None):
         self.memory = PcMemoryView(memory)
         self.profile = profile
         self._layouts = {}
         self._typed_memory = MemoryAccess(self.memory, self.memory)
+        self._enemy_roster_classes: dict[int, bool] = {}
         self._detail_reader = PcDetails(self.memory, self._typed_memory, self._fields, self._field_layout)
         self._handbook = (PcHandbook(self.memory, self._typed_memory, handbook_type_slot)
                           if handbook_type_slot is not None else None)
@@ -287,6 +318,7 @@ class PcDomainReader:
         self._row_sequence = 0
         self._enemy_id_key = enemy_id_key if enemy_id_key is not None else token_bytes(16)
         self._enemy_catalog = enemy_catalog
+        self._frame_reader = frame_reader
         self._roster_generation = None
         self._live_enemies = {}
         self._departed = {}
@@ -321,6 +353,7 @@ class PcDomainReader:
             self._paths = None
             self._spawn_plan.reset()
             self._damage_tracker = None
+            self._preview_observed = {}
         self._frame = clock.frame
         self.memory._strings.clear()
         result = {}
@@ -366,6 +399,10 @@ class PcDomainReader:
             self._sample_world(clock, policy, collect, result)
         if scope in (None, 'map'):
             self._sample_map(clock, policy, collect, result)
+        if scope in (None, 'enemy_preview') and policy.enabled('stage_global.map') and policy.enabled('enemy.eid'):
+            from .pc_enemy_preview import read_preview
+
+            collect('stage_enemy_preview', lambda: read_preview(self, clock, policy))
         if scope in (None, 'waves', 'spawn'):
             self._sample_waves(clock, policy, collect, result, scope)
         if scope in (None, 'rng') and any(key.startswith('rng.') for key in collected):
@@ -414,7 +451,7 @@ class PcDomainReader:
         if policy.enabled('stage_global.mapRuntime'):
             map_read = result.get('map', {})
             if map_read.get('value') is not None:
-                collect('mapRuntime', lambda: self._map_runtime(clock.identity[0], map_read['value']))
+                collect('mapRuntime', lambda: self._map_runtime(clock, map_read['value'], policy))
             else:
                 result['mapRuntime'] = {'value': None, 'reason': map_read.get('reason') or 'source_unavailable'}
 
@@ -446,6 +483,11 @@ class PcDomainReader:
         """Only a completed frame may advance row identity and the enemy roster."""
         self._row_ids.update(self._pending_ids)
         self._accept_damage(domains, policy)
+        preview = domains.get('stage_enemy_preview', {}).get('value')
+        if preview is not None and 'observed' in preview:
+            from .pc_enemy_preview import retain_observations
+
+            preview['observed'] = retain_observations(self._preview_observed, preview['observed'])
         plan = domains.get('enemy_spawn_plan', {}).get('value')
         if plan is not None:
             self._spawn_plan.accept(plan[1])
@@ -510,6 +552,20 @@ class PcDomainReader:
                 current[row_id] = merged, earlier_fields | usable, {**frames, **dict.fromkeys(usable, frame)}
         self._live_enemies = current
 
+    def _is_enemy_roster_class(self, klass: int) -> bool:
+        """The side roster contains Units. Only Enemy instances have the enemy layout."""
+        if klass in self._enemy_roster_classes:
+            return self._enemy_roster_classes[klass]
+        for name in ('Enemy', 'Character', 'Trap'):
+            try:
+                self._typed_memory.derived_identity(klass, name, 'Torappu.Battle')
+            except ReadFailure:
+                continue
+            matched = name == 'Enemy'
+            self._enemy_roster_classes[klass] = matched
+            return matched
+        raise PcReadError('unit_kind_unverified')
+
     def _unit_roster(self, bc, domain):
         m = self.memory
         manager = self._fields('BattleControllerFields', bc, UNIT_MANAGER='u64')['UNIT_MANAGER']
@@ -517,7 +573,6 @@ class PcDomainReader:
         container_field = 'ENEMIES' if domain == 'enemy' else 'CHARACTERS'
         container = self._fields('UnitManagerFields', manager, **{container_field: 'u64'})[container_field]
         objects = m.list_pointer_array(container)
-        unit_kind = 'Enemy' if domain == 'enemy' else 'Character'
         requests = [(address, 0x1C) for address in objects]  # klass and instanceUid
 
         def identities_of(blocks):
@@ -529,13 +584,11 @@ class PcDomainReader:
         validated = []
         for address, (klass, instance_uid) in zip(objects, headers):
             try:
-                try:
-                    self._typed_memory.derived_identity(klass, unit_kind, 'Torappu.Battle')
-                except ReadFailure:
-                    if domain != 'enemy':
-                        raise
-                    self._typed_memory.derived_identity(klass, 'Trap', 'Torappu.Battle')
-                    continue
+                if domain == 'enemy':
+                    if not self._is_enemy_roster_class(klass):
+                        continue
+                else:
+                    self._typed_memory.derived_identity(klass, 'Character', 'Torappu.Battle')
             except (PcReadError, ReadFailure) as error:
                 raise PcReadError('unit_kind_unverified') from error
             validated.append((address, instance_uid))
@@ -1670,8 +1723,11 @@ class PcDomainReader:
                 'reason': '' if supported else 'unsupported_layout'}
 
     def _map(self, level):
-        m = self.memory
         data = self._fields('LevelDataFields', level, MAP_DATA='u64')['MAP_DATA']
+        return self._base_map(data)
+
+    def _base_map(self, data):
+        m = self.memory
         m.expect(data, 'MapData')
         # PC 2.8.01 MapData: short[,] map and TileData[] tiles.
         grid, definitions = m.unpack(data + 0x10, '<QQ')
@@ -1712,13 +1768,27 @@ class PcDomainReader:
         self._map_cache = ref, result
         return result
 
-    def _map_runtime(self, bc, base):
+    def _map_runtime(self, clock, base, policy):
         # Map, Tiles2D, Tile and inline Tile.Options share the audited 2.8.01 layout.
         m = self._typed_memory
+        bc = clock.identity[0]
         offset = self._offset('BattleControllerFields', 'MAP')
         address = m.pointer(bc + offset)
         m.identity(address, 'Map')
-        result = StageGlobalReader.map_runtime(m, address, base, verify_owner=True)
+
+        def check_frame():
+            if self._frame_reader is None:
+                return
+            from .pc_battle import InconsistentPcFrame, NoPcBattle
+
+            try:
+                now = self._frame_reader(clock.identity, policy, paired=True)
+            except (InconsistentPcFrame, NoPcBattle) as error:
+                raise ReadFailure('frame_inconsistent') from error
+            if (now.frame, now.state, now.speed_level) != (clock.frame, clock.state, clock.speed_level):
+                raise ReadFailure('frame_inconsistent')
+
+        result = StageGlobalReader.map_runtime(m, address, base, verify_owner=True, check_frame=check_frame)
         if address != m.pointer(bc + offset):
             raise ReadFailure('binding_invalid')
         return result

@@ -31,17 +31,14 @@ def test_fast_start_skips_preparation_and_repeated_samples(notices):
     assert not update(notices, current(), 8)
 
 
-def test_host_discovery_and_detection_milestones_use_the_selected_target(notices):
-    pc = sample('waiting', 'waiting_game', source='pc_detection', target='pc')
-    assert 'PC' in update(notices, pc, protocol='waiting_game')
-    assert not update(notices, pc, 5, 'waiting_game')
-    message = update(notices, pc, 6, 'pc_connected')
-    assert '选择安全模式' in message and '卫戍实时协议' not in message
-    assert not update(notices, pc, 7, 'pc_connected')
-    notices.reset()
-    emulator = sample('locating', 'waiting_match', source='host_protocol', target='emulator')
-    assert '网卡' in update(notices, emulator, 1, 'waiting_match')
-    assert not update(notices, emulator, 6, 'waiting_match')
+@pytest.mark.parametrize(('target', 'display'), [('pc', 'PC 客户端'), ('emulator', '模拟器')])
+def test_host_discovery_milestones_use_the_selected_target(notices, target, display):
+    waiting = sample('waiting', 'waiting_game', source='host_protocol', target=target)
+    assert display in update(notices, waiting, protocol='waiting_game')
+    assert not update(notices, waiting, 5, 'waiting_game')
+    ready = sample('waiting', 'waiting_match', source='host_protocol', target=target)
+    assert '网卡' in update(notices, ready, 6, 'waiting_match')
+    assert not update(notices, ready, 7, 'waiting_match')
 
 
 def test_safe_capture_announces_only_a_verified_protocol_session(notices):
@@ -50,6 +47,24 @@ def test_safe_capture_announces_only_a_verified_protocol_session(notices):
     assert not update(notices, active, 6, protocol='capturing', owner='other')
     linked = update(notices, active, 7, protocol='capturing', owner='one')
     assert '本机网卡' in linked and '内存' not in linked
+
+
+def test_pc_enhanced_lifecycle_uses_the_memory_source_and_keeps_frame_jitter_quiet(notices):
+    def enhanced(status, reason=None, **meta):
+        return sample(status, reason, source='pc_scene', target='pc', captureMode='enhanced', **meta)
+
+    waiting = enhanced('waiting', 'waiting_match')
+    assert update(notices, waiting, protocol='waiting_match') == '卫戍引擎已就绪\n进入卫戍对局后会自动采集。'
+    active = enhanced('active', state='current', session='a')
+    assert update(notices, active, 1, 'capturing', 'a') == '已连通本局\nPC 只读内存采集已接入。'
+    jitter = enhanced('waiting', 'waiting_match', sceneCode='CAPTURE.FRAME_INCONSISTENT')
+    assert not update(notices, jitter, 2, 'waiting_match')
+    assert notices.deadline is None
+    assert not update(notices, jitter, 6, 'waiting_match')
+    assert not update(notices, active, 7, 'capturing', 'a')
+    assert not update(notices, {**active, 'phase': 8, 'finished': True}, 8, 'finished', 'a')
+    finished = {**waiting, 'lastBattle': {'captureSessionId': 'a', 'finished': True}}
+    assert not update(notices, finished, 9, 'waiting_match')
 
 
 @pytest.mark.parametrize('saw_final_packet', [True, False])
@@ -176,7 +191,7 @@ def test_manual_adb_selection_overrides_emulator_watch_and_only_fires_once(notic
     assert not update(notices, waiting, 30)
     required = sample('unavailable', 'read_failed', code='ADB.DEVICE_OFFLINE', manualSelectionRequired=True)
     assert notices.owns_error(required['meta'])
-    assert update(notices, required, 180) == '需要选择 ADB 设备\n点击「选择 ADB」连接模拟器。'
+    assert update(notices, required, 180) == '需要选择 ADB 设备\n点击「模拟器」选择 ADB 设备。'
     assert not update(notices, required, 210)
 
 

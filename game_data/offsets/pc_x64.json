@@ -81,6 +81,7 @@
       "M_ABNORMAL_COMBO_MGR": "0x50",
       "M_RAW_DATA": "0x58",
       "M_CACHED_DATA": "0x68",
+      "M_DIRTY_MASK": "0x78",
       "READ_SIZE": "0x70"
     },
     "AbnormalComboManagerFields": {
@@ -121,7 +122,14 @@
       "NAME": "0x10",
       "DESCRIPTION": "0x18",
       "KEY": "0x20",
-      "ATTRIBUTES": "0x28"
+      "ATTRIBUTES": "0x28",
+      "ALIAS": "0x48",
+      "LIFE_POINT_REDUCE": "0x50",
+      "RANGE_RADIUS": "0x54",
+      "LEVEL_TYPE": "0x60"
+    },
+    "PcPreviewStaticFields": {
+      "MASS_LEVEL": "0x154"
     },
     "BuffContainerFields": {
       "M_BUFFS": "0x18"
@@ -276,6 +284,7 @@
       "M_WAVE_START_TIME": "0x90",
       "M_FRAGMENT_START_TIME": "0x98",
       "M_WAVES": "0xA0",
+      "M_ENEMY_MAP": "0xA8",
       "M_ACTION_QUEUE": "0xB8",
       "M_MANAGED_WAVE_ENEMIES": "0xC0",
       "M_MANAGED_FINAL_ENEMIES": "0xC8",
@@ -307,6 +316,17 @@
       "ENEMY_DB_REFS": "0x78",
       "WAVES": "0x80",
       "BRANCHES": "0x88"
+    },
+    "PcRoguelikeGameModeFields": {
+      "INPUT": "0x20"
+    },
+    "PcRoguelikeInputFields": {
+      "RELIC_BUFFS": "0x18",
+      "TOPIC_ID": "0x38"
+    },
+    "PcBattleInOutFields": {
+      "INPUT_LEVEL": "0x18",
+      "INPUT_DIFFICULTY": "0x144"
     },
     "MapFields": {
       "DATA": "0x58",

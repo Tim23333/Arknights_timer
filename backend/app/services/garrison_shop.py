@@ -10,6 +10,13 @@ from .garrison_events import PREPARATION_PHASES
 _LOG = logging.getLogger(__name__)
 
 
+def same_offers(first, second):
+    """Compare shelf contents by slot, including each observed price and freeze state."""
+    def slots(items):
+        return {item['slotId']: (item.get('chessId'), item.get('price'), item.get('isFrozen')) for item in items}
+    return slots(first) == slots(second)
+
+
 @lru_cache(maxsize=1)
 def garrison_catalog_key():
     data = manifest().get('garrison')
@@ -100,6 +107,7 @@ class RefreshCounts:
     """
 
     PHASES = (2, 3, 102)          # 特殊战备 / 战备 / 兼容旧编码
+    _COUNTERS = ('paid', 'free', 'unclassified', 'paid_total', 'free_total', 'unclassified_total')
 
     def __init__(self):
         self.session = None
@@ -112,6 +120,30 @@ class RefreshCounts:
     def break_observation(self):
         """阶段切换不再丢弃本回合基准；只在换局/换回合时重置。"""
         return
+
+    def checkpoint(self) -> dict | None:
+        if self.round is None or self.baseline is None:
+            return None
+        return {name: getattr(self, name) for name in self._COUNTERS} | {
+            'round': self.round, 'seq': self.baseline['seq'],
+        }
+
+    def restore(self, session: str, checkpoint: object) -> None:
+        if not isinstance(checkpoint, dict) or any(
+            type(checkpoint.get(name)) is not int or checkpoint[name] < 0 for name in (*self._COUNTERS, 'round', 'seq')
+        ):
+            return
+        self.session, self.round = session, checkpoint['round']
+        for name in self._COUNTERS:
+            setattr(self, name, checkpoint[name])
+        self.lose_economy_evidence(checkpoint['seq'])
+
+    def lose_economy_evidence(self, sequence: int | None = None) -> None:
+        if sequence is None and self.baseline is not None:
+            sequence = self.baseline['seq']
+        if sequence is not None:
+            # A sequence jump still proves refreshes, but we do not know the costs of a gap.
+            self.baseline = {'seq': sequence, 'free': None, 'special': False}
 
     def _snapshot(self, shop):
         return {'seq': shop['refreshSeq'], 'free': shop['freeRefreshRemaining'],

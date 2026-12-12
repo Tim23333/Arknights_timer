@@ -112,7 +112,7 @@ def main():
     parser.add_argument("--engine", choices=["imp", "trivial"], default="imp",
                         help="重点显示哪个引擎 (默认 imp=关键随机)")
     parser.add_argument("--no-cache", action="store_true",
-                        help="忽略 ak_rng_cache.pkl 地址缓存, 强制全量扫描")
+                        help="忽略 ak_rng_cache.json 地址缓存, 强制全量扫描")
     parser.add_argument("--heuristic", action="store_true",
                         help="静态链失败时回退启发式全盘扫描 (会捞到无关 System.Random, 调试用)")
     parser.add_argument("--interval", type=float, default=0.15, help="界面刷新间隔秒")

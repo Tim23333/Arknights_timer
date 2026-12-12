@@ -47,7 +47,7 @@ export function mountFloatingClock(toggle, onShow, {host, lifetime}) {
   let position = Number.isFinite(saved?.x) && Number.isFinite(saved?.y) ? {x: saved.x, y: saved.y} : null;
   let width = Number.isFinite(saved?.width) ? Math.max(minWidth, Math.min(maxWidth, saved.width)) : defaultWidth;
   bubble.style.setProperty('--clock-width', width + 'px');
-  toggle.checked = saved?.enabled === true;
+  toggle.checked = saved?.enabled !== false;
   bubble.hidden = !toggle.checked;
   bubble.append(readout.element);
   lifetime.own(bubble);

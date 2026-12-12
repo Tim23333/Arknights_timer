@@ -1,5 +1,5 @@
 import {seats} from './fields.mjs';
-import {protocolLabel} from '../protocol.mjs';
+import {protocolLabel, sceneDiagnosticRows, sceneStatusText} from '../protocol.mjs';
 import {bossSummary, display, displayLeaks, displayWavePower, playerName, reportBossRounds, roundEntries} from './report.mjs';
 
 const rows = value => Array.isArray(value) ? value : [];
@@ -40,31 +40,46 @@ export const meta = (label, value) => [label, display(value)];
 export function captureDetails(report) {
   const c = report?.capture ?? {};
   const end = c.capture_last_close;
+  const memoryOnly = c.transport === 'pc_memory' && !(c.messages > 0);
+  const evidence = report?.evidenceState;
+  const differences = Object.entries(report?.rounds ?? {}).flatMap(([round, row]) =>
+    Object.entries(row?.sourceStates ?? {}).filter(([, state]) => state?.comparisonState === 'different')
+      .map(([field, state]) => `第 ${round} 回合 ${field} · ${state.source === 'memory' ? '采用内存' : '采用协议'}`));
   return [
+    ...(evidence ? [meta('关键证据保存', ({pending:'待提交',committed:'已提交',failed:'保存失败'})[evidence.persistenceState]),
+      meta('证据提交水位', `${evidence.committedWatermark ?? 0} / ${evidence.evidenceWatermark ?? 0}`),
+      meta('证据容量缺口', evidence.evidenceGaps)] : []),
+    ...(differences.length ? [meta('来源差异', differences)] : []),
     ...(c.source === 'timeline_memory' ? [meta('采集来源', c.messages > 0 ? '内存采样与实时协议' : '微风的工具包内存采样')] : []),
     ...(c.source === 'host_protocol' ? [meta('采集来源', '本机网卡协议采集')] : []),
-    ...(c.protocol_status ? [meta('实时协议', protocolLabel(c.protocol_status))] : []),
-    ...(c.protocol_code ? [meta('协议错误码', c.protocol_code)] : []),
+    ...(c.captureMode === 'enhanced' && c.target === 'pc' ? [
+      meta('卫戍采集方式', '增强模式'), meta('最近场景状态', sceneStatusText(c.sceneStatus)),
+      ...sceneDiagnosticRows(c),
+    ] : []),
+    ...(!memoryOnly && c.protocol_status ? [meta('实时协议', protocolLabel(c.protocol_status))] : []),
+    ...(!memoryOnly && c.protocol_code ? [meta('协议错误码', c.protocol_code)] : []),
     meta('对局识别', c.match), meta('当前回合', c.round), meta('本席', c.self),
-    meta('服务端端口', typeof c.server === 'object' ? c.server?.port : c.server),
-    meta('数据包', c.packets), meta('卫戍消息', c.messages), meta('中途接入', c.tcp_midstream),
-    meta('协议解析错误', c.parse_errors), meta('TCP 重组重置', c.tcp_errors),
-    meta('TCP 缺失片段', c.tcp_gaps), meta('未识别消息', mapCounts(c.unknown_messages)),
-    meta('捕获连接数', c.connections), meta('TCP 重传', c.retransmissions),
-    meta('截断的数据包', c.truncated_packets), meta('等待对局归属的消息', c.unscoped_messages),
-    meta('协议覆盖状态', label(coverage, c.capture_coverage)),
-    meta('采集窗口', c.capture_windows), meta('已结束的窗口', c.capture_windows_closed),
-    meta('内核抓包统计', label(kernelStats, c.capture_kernel_stats)),
-    meta('抓包工具捕获数', c.capture_packets), meta('抓包工具收到的包', c.capture_received),
-    meta('内核丢包', c.capture_kernel_dropped), meta('网卡丢包', c.capture_interface_dropped),
-    meta('本地接收队列丢包', c.capture_queue_dropped), meta('抓包传输异常', c.capture_errors),
-    meta('最近停采原因', label(closeReasons, end?.reason) ?? end?.reason), meta('抓包工具退出码', end?.exit_code),
-    meta('停采时尚未处理的包', end?.pending_packets),
-    meta('停采时未重组的字节', end?.unresolved_bytes),
-    meta('对局归属冲突', c.scope_mismatches), meta('重复 Boss 上报', c.replayed_hits),
-    meta('未纳入战报的协议记录', c.report_dropped),
-    meta('解析错误明细', errors(c.parse_error_details, ['direction','message_id','reason','offset'])),
-    meta('传输缺失明细', errors(c.tcp_gap_details, ['status','missing_bytes'])),
+    ...(memoryOnly ? [] : [
+      meta('服务端端口', typeof c.server === 'object' ? c.server?.port : c.server),
+      meta('数据包', c.packets), meta('卫戍消息', c.messages), meta('中途接入', c.tcp_midstream),
+      meta('协议解析错误', c.parse_errors), meta('TCP 重组重置', c.tcp_errors),
+      meta('TCP 缺失片段', c.tcp_gaps), meta('未识别消息', mapCounts(c.unknown_messages)),
+      meta('捕获连接数', c.connections), meta('TCP 重传', c.retransmissions),
+      meta('截断的数据包', c.truncated_packets), meta('等待对局归属的消息', c.unscoped_messages),
+      meta('协议覆盖状态', label(coverage, c.capture_coverage)),
+      meta('采集窗口', c.capture_windows), meta('已结束的窗口', c.capture_windows_closed),
+      meta('内核抓包统计', label(kernelStats, c.capture_kernel_stats)),
+      meta('抓包工具捕获数', c.capture_packets), meta('抓包工具收到的包', c.capture_received),
+      meta('内核丢包', c.capture_kernel_dropped), meta('网卡丢包', c.capture_interface_dropped),
+      meta('本地接收队列丢包', c.capture_queue_dropped), meta('抓包传输异常', c.capture_errors),
+      meta('最近停采原因', label(closeReasons, end?.reason) ?? end?.reason), meta('抓包工具退出码', end?.exit_code),
+      meta('停采时尚未处理的包', end?.pending_packets),
+      meta('停采时未重组的字节', end?.unresolved_bytes),
+      meta('对局归属冲突', c.scope_mismatches), meta('重复 Boss 上报', c.replayed_hits),
+      meta('未纳入战报的协议记录', c.report_dropped),
+      meta('解析错误明细', errors(c.parse_error_details, ['direction','message_id','reason','offset'])),
+      meta('传输缺失明细', errors(c.tcp_gap_details, ['status','missing_bytes'])),
+    ]),
   ];
 }
 
@@ -101,7 +116,9 @@ export function waveDetails(report, round) {
       meta('漏怪战力合计', powers.every(value => value !== '—') ? measure(powers.map(Number)) : undefined),
       meta('批次未定位', wave?.boss_groups ? undefined : measure(batches.filter(item => item.action === -2).map(item => item.leaked))),
       meta('缺战力', measure(batches.map(item => item.unpriced))),
-      meta('协防依据', assist[row.assists_others_status ?? row.assists_status]),
+      meta('Token 战力', Object.keys(row.tokenStats?.power ?? {}).length ? '按赛季敌人模板估算' : undefined),
+      meta('Token 缺战力', Object.keys(row.tokenStats?.unpriced ?? {}).length ? measure(Object.values(row.tokenStats.unpriced)) : undefined),
+      meta('协防依据', row.assist_confirmation === 'verified_zero_leaks' ? '在场席位均已确认零漏怪' : assist[row.assists_others_status ?? row.assists_status]),
     ],
   };
 }

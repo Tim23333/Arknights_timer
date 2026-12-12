@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..models.notifications import OVERVIEW_TOAST_MODES
 from .common import RNG_EXPORT_HISTORY_LEN
 from .common import RNG_HISTORY_LEN
 from .common import RNG_UI_MS
@@ -35,7 +36,7 @@ class RngRuntime:
                 self._abort_auto_refresh("RNG 模块缺失")
             elif self._toast is not None:
                 self._toast.show(
-                    "RNG 模块缺失，无法扫描", level="error", semantic="error"
+                    "RNG 模块缺失，无法扫描", level="error", semantic="error", modes=OVERVIEW_TOAST_MODES
                 )
             return
         if not self._ensure_adb():
@@ -68,7 +69,7 @@ class RngRuntime:
             self._set_status("rng", msg)
             if self._auto_refresh_step is None and self._toast is not None:
                 self._toast.show(
-                    f"RNG 定位失败：{msg}", level="error", semantic="error"
+                    f"RNG 定位失败：{msg}", level="error", semantic="error", modes=OVERVIEW_TOAST_MODES
                 )
             self._on_auto_refresh_step_done("rng", False)
             return
@@ -97,7 +98,7 @@ class RngRuntime:
         else:
             self._set_status("rng", "监控中（部分随机引擎未定位）")
         if self._auto_refresh_step is None and self._toast is not None:
-            self._toast.show("RNG 监控已启动", level="info", semantic="success")
+            self._toast.show("RNG 监控已启动", level="info", semantic="success", modes=OVERVIEW_TOAST_MODES)
         self._on_auto_refresh_step_done("rng", True)
 
     @staticmethod

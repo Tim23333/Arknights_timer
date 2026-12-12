@@ -19,13 +19,11 @@ POWER_FIELDS = {'hp': ('maxHp', 'enemyMaxHpFactor'), 'attack': ('atk', 'enemyAtk
                 'defense': ('def', 'enemyDefFactor'), 'resistance': ('magicResistance', 'enemyMagicResistanceFactor')}
 
 
-class ActivityTable:
-    def __init__(self, path: Path, dump: Path):
+class GameTable:
+    def __init__(self, path: Path, fields: dict[str, list[str]]):
         self.fb = FB(path)
-        classes, self.enums = parse_dump(dump)
-        self.ordinals = {name: {field: index for index, field in enumerate(fields)}
-                         for (ns, name), fields in classes.items() if name.partition('.')[0] in ROOT_TYPES
-                         and ns == ('Torappu' if name in ROOT_TYPES else '')}
+        self.ordinals = {name: {field: index for index, field in enumerate(names)}
+                         for name, names in fields.items()}
 
     def field(self, pos, record, name, read):
         return read(self.slot(pos, self.ordinals[record][name]))
@@ -39,18 +37,20 @@ class ActivityTable:
             return None
         target = self.fb.target_of(slot)
         if not slot < target < self.fb.size - 4:
-            raise ValueError(f'Invalid activity table offset at {slot:#x}')
+            raise ValueError(f'Invalid game table offset at {slot:#x}')
         return target
 
     def string(self, slot):
         target = self.target(slot)
         if target is None:
             return None
-        if self.fb.is_string(target):
-            return self.fb.read_string(target)
-        if self.fb.d[target:target + 5] == b'\x00' * 5:
-            return ''
-        raise ValueError(f'Invalid activity table string at {target:#x}')
+        length = self.fb.u32(target)
+        end = target + 4 + length
+        if length <= 65536 and end < self.fb.size and self.fb.d[end] == 0:
+            text = self.fb.d[target + 4:end].decode('utf-8')
+            if all(ord(char) >= 32 or char in '\r\n\t' for char in text):
+                return text
+        raise ValueError(f'Invalid game table string at {target:#x}')
 
     def integer(self, slot):
         return self.fb.i32(slot) if slot is not None else 0
@@ -69,7 +69,7 @@ class ActivityTable:
             return []
         count = self.fb.u32(pos)
         if pos + 4 + count * 4 > self.fb.size:
-            raise ValueError(f'Invalid activity table vector at {pos:#x}')
+            raise ValueError(f'Invalid game table vector at {pos:#x}')
         return [self.target(slot) for slot in self.fb.vector(pos)]
 
     def rows(self, pos, key=None):
@@ -79,12 +79,20 @@ class ActivityTable:
             name = read_key(self.slot(entry, 0))
             target = self.target(self.slot(entry, 1))
             if name is None or target is None or name in result:
-                raise ValueError(f'Invalid or duplicate activity table key: {name!r}')
+                raise ValueError(f'Invalid or duplicate game table key: {name!r}')
             result[name] = target
         return result
 
     def records(self, pos, record, name):
         return self.rows(self.field(pos, record, name, self.target))
+
+
+class ActivityTable(GameTable):
+    def __init__(self, path: Path, dump: Path):
+        classes, self.enums = parse_dump(dump)
+        super().__init__(path, {name: fields for (ns, name), fields in classes.items()
+                               if name.partition('.')[0] in ROOT_TYPES
+                               and ns == ('Torappu' if name in ROOT_TYPES else '')})
 
 
 def active_season(table, at):

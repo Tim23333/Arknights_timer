@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright-core');
-const {fixture, open} = require('./harness.cjs');
+const {approveModeSwitch, fixture, open} = require('./harness.cjs');
 
 async function settle(stack) {
   await stack.evaluate(async node => {
@@ -110,6 +110,44 @@ test('the workbench consumes a live startup status once across SSE replay and re
   await settle(page.locator('#toast-stack'));
   assert.deepEqual(await notes.locator('p').allTextContents(), ['New operation'],
     'a replacement backend with no current status retires the old backend card');
+});
+
+test('switching the workbench filters existing and incoming notices by feature mode', async t => {
+  const items = [];
+  const snapshot = () => ({sessionId:'scoped', lastSeq:items.length, items});
+  const {page, notes, send} = await openJournalPage(t, snapshot);
+  const publish = (text, scope, key) => items.push({
+    seq:items.length+1, text, scope, key, level:'warn', duration:60000, expiresAt:Date.now()+60000,
+  });
+  const messages = () => notes.locator('p').allTextContents();
+  const select = async mode => {
+    await page.locator(`#pet-menu [data-page=${mode}]`).evaluate(button => button.click());
+    await approveModeSwitch(page, mode);
+    await page.locator(`#page-${mode}.active`).waitFor();
+  };
+
+  publish('Shared setting', 'global');
+  publish('General scanner', 'overview');
+  publish('General battle', 'overview');
+  publish('Hidden garrison warning', 'garrison', 'garrison-engine');
+  await send(1);
+  await notes.filter({hasText:'General battle'}).waitFor();
+  assert.deepEqual(await messages(), ['Shared setting','General scanner','General battle']);
+  await notes.filter({hasText:'General scanner'}).locator('button').focus();
+
+  await select('roguelike');
+  assert.deepEqual(await messages(), ['Shared setting']);
+  publish('Exploration', 'roguelike');
+  await send(2);
+  await notes.filter({hasText:'Exploration'}).waitFor();
+
+  await select('garrison');
+  assert.deepEqual(await messages(), ['Shared setting']);
+  publish('Late exploration', 'roguelike');
+  publish('Current garrison warning', 'garrison', 'garrison-engine');
+  await send(3);
+  await notes.filter({hasText:'Current garrison warning'}).waitFor();
+  assert.deepEqual(await messages(), ['Shared setting','Current garrison warning']);
 });
 
 test('a muted recovery retires its visible error even while the card has focus', async t => {
@@ -409,7 +447,7 @@ for (const name of ['Chrome', 'Electron']) {
       assert.equal(await engine.evaluate(note => note.matches('.error:not(.info)')), true);
       // The first lifetime has elapsed during entrance. The updated card still accepts dismissal.
       assert.equal(await engine.locator('button').evaluate(button => !!button.closest('[inert]')), false);
-      await engine.locator('button').click();
+      await engine.locator('button').press('Enter');
       await page.waitForFunction(({first}) => !first.isConnected, state);
       assert.deepEqual(await notes.locator('p').allTextContents(), ['Other notice']);
 

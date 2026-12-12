@@ -36,18 +36,19 @@ class RuntimeDiagnostics:
         self._unsubscribe = window._toast.subscribe(self._notification, replay_keyed=True)
 
     def _notification(self, item):
+        scope = item.modes[0] if len(item.modes) == 1 else None
         with self._lock:
             self._seq += 1
             event = {'seq': self._seq, 'text': item.text, 'title': item.title,
                      'level': item.level, 'semantic': item.semantic, 'duration': item.duration,
-                     'expiresAt': item.expires_at}
+                     'expiresAt': item.expires_at, 'modes': list(item.modes), 'scope': scope}
             if item.key:
                 event['key'] = item.key
             if item.code:
                 event['code'] = item.code
             self._events.append(event)
         self.logger.emit('info', 'ui.notification', item.text, code=item.code, limit=False,
-                         semantic=item.semantic, notification_level=item.level)
+                         scope=scope, semantic=item.semantic, notification_level=item.level)
 
     def notifications(self):
         with self._lock:

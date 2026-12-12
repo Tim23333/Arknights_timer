@@ -10,6 +10,7 @@ from tools.pc_actions import PcActions
 from tools.pc_domains import PcDomainReader, PcMemoryView, PcReadError
 from tools.pc_unity import PcUnityReader
 from tools.stage_global_state.memory import ReadFailure
+from tools.stage_global_state.reader import StageGlobalReader
 
 
 class LayoutMemory:
@@ -60,6 +61,35 @@ def test_pc_batch_reads_merge_nearby_bytes_and_keep_exact_fallback_order():
     assert view.batch_read([(0x11004, 4), (0x10000, 4), (0, 4), (0x10008, 4), (0x11000, 4)]) == [
         bytes(range(4, 8)), bytes(range(4)), None, bytes(range(8, 12)), bytes(range(4))]
     assert calls == [(0x10000, 12), (0x11000, 8), (0x11000, 4), (0x11004, 4)]
+
+
+def test_runtime_map_skips_blackboards_when_the_tile_payload_crossed_frames(monkeypatch):
+    import tools.stage_global_state.reader as stage_reader
+
+    tile = bytearray(0xA8)
+    struct.pack_into('<Q', tile, 0x18, 0x15000)
+    board_reads = []
+    mem = SimpleNamespace(pointer=lambda _: 0x12000, identity=lambda *args: None,
+        read=lambda *_: struct.pack('<Qii', 0x13000, 1, 1), array=lambda _: [0x14000],
+        read_many=lambda _: [bytes(tile)], derived_identity=lambda *args: None,
+        strings=lambda keys: {key: 'tile_floor' for key in keys})
+
+    def boards(*args, **kwargs):
+        board_reads.append(True)
+        return {0:None}
+
+    monkeypatch.setattr(stage_reader, 'read_boards', boards)
+    base = {'rows':1, 'cols':1, 'revision':'test'}
+    expected = StageGlobalReader.map_runtime(mem, 0x11000, base, verify_owner=True)
+    assert StageGlobalReader.map_runtime(mem, 0x11000, base, verify_owner=True, check_frame=lambda: None) == expected
+    assert len(board_reads) == 2
+
+    def stale():
+        raise ReadFailure('frame_inconsistent')
+
+    with pytest.raises(ReadFailure, match='frame_inconsistent'):
+        StageGlobalReader.map_runtime(mem, 0x11000, base, verify_owner=True, check_frame=stale)
+    assert len(board_reads) == 2
 
 
 def test_pc_batched_roster_strings_validate_type_and_preserve_content():

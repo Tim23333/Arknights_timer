@@ -84,8 +84,8 @@ def test_frame_coalescing_is_bounded_without_dropping_control_replies():
                                  reliable=False)
         assert client.queue.qsize() == 1
         assert len(client.pending) == 2
-        assert client.pending["battle.updated"]["data"]["meta"]["sourceFrame"] == 99
-        assert client.queue.get_nowait()["data"]["requestId"] == "keep"
+        assert json.loads(client.pending["battle.updated"]["encoded"])["meta"]["sourceFrame"] == 99
+        assert json.loads(client.queue.get_nowait()["encoded"])["requestId"] == "keep"
         assert client.dropped == 198
     asyncio.run(scenario())
 

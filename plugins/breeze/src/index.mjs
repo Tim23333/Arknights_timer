@@ -7,6 +7,7 @@ import {resourceCatalog} from './resources.mjs';
 export {bindPetLayoutTransfer, exportLayout, importLayout} from './petLayoutTransfer.mjs';
 export {resourceCatalog} from './resources.mjs';
 export {createHost, RequestFailure} from './host.mjs';
+export {createBreezePrompt} from './prompt.mjs';
 
 const styles = ['whaleRuntime.css','breezePet.css','petAbout.css','dialogMotion.css'];
 let active;

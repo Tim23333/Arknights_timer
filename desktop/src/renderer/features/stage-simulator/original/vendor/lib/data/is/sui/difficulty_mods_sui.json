@@ -1,0 +1,416 @@
+[
+	{
+		"difficulty": 0,
+		"ruleDesc": "初始生命值上限更高，岁兽残识中的敌人极为虚弱",
+		"addDesc": "深入故事将面临更严峻的考验",
+		"effects": [],
+		"floorBuff": {
+			"atk": 1.0,
+			"hp": 1.0
+		}
+	},
+	{
+		"difficulty": 1,
+		"ruleDesc": "初始目标生命上限-2",
+		"addDesc": "深入故事将面临更严峻的考验",
+		"effects": [],
+		"floorBuff": {
+			"atk": 1.0,
+			"hp": 1.0
+		}
+	},
+	{
+		"difficulty": 2,
+		"ruleDesc": "岁时的影响更加强大",
+		"addDesc": "深入故事将面临更严峻的考验",
+		"effects": [],
+		"floorBuff": {
+			"atk": 1.0,
+			"hp": 1.0
+		}
+	},
+	{
+		"difficulty": 3,
+		"ruleDesc": "初始钱盒加入更多大炎通宝",
+		"addDesc": "深入故事将面临更严峻的考验",
+		"effects": [],
+		"floorBuff": {
+			"atk": 1.0,
+			"hp": 1.0
+		}
+	},
+	{
+		"difficulty": 4,
+		"ruleDesc": "所有敌人的生命值+40%，便符的生命值+50%",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+1%",
+		"effects": [
+			{
+				"targets": ["ALL"],
+				"mods": [
+					{
+						"key": "hp",
+						"value": 1.4,
+						"mode": "mul"
+					}
+				]
+			},
+			{
+				"targets": ["enemy_2101_dyspll", "enemy_2121_dyspl2"],
+				"mods": [
+					{
+						"key": "hp",
+						"value": 1.5,
+						"mode": "mul"
+					}
+				]
+			}
+		],
+		"floorBuff": {
+			"atk": 1.01,
+			"hp": 1.01
+		}
+	},
+	{
+		"difficulty": 5,
+		"ruleDesc": "所有敌人受到物理和法术伤害降低10％",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+2%",
+		"effects": [
+			{
+				"targets": ["ALL"],
+				"mods": [
+					{
+						"key": "dmg_res",
+						"value": 0.1,
+						"mode": "mul",
+						"name": "protect"
+					}
+				]
+			}
+		],
+		"floorBuff": {
+			"atk": 1.02,
+			"hp": 1.02
+		}
+	},
+	{
+		"difficulty": 6,
+		"ruleDesc": "出现新的岁时，效果从朦胧提升至真切",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+3%\\n岁时已至真切",
+		"effects": [],
+		"floorBuff": {
+			"atk": 1.03,
+			"hp": 1.03
+		}
+	},
+	{
+		"difficulty": 7,
+		"ruleDesc": "初始钱盒中的大炎通宝替换为特殊厉钱，岁兽残识中的敌人不再虚弱",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+4%\\n岁时已至真切",
+		"effects": [],
+		"floorBuff": {
+			"atk": 1.04,
+			"hp": 1.04
+		}
+	},
+	{
+		"difficulty": 8,
+		"ruleDesc": "招募五星干员希望消耗+1，精英和领袖敌人防御力、生命值+20％",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+5%\\n岁时已至真切",
+		"effects": [
+			{
+				"targets": ["ELITE", "BOSS"],
+				"mods": [
+					{
+						"key": "hp",
+						"value": 1.2,
+						"mode": "mul"
+					},
+					{
+						"key": "def",
+						"value": 1.2,
+						"mode": "mul"
+					}
+				]
+			}
+		],
+		"floorBuff": {
+			"atk": 1.05,
+			"hp": 1.05
+		}
+	},
+	{
+		"difficulty": 9,
+		"ruleDesc": "岁兽残识中的作战数量增加，可同时部署人数-1",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+6%\\n岁时已至真切",
+		"effects": [],
+		"floorBuff": {
+			"atk": 1.06,
+			"hp": 1.06
+		}
+	},
+	{
+		"difficulty": 10,
+		"ruleDesc": "受符的干员攻击力降低，初始目标生命上限-2",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+7%\\n岁时已至真切",
+		"effects": [
+			{
+				"targets": ["enemy_2121_dyspl2"],
+				"special": {
+					"dyspl2_possess": {
+						"p_atk": 50
+					}
+				}
+			}
+		],
+		"floorBuff": {
+			"atk": 1.07,
+			"hp": 1.07
+		}
+	},
+	{
+		"difficulty": 11,
+		"ruleDesc": "可留存的招募券数量减少，所有敌人的攻击力+20%",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+10%\\n岁时已至真切",
+		"effects": [
+			{
+				"targets": ["ALL"],
+				"mods": [
+					{
+						"key": "atk",
+						"value": 1.2,
+						"mode": "mul"
+					}
+				]
+			}
+		],
+		"floorBuff": {
+			"atk": 1.1,
+			"hp": 1.1
+		}
+	},
+	{
+		"difficulty": 12,
+		"ruleDesc": "岁时的效果从真切提升至入髓，刷新商店和重新投钱会消耗更多的票券",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+11%\\n岁时已至入髓",
+		"effects": [],
+		"floorBuff": {
+			"atk": 1.11,
+			"hp": 1.11
+		}
+	},
+	{
+		"difficulty": 13,
+		"ruleDesc": "<雕伥>的最大生命值+50%；“易”切换晦明状态后获得更多的屏障",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+12%\\n岁时已至入髓",
+		"effects": [
+			{
+				"targets": ["trap_222_rgdysm"],
+				"mods": [
+					{
+						"key": "hp",
+						"value": 0.5,
+						"mode": "mul",
+						"order": "initial"
+					}
+				]
+			}
+		],
+		"floorBuff": {
+			"atk": 1.12,
+			"hp": 1.12
+		}
+	},
+	{
+		"difficulty": 14,
+		"ruleDesc": "领袖敌人受到伤害降低20％；“岁”的攻击力提升，遭到“岁”拍击并退场的干员，再部署时间大幅提升",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+13%\\n岁时已至入髓",
+		"effects": [
+			{
+				"targets": ["BOSS"],
+				"mods": [
+					{
+						"key": "dmg_res",
+						"value": 0.2,
+						"mode": "mul",
+						"name": "protect"
+					}
+				]
+			},
+			{
+				"targets": ["enemy_2119_dyshhj"],
+				"mods": [
+					{
+						"key": "atk",
+						"value": 1.5,
+						"mode": "mul"
+					}
+				],
+				"special": {
+					"dyshhj_appear": {
+						"value": 90
+					}
+				}
+			}
+		],
+		"floorBuff": {
+			"atk": 1.13,
+			"hp": 1.13
+		}
+	},
+	{
+		"difficulty": 15,
+		"ruleDesc": "招募六星干员希望消耗+1，受符的干员对自身及周围单位造成伤害与灼燃损伤，“瑕”的攻击力和生命值+50%",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+15%\\n岁时已至入髓",
+		"effects": [
+			{
+				"targets": ["trap_226_dychss"],
+				"mods": [
+					{
+						"key": "hp",
+						"value": 0.5,
+						"mode": "mul",
+						"order": "initial"
+					},
+					{
+						"key": "atk",
+						"value": 0.5,
+						"mode": "mul",
+						"order": "initial"
+					}
+				]
+			},
+			{
+				"targets": ["enemy_2121_dyspl2"],
+				"special": {
+					"dyspl2_possess": {
+						"value": 20,
+						"v_range": 1.1,
+						"tooltip": {
+							"en": [
+								"Possesses target and prevents skill activation, ATK is decreased to <v.p_atk>% of initial value",
+								"Does 100% of ATK as {arts} damage and <v.value>% of ATK as {ba.dt.burning} every second to target and friendly units in adjacent 4 tiles",
+								"If no target is available, retreats immediately."
+							],
+							"ja": [
+								"付着:味方に付着する、攻撃力が元の<v.p_atk>%になる",
+								"付着中はその味方と隣接4マスにいるユニットに毎秒攻撃力の100%の{arts}ダメージと攻撃力の<v.value>%の{ba.dt.burning}を与え、スキルの使用を封じる",
+								"付着対象がいなくなった場合、即座に退場する"
+							],
+							"zh": [
+								"附着：附着对象无法开启技能，攻击力变为原本的<v.p_atk>%",
+								"出现时以及后续每秒尝试选取附着对象，每次选取成功时对目标及其十字范围(半径<v.v_range>?)内的我方单位造成攻击力100%的法术伤害与攻击力<v.value>%的{ba.dt.burning}",
+								"无法选取到目标时，自身立刻退场"
+							]
+						}
+					}
+				}
+			}
+		],
+		"floorBuff": {
+			"atk": 1.15,
+			"hp": 1.15
+		}
+	},
+	{
+		"difficulty": 16,
+		"ruleDesc": "所有敌人攻击速度+20；“后兽”生命值提升，“矩兽”攻击力提升，“后兽”召唤的敌人有所不同",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+18%\\n岁时已至入髓",
+		"effects": [
+			{
+				"targets": ["ALL"],
+				"mods": [
+					{
+						"key": "aspd",
+						"value": 20,
+						"mode": "add",
+						"order":"initial"
+					}
+				]
+			},
+			{
+				"targets": ["enemy_2123_dyjsww"],
+				"mods": [
+					{
+						"key": "hp",
+						"value": 2,
+						"mode": "mul"
+					}
+				]
+			},
+			{
+				"targets": ["enemy_2124_dyjsfg"],
+				"mods": [
+					{
+						"key": "atk",
+						"value": 2,
+						"mode": "mul"
+					}
+				]
+			}
+		],
+		"floorBuff": {
+			"atk": 1.18,
+			"hp": 1.18
+		}
+	},
+	{
+		"difficulty": 17,
+		"ruleDesc": "领袖敌人攻击力+20％；燃烛时招募及进阶干员减少希望变为1；“醉生”“谋炎”效果增强，“敛傲”“愠怒”攻击力提升",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+21%\\n岁时已至入髓",
+		"effects": [
+			{
+				"targets": ["BOSS"],
+				"mods": [
+					{
+						"key": "atk",
+						"value": 1.2,
+						"mode": "mul"
+					}
+				]
+			},
+			{
+				"targets": ["enemy_2130_dyswrd", "enemy_2131_dyfire"],
+				"mods": [
+					{
+						"key": "atk",
+						"value": 2,
+						"mode": "mul"
+					}
+				]
+			}
+		],
+		"floorBuff": {
+			"atk": 1.21,
+			"hp": 1.21
+		}
+	},
+	{
+		"difficulty": 18,
+		"ruleDesc": "重新投钱会消耗更多的票券；部分战斗中出现额外的敌人；“朔壳”闪避所有非自身阻挡单位的物理和法术伤害",
+		"addDesc": "每进入新的一层，所有敌人攻击力和生命值额外+25%\\n岁时已至入髓",
+		"effects": [
+			{
+				"targets": ["system"],
+				"mods": [
+					{
+						"key": "level_hidden_group_enable",
+						"value": 0.0,
+						"valueStr": "extra_enemy"
+					}
+				]
+			},
+			{
+				"targets": ["enemy_2126_dycyue"],
+				"special": {
+					"dycyue_evasion": {
+						"value": 100
+					}
+				}
+			}
+		],
+		"floorBuff": {
+			"atk": 1.25,
+			"hp": 1.25
+		}
+	}
+]

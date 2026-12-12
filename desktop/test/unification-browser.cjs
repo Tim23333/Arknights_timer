@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {chromium} = require('playwright-core');
-const {fixture, desktop} = require('./harness.cjs');
+const {approveModeSwitch, fixture, desktop} = require('./harness.cjs');
 
 const directory = path.resolve(desktop,'../.cache/frontend-unification/browser');
 const temporary = path.join(directory,'temporary');
@@ -76,6 +76,7 @@ async function openWorkbench(page) {
     await openWorkbench(page);
     await snapshot(page,'1280-100-Chrome-workbench');
     await page.locator('#pet-menu [data-page=garrison]').click();
+    await approveModeSwitch(page, 'garrison');
     await page.locator('#page-garrison.active').waitFor();
     const map = page.locator('#garrison-map-panel');
     if (!await map.evaluate(panel => panel.open)) await map.locator(':scope > summary').click();
@@ -92,6 +93,7 @@ async function openWorkbench(page) {
 
     await openWorkbench(page);
     await page.locator('#pet-menu [data-page=overview]').click();
+    await approveModeSwitch(page, 'overview');
     await openWorkbench(page);
     await page.locator('#pet-menu [data-action=settings]').click();
     await page.locator('#settings-dialog[open]').waitFor();

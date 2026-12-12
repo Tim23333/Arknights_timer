@@ -22,9 +22,11 @@ const sourceInputs = [
   'desktop/src', 'plugins/breeze/src', 'desktop/tsconfig.json', 'desktop/vite.config.mjs',
   'desktop/scripts/build.mjs', 'desktop/scripts/build-integrity.cjs', 'desktop/scripts/dev-proxy.mjs',
   'package.json', 'package-lock.json', 'desktop/package.json', 'plugins/breeze/package.json', 'plugins/breeze/plugin.json',
+  'backend/app/contracts/runtime_storage.json', 'backend/app/storage/registry_generated.py',
+  'tools/generate_storage_contract.py',
 ];
 const outputInputs = ['desktop/dist/main', 'desktop/dist/preload', 'desktop/dist/renderer'];
-const sources = root => fingerprint(root, sourceInputs);
+const sources = root => fingerprint(root,sourceInputs);
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
 async function recordBuild(root, before) {

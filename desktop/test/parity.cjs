@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { fixture, open, quantiles, desktop, python } = require('./harness.cjs');
+const {approveModeSwitch,  fixture, open, quantiles, desktop, python } = require('./harness.cjs');
 const {evaluate} = require('./evaluate-parity.cjs');
 const {normalizeHorizontalScroll} = require('./parity-scroll.cjs');
 const out = path.join(desktop, 'out', 'qa', 'parity');
@@ -196,6 +196,7 @@ async function runHost(name, view, size, scale) {
     await p.getByRole('group', { name: '模式切换' }).waitFor();
     await snap(p, name, view, 'workbench');
     await p.locator('#pet-menu [data-page=garrison]').click();
+    await approveModeSwitch(p, 'garrison');
     await p.locator('#page-garrison.active').waitFor();
     const map = p.locator('#garrison-map-panel');
     if (!await map.evaluate(panel => panel.open)) await map.locator(':scope > summary').click();
@@ -245,6 +246,7 @@ async function runHost(name, view, size, scale) {
     await snap(p, name, view, 'report');
     await wb();
     await p.locator('#pet-menu [data-page=overview]').click();
+    await approveModeSwitch(p, 'overview');
     await wb();
     await p.locator('#pet-menu [data-action=settings]').click();
     await p.locator('#settings-dialog[open]').waitFor();

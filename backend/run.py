@@ -13,7 +13,15 @@ if str(_ROOT.parent) not in sys.path:
 
 if __name__ == "__main__":
     # Spawn children import this entry point without starting another runtime.
-    if "--host-access-helper" in sys.argv:
+    if sys.argv[1:2] == ["--install-maintenance"]:
+        from app.install_maintenance import main as maintain_installation
+
+        sys.exit(maintain_installation(sys.argv[2:]))
+    elif sys.argv[1:] == ["--garrison-scene-worker"]:
+        from app.runtime.garrison_scene_worker import worker_main
+
+        worker_main()
+    elif "--host-access-helper" in sys.argv:
         from app.runtime.host_access import helper_main
 
         helper_main(sys.argv[sys.argv.index("--host-access-helper") + 1 :])

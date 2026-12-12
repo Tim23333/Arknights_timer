@@ -78,7 +78,28 @@ export function reportTable(host, columns, name, {heat = false, rowOpen, cellVal
   };
 }
 
-function renderRainbowText(amount, value, banner = false) {
+function setHopTiming(glyphs, allowPairs = true) {
+  const shuffled = [...glyphs];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  let delay = Math.random() * 450;
+  for (let i = 0; i < shuffled.length;) {
+    const size = allowPairs && shuffled.length > 2 && Math.random() < 0.5 ? 2 : 1;
+    const period = 1900 + Math.random() * 1100;
+    const lift = -(2 + Math.random() * 2);
+    for (const glyph of shuffled.slice(i, i + size)) {
+      glyph.style.setProperty('--hop-delay', `${delay}ms`);
+      glyph.style.setProperty('--hop-period', `${period}ms`);
+      glyph.style.setProperty('--hop-lift', `${lift}px`);
+    }
+    i += size;
+    delay += 180 + Math.random() * 250;
+  }
+}
+
+function renderBossDamage(amount, value) {
   if (amount.textContent === value) return;
   const doc = amount.ownerDocument;
   // Keep the timing of existing places when only their value changes.
@@ -90,35 +111,18 @@ function renderRainbowText(amount, value, banner = false) {
   }
   const digits = [];
   const nodes = Array.from(value, character => {
-    if (!banner && !/\d/.test(character)) return doc.createTextNode(character);
+    if (!/\d/.test(character)) return doc.createTextNode(character);
     const digit = element(doc, 'span');
     digit.className = 'beta-damage-digit';
     const ink = element(doc, 'span', character);
-    ink.className = 'breeze-candy-ink';
+    ink.className = 'beta-rainbow-ink';
     ink.style.setProperty('--ink-offset', String(digits.length));
     digit.append(ink);
     digits.push(digit);
     return digit;
   });
-  // Shuffle places so neighboring digits do not always form a left-to-right wave.
-  for (let i = digits.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [digits[i], digits[j]] = [digits[j], digits[i]];
-  }
-  let delay = Math.random() * 450;
-  for (let i = 0; i < digits.length;) {
-    const size = digits.length > 2 && Math.random() < 0.5 ? 2 : 1;
-    const period = 1900 + Math.random() * 1100;
-    const lift = -(2 + Math.random() * 2);
-    for (const digit of digits.slice(i, i + size)) {
-      digit.style.setProperty('--hop-delay', `${delay}ms`);
-      digit.style.setProperty('--hop-period', `${period}ms`);
-      digit.style.setProperty('--hop-lift', `${lift}px`);
-    }
-    i += size;
-    delay += 180 + Math.random() * 250;
-  }
-  // Each amount and the transition banner have their own flow, independent of the hop and contribution meter.
+  setHopTiming(digits);
+  // Each amount flows independently of its digits' hop and the contribution meter.
   if (!amount.style.getPropertyValue('--ink-period')) {
     const period = 3 + Math.random() * 4;
     amount.style.setProperty('--ink-period', `${period}s`);
@@ -132,7 +136,7 @@ function renderRainbowText(amount, value, banner = false) {
 function createContributionFill(doc) {
   const fill = element(doc, 'span');
   const liquid = element(doc, 'span');
-  liquid.className = 'beta-contribution-liquid';
+  liquid.className = 'beta-contribution-liquid color-flow';
   const wave = createContributionWave();
   const period = wave.height / 8;
   fill.style.setProperty('--wave-height', `${wave.height}px`);
@@ -193,7 +197,7 @@ function drawRoundCell(cell, content) {
     button.dataset.bossSeat = content.bossSeat;
     button.dataset.round = content.round;
     button.setAttribute('aria-label',content.label);
-    renderRainbowText(button.children[1], content.damage);
+    renderBossDamage(button.children[1], content.damage);
     button.children[2].textContent = content.contribution;
     updateContribution(button.children[3], content.percent);
     return;
@@ -383,7 +387,12 @@ function arrangeRoundCells(tr, row, columns) {
       if (!banner) {
         banner = element(tr.ownerDocument, 'strong');
         banner.className = 'beta-hidden-boss-entry';
-        renderRainbowText(banner, hiddenBossLabel, true);
+        const ink = element(tr.ownerDocument, 'span');
+        ink.className = 'beta-rainbow-ink';
+        const glyphs = Array.from(hiddenBossLabel, character => element(tr.ownerDocument, 'span', character));
+        setHopTiming(glyphs, false);
+        ink.append(...glyphs);
+        banner.append(ink);
         cell.replaceChildren(banner);
       }
       cell.title = participants.map(td => columns.find(c => c.key === td.dataset.columnKey).label).join('、') + ' · ' + hiddenBossLabel;
@@ -416,9 +425,9 @@ export function roundMatrixTable(host) {
       if (row.boss && (content.damage != null || content.percent != null || !status)) {
         const damage = content.damage?.toLocaleString('en-US') ?? '—';
         const contribution = '贡献 ' + (content.percent == null ? '—' : content.percent+'%');
-        const label = [row.round+' 回合',player?.label ?? ('第 '+key.slice(4)+' 席'),damage,contribution,status].filter(Boolean).join(' · ');
+        const label = [row.round+' 回合',player?.label ?? ('第 '+key.slice(4)+' 席'),damage,contribution].filter(Boolean).join(' · ');
         return {text:label,content:{bossSeat:key.slice(4),round:row.round,damage,percent:content.percent,
-          contribution:status ? contribution+' · '+status : contribution,label}};
+          contribution,label}};
       }
       if (status && content.items.every(item => item.value === '—')) {
         return {text:status, content:{status}};
@@ -449,20 +458,29 @@ export function roundMatrixTable(host) {
     }
     syncMotion(bounds?.width / zoom, bounds?.height / zoom);
   };
-  const resize = new ResizeObserver(positionFrame);
+  let resize;
+  const observeFrame = () => {
+    resize?.disconnect();
+    resize = undefined;
+    positionFrame();
+    const table = framedRow?.closest('table');
+    if (!table) return;
+    const observer = new host.ownerDocument.defaultView.ResizeObserver(() => {
+      if (observer === resize) positionFrame();
+    });
+    resize = observer;
+    resize.observe(framedRow);
+    resize.observe(table);
+  };
+  host.closest('details.index-note')?.addEventListener('breeze-note-document-changed', observeFrame);
   return (rows, columns, round, reviewRound = null) => {
     currentRound = round;
     draw(rows, columns);
     const row = reviewRound == null ? host.querySelector('.beta-current-round')
       : host.querySelector(`.beta-round-disclosure[data-round="${reviewRound}"]:enabled`)?.closest('tr');
     if (row === framedRow) return;
-    resize.disconnect();
     framedRow = row;
-    positionFrame();
-    if (row) {
-      resize.observe(row);
-      resize.observe(row.closest('table'));
-    }
+    observeFrame();
   };
 }
 

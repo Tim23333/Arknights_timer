@@ -1,15 +1,16 @@
-const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const { chromium, _electron } = require('playwright-core');
 const assert = require('node:assert/strict');
+const {createScratch} = require('./scratch.cjs');
 
 const desktop = path.resolve(__dirname, '..');
 const python = process.env.BREEZE_PYTHON || 'python';
-async function fixture({regressions=false,rendererRoot} = {}) {
-  const child = spawn(python, [path.join(__dirname, 'replay.py'), ...(regressions ? ['--regressions'] : [])], {
+async function fixture({regressions=false,rendererRoot,archive=false,resourcePackage=false} = {}) {
+  const flags = [...(regressions ? ['--regressions'] : []),...(archive ? ['--archive'] : []),
+    ...(resourcePackage ? ['--resource-package'] : [])];
+  const child = spawn(python, [path.join(__dirname, 'replay.py'), ...flags], {
     stdio: ['pipe', 'pipe', 'inherit'],
     env:{...process.env,...(rendererRoot?{BREEZE_UI_ROOT:path.resolve(rendererRoot)}:{})},
   });
@@ -25,7 +26,7 @@ async function fixture({regressions=false,rendererRoot} = {}) {
     assert.ok(!done, 'Replay backend exited');
     return JSON.parse(value);
   };
-  const { url } = await Promise.race([
+  const { url,packagePath } = await Promise.race([
     read(),
     stopped.then((code) => {
       throw new Error('Replay exited before startup: ' + code);
@@ -34,9 +35,15 @@ async function fixture({regressions=false,rendererRoot} = {}) {
   const command = (name) => child.stdin.write(name + '\n');
   return {
     url,
+    pid:child.pid,
+    packagePath,
     command,
     counts: async () => {
       command('counts');
+      return read();
+    },
+    soakStats: async () => {
+      command('soak-stats');
       return read();
     },
     close: async () => {
@@ -46,25 +53,20 @@ async function fixture({regressions=false,rendererRoot} = {}) {
     }
   };
 }
-async function removeTestProfile(profile) {
-  const directory = path.resolve(profile);
-  assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
-  assert.ok(path.basename(directory).startsWith('breeze-parity-'));
-  await fs.rm(directory, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 150
-  });
-}
-
 async function open(name, service, size, scale) {
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'breeze-parity-'));
+  const {directory:profile,remove} = await createScratch('parity-');
   const flags = [
     '--user-data-dir=' + profile,
     '--force-device-scale-factor=' + scale
   ];
   let browser, p;
+  async function close() {
+    try {
+      await browser?.close();
+    } finally {
+      await remove();
+    }
+  }
   try {
     if (name === 'Electron') {
       browser = await _electron.launch({
@@ -80,7 +82,7 @@ async function open(name, service, size, scale) {
     } else {
       browser = await chromium.launchPersistentContext(profile, {
         channel: 'chrome',
-        headless: false,
+        headless: name === 'HeadlessChrome',
         args: flags.slice(1),
         deviceScaleFactor: scale,
         viewport: size
@@ -152,14 +154,14 @@ async function open(name, service, size, scale) {
     return {
       p,
       browser,
-      close: async () => {
-        await browser.close();
-        await removeTestProfile(profile);
-      }
+      close,
     };
   } catch (error) {
-    if (browser) await browser.close();
-    await removeTestProfile(profile);
+    try {
+      await close();
+    } catch (cleanupError) {
+      throw new AggregateError([error,cleanupError], 'Browser launch and scratch cleanup both failed');
+    }
     throw error;
   }
 }
@@ -177,4 +179,12 @@ function quantiles(values) {
     max: q(1)
   };
 }
-module.exports = { fixture, open, quantiles, desktop, python };
+async function approveModeSwitch(page, mode) {
+  const target = page.locator(`#page-${mode}.active`);
+  const confirmation = page.locator('dialog[data-breeze-prompt] .tl-confirm');
+  await target.or(confirmation).first().waitFor();
+  if (await confirmation.isVisible()) await confirmation.click();
+  await target.waitFor();
+}
+
+module.exports = { fixture, open, quantiles, desktop, python, approveModeSwitch };

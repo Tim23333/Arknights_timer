@@ -49,7 +49,8 @@ test('offline host errors use the readable session schema and preserve order', a
   assert.deepEqual(records.map(row => row.seq), [1,2]);
   assert.deepEqual(records.map(row => row.ctx.action), ['start','exit']);
   const record = records[0];
-  assert.deepEqual(Object.keys(record), ['ts','lvl','sev','seq','evt','code','dom','sid','th','msg','ctx','exc']);
+  assert.deepEqual(Object.keys(record), ['ts','lvl','sev','seq','evt','code','dom','scope','sid','th','msg','ctx','exc']);
+  assert.equal(record.scope, 'global');
   assert.equal(file, 'session_' + record.sid + '.jsonl');
   assert.equal(record.code, 'UI.DESKTOP_BACKEND_FAILED');
   assert.equal(Object.hasOwn(records[1].ctx, 'systemCode'), false);
@@ -57,6 +58,27 @@ test('offline host errors use the readable session schema and preserve order', a
   assert.equal(record.sev, 17);
   assert.ok(record.exc.stack);
   assert.doesNotMatch(JSON.stringify(records), /private detail|sensitive data|private account|local folder/);
+});
+
+test('concurrent reports coalesce by host action and allow the next attempt', async t => {
+  const server = http.createServer((_req, res) => {
+    deliveries++;
+    res.writeHead(200, {'Content-Type':'application/json'});
+    res.end('{"ok":true}');
+  });
+  t.after(() => server.close());
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let deliveries = 0;
+  const reporter = new HostDiagnostics(() => assert.fail('should use backend'));
+  reporter.origin = 'http://127.0.0.1:' + server.address().port;
+  for (let index = 0; index < 100; index++) {
+    void reporter.report('renderer-reload', new Error('failed'));
+  }
+  void reporter.report('verify', new Error('failed'));
+  await reporter.flush();
+  assert.equal(deliveries, 2);
+  await reporter.report('renderer-reload', new Error('failed again'));
+  assert.equal(deliveries, 3);
 });
 
 test('a rejected backend event falls back locally, repeated automatic recovery is deduplicated', async t => {

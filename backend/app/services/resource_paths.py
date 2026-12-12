@@ -44,10 +44,11 @@ def plugin_resources_root(plugin: str) -> Path:
     return root / plugin / "resources"
 
 
-def shop_catalog() -> dict:
+def shop_catalog(snapshot=None) -> dict:
     """Game mapping metadata is separate from image bytes and plugin resources."""
     try:
-        path = catalog_path('garrison_shop_images')
+        path = (snapshot.game_file('catalogs/garrison_shop_images.json') if snapshot
+                else catalog_path('garrison_shop_images'))
         if path is None:
             raise FileNotFoundError('garrison_shop_images')
         value = json.loads(path.read_text(encoding="utf-8"))["shopCatalog"]
@@ -58,14 +59,19 @@ def shop_catalog() -> dict:
         raise StorageError("STORAGE.READ_FAILED", "内置商店映射不可读") from error
 
 
-def garrison_display_catalog() -> dict:
-    shop = shop_catalog()
-    operations = load_catalog('garrison_operations')
-    characters = load_catalog('characters')
+def garrison_display_catalog(snapshot=None) -> dict:
+    key = garrison_catalog_key()
+    # Live season/identity belongs to the runtime and cannot follow an offline asset selection.
+    if snapshot and not (key and key.split('/', 1)[0] == snapshot.manifest['game']['resVersion']):
+        snapshot = None
+    shop = shop_catalog(snapshot)
+    catalog = snapshot.game_catalog if snapshot else load_catalog
+    operations = catalog('garrison_operations')
+    characters = catalog('characters')
     if not operations or not characters or (shop['activity'], shop['modes']) != (
             operations['activity'], operations['modes']):
         raise StorageError('STORAGE.READ_FAILED', '卫戍显示目录不完整')
-    return {**shop, 'key': garrison_catalog_key(), 'operations': operations,
+    return {**shop, 'key': key, 'operations': operations,
             'operators': {key: row['name'] for key, row in characters.items() if key.startswith('char_')}}
 
 

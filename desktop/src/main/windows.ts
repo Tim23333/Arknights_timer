@@ -2,8 +2,11 @@ import { app, BrowserWindow, dialog, ipcMain, session, shell, globalShortcut, Me
 import path = require('node:path');
 import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import { registerDataTools } from './dataTools';
+import {bindGarrisonDownloads,isGarrisonDownload} from './garrisonDownload';
 import type {HostDiagnostics} from './diagnostics';
 import type {Connection} from './backend';
+import {installWorkspaceClosing} from './workspaceClosing';
+import {createFloatingNotes} from './floatingNotes';
 
 type Page = 'workbench' | 'logs' | 'tool' | 'mini' | 'enemyMini' | 'addressing';
 const routes: Record<Page, string> = {workbench: '/', logs: '/logs.html', tool: '/timeline-tool/',
@@ -24,8 +27,11 @@ function pageAt(url: URL | null, origin: string): Page | undefined {
 
 export function createWindows(origin: string, onMainClosed: () => void, data: import('./dataDirectory').DataDirectory, diagnostics: HostDiagnostics, connection?:Connection) {
   const windows = new Map<Page, BrowserWindow>();
+  const floatingNotes = createFloatingNotes(origin, () => windows.get('workbench'), diagnostics,
+    path.join(data.current,'config'));
+  let prepareWorkspaceClose:(() => Promise<boolean>)|undefined;
   const trusted = (contents: WebContents | null) =>
-    !!contents && [...windows.values()].some(w => !w.isDestroyed() && w.webContents === contents);
+    !!contents && (floatingNotes.owns(contents) || [...windows.values()].some(w => !w.isDestroyed() && w.webContents === contents));
   registerDataTools(origin, () => windows.get('workbench'), data, diagnostics);
   const ses = session.defaultSession;
   // Keep the display name localized while HTTP product tokens remain ASCII.
@@ -39,8 +45,47 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
   let enemyTray: Tray | undefined;
   let enemyShortcutAvailable = false;
   const settingsFile = path.join(data.current, 'config/enemy-mini-window.json');
+  const zoomFile = path.join(data.current, 'config/workbench-zoom.json');
+  const validZoom = (value:unknown): value is number => typeof value === 'number' &&
+    Number.isInteger(value) && value >= 75 && value <= 150 && value % 5 === 0;
+  let workbenchPercent = 100;
+  let zoomWrite = Promise.resolve();
+  const zoomReady = readFile(zoomFile,'utf8').then(raw => {
+    const {percent} = JSON.parse(raw);
+    if (!validZoom(percent)) throw new Error('前端元素缩放配置无效');
+    workbenchPercent = percent;
+  }).catch((error:NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') void diagnostics.report('workbench-zoom',error);
+  });
   let settingsWrite = Promise.resolve();
   let disposed = false, disposePromise:Promise<void>|undefined;
+  ipcMain.handle('breeze:workbench-zoom', async (event, percent:unknown) => {
+    const win = windows.get('workbench');
+    const url = URL.parse(event.senderFrame?.url ?? '');
+    if (disposed || !win || win.isDestroyed() || event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame || url?.origin !== origin ||
+        !['/', '/index.html'].includes(url.pathname) || pageAt(url,origin) !== 'workbench') {
+      throw new Error('请从主窗口调整前端元素缩放比');
+    }
+    if (percent !== undefined && !validZoom(percent)) throw new Error('前端元素缩放比超出范围');
+    await zoomReady;
+    if (disposed || win.isDestroyed()) throw new Error('主窗口正在关闭');
+    if (!validZoom(percent)) {
+      win.webContents.setZoomFactor(workbenchPercent / 100);
+      return workbenchPercent;
+    }
+    const write = zoomWrite.then(async () => {
+      if (percent === workbenchPercent) return;
+      await mkdir(path.dirname(zoomFile),{recursive:true});
+      await writeFile(zoomFile + '.tmp',JSON.stringify({percent}));
+      await rename(zoomFile + '.tmp',zoomFile);
+      workbenchPercent = percent;
+      if (!win.isDestroyed()) win.webContents.setZoomFactor(percent / 100);
+    });
+    zoomWrite = write.catch(error => { void diagnostics.report('workbench-zoom',error); });
+    await write;
+    return percent;
+  });
   const settingsReady = readFile(settingsFile, 'utf8').then(raw => {
     const saved = JSON.parse(raw) as {locked?:boolean; opacity?:number};
     enemyLocked = saved.locked === true;
@@ -186,10 +231,21 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
     answer(trusted(contents) && details.isMainFrame &&
       URL.parse(details.requestingUrl)?.origin === origin && allowed.has(permission));
   });
+  const garrisonDownloads = bindGarrisonDownloads(ses,origin);
+  ipcMain.handle('breeze:garrison-export', (event, route:unknown) => {
+    const win = windows.get('workbench');
+    if (disposed || !win || win.isDestroyed() || event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame || pageAt(URL.parse(event.senderFrame.url), origin) !== 'workbench') {
+      throw new Error('请从工作台导出卫戍战报。');
+    }
+    return garrisonDownloads.start(event.sender,route);
+  });
   ses.on('will-download', (event, item, contents) => {
     const target = URL.parse(item.getURL());
+    const garrisonExport = target && isGarrisonDownload(target);
     if (!trusted(contents) || !target || target.origin !== origin ||
-        !(target.protocol === 'blob:' || target.pathname === '/api/logs/download')) {
+        !(target.protocol === 'blob:' || target.pathname === '/api/logs/download' || garrisonExport) ||
+        (garrisonExport && !garrisonDownloads.observe(item,contents))) {
       event.preventDefault();
       return;
     }
@@ -220,10 +276,13 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
       } as const : {}),
       webPreferences: {
         sandbox: true, nodeIntegration: false, contextIsolation: true, webSecurity: true,
+      ...(page === 'workbench' ? {zoomMode:'isolated'} : {}),
       ...(['workbench', 'enemyMini'].includes(page) ? {preload: path.join(__dirname, '../preload/index.js')} : {}),
       },
     });
     windows.set(page, win);
+    if (page === 'workbench') prepareWorkspaceClose = installWorkspaceClosing(win,origin,
+      error => {void diagnostics.report('shutdown',error);});
     if (page === 'enemyMini') {
       enemyShortcutAvailable = false;
       win.on('move', () => configureEnemyInput());
@@ -271,6 +330,7 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
     });
     wc.setWindowOpenHandler(details => {
       if (disposed) return {action:'deny'};
+      if (page === 'workbench' && floatingNotes.matches(details.url)) return floatingNotes.allow(details.url);
       const target = URL.parse(details.url);
       if (!target) return {action: 'deny'};
       const local = pageAt(target, origin);
@@ -281,6 +341,12 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
       }
       return {action: 'deny'};
     });
+    if (page === 'workbench') {
+      wc.on('did-create-window', (child, details) => floatingNotes.attach(child, details.url));
+      wc.on('did-start-navigation', details => {
+        if (details.isMainFrame && !details.isSameDocument) floatingNotes.closeAll();
+      });
+    }
     wc.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown' || input.alt || input.isComposing) return;
       const command = input.control || input.meta;
@@ -354,17 +420,18 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
       dialog.showErrorBox('桌面窗口打开失败', '请关闭后重新打开工具包。');
     }
   }
-  return {openMain: () => open('workbench'), dispose:() => {
+  return {openMain: () => open('workbench'), prepareWorkspaceClose:() => prepareWorkspaceClose?.() ?? Promise.resolve(true), dispose:() => {
     if (disposePromise) return disposePromise;
     disposed = true;
     disposePromise = Promise.resolve().then(async () => {
-      for (const release of [() => configureEnemyInput(false), () => stopMiniInput?.(),
+      for (const release of [() => configureEnemyInput(false), () => stopMiniInput?.(), () => garrisonDownloads.dispose(),
         () => globalShortcut.unregister('Alt+K'), () => {enemyTray?.destroy();enemyTray=undefined;}]) {
         try {release();} catch (error) {void diagnostics.report('mini',error);}
       }
       // Alt+K and tray callbacks do not await their writes. Quitting must drain
       // the existing queue before the attached/owned backend is stopped.
-      await settingsWrite;
+      ipcMain.removeHandler('breeze:workbench-zoom');
+      await Promise.all([settingsWrite, zoomWrite, floatingNotes.dispose()]);
     });
     return disposePromise;
   }};

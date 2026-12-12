@@ -45,7 +45,7 @@ def test_packaged_sidecar_uses_outer_directory(tmp_path, monkeypatch):
     bundle.mkdir()
     (bundle / "manifest.json").write_text("{}", encoding="utf-8")
     assert storage_paths.data_root() == tmp_path / "data"
-    assert Path(custom_options.default_path()).parent == tmp_path
+    assert Path(custom_options.default_path()).parent == tmp_path / "data" / "config"
     assert game_data.bundle_root() == bundle
     monkeypatch.delenv("BREEZE_PORTABLE_ROOT")
     assert storage_paths.data_root() == exe.parent / "data"

@@ -205,6 +205,42 @@ def _pyinstaller_env() -> dict:
     return env
 
 
+def _complete_windows_onedir_dependencies(internal: Path) -> None:
+    """Recover imports from the active Conda prefix without staging its ICU DLLs."""
+    library = Path(sys.base_prefix) / 'Library' / 'bin'
+    if os.name != 'nt' or not library.is_dir() or not (Path(sys.base_prefix) / 'conda-meta').is_dir():
+        return
+
+    import pefile  # Provided by PyInstaller on Windows.
+
+    windows = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32'
+    binaries = [file for file in internal.rglob('*') if file.suffix.lower() in {'.dll', '.pyd'} and file.is_file()]
+    present = {file.name.lower() for file in binaries} | {file.name.lower() for file in windows.glob('*.dll')}
+    candidates = {file.name.lower(): file for file in library.glob('*.dll')
+                  if file.name.lower() not in {'icuuc.dll', 'icuin.dll', 'icudt.dll'}}
+    added = []
+    import_table = pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT']
+    delay_table = pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT']
+    while binaries:
+        file = binaries.pop()
+        with pefile.PE(str(file), fast_load=True) as image:
+            image.parse_data_directories(directories=[import_table, delay_table])
+            imports = (*getattr(image, 'DIRECTORY_ENTRY_IMPORT', ()),
+                       *getattr(image, 'DIRECTORY_ENTRY_DELAY_IMPORT', ()))
+            for entry in imports:
+                name = entry.dll.decode('ascii').lower()
+                if name in present or name not in candidates:
+                    continue
+                source = candidates[name]
+                target = internal / source.name
+                shutil.copy2(source, target)
+                binaries.append(target)
+                present.add(name)
+                added.append(source.name)
+    if added:
+        print('[INFO] 已补齐冻结后台的 Conda 原生依赖: ' + ', '.join(sorted(added)))
+
+
 def _frontend_version(repo_root: Path) -> str:
     from app.version import VERSION
     return VERSION.removeprefix("v")
@@ -312,7 +348,8 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
         if entry_path.name in {'capture_lab', 'performance', 'webui_assets', '__pycache__'}:
             continue
         if entry_path.name.startswith('test_') or entry_path.name in {
-            'extract_legacy_builtin.py', 'verify_builtin_resources.py'}:
+            'build_deployment_pack.py', 'build_tomimi_pack.py', 'extract_legacy_builtin.py',
+            'verify_builtin_resources.py'}:
             continue
         if entry_path.name == 'garrison_engine':
             garrison_engine = _build_garrison_engine(backend_dir, tools_dir)
@@ -345,9 +382,10 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
     if data_dir.is_dir():
         cmd.extend(["--add-data", _add_data_arg(data_dir, "backend/data")])
     # Immutable provider/consumer contract; exclude Python tests and fixtures.
-    contract_file = backend_dir / 'app' / 'contracts' / 'stage_global.schema.json'
-    if contract_file.is_file():
-        cmd.extend(['--add-data', _add_data_arg(contract_file, 'backend/app/contracts')])
+    for filename in ('stage_global.schema.json', 'garrison_evidence.schema.json', 'runtime_storage.json'):
+        contract_file = backend_dir / 'app' / 'contracts' / filename
+        if contract_file.is_file():
+            cmd.extend(['--add-data', _add_data_arg(contract_file, 'backend/app/contracts')])
     # Include the replaceable runtime data bundle without the large reference dumps.
     bundle_dir = repo_root / 'game_data'
     if (bundle_dir / 'manifest.json').is_file():
@@ -404,6 +442,8 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
         return proc.returncode
 
     out = backend_dir / "dist" / (f"{args.name}.exe" if not args.onedir else args.name)
+    if args.onedir:
+        _complete_windows_onedir_dependencies(out / '_internal')
     print(f"[OK] 主程序打包完成: {out}")
     return 0
 
@@ -445,6 +485,10 @@ def main() -> int:
     if not tools_dir.is_dir():
         print(f"[ERROR] 未找到 tools 目录: {tools_dir}")
         return 1
+    contract_check = subprocess.run([sys.executable, str(tools_dir / 'generate_storage_contract.py'), '--check'],
+                                    cwd=repo_root)
+    if contract_check.returncode:
+        return contract_check.returncode
 
     # 可选清理旧目录 (失败多因 exe 正在运行/被占用, 直接报错而不是静默带病打包)
     if not args.no_clean:

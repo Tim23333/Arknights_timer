@@ -59,24 +59,20 @@ def _endpoint(address: tuple) -> Endpoint:
     return Endpoint(canonical_address(address[0].partition('%')[0]), address[1])
 
 
-def _owned_connections(connections: list, pid: int, pc_only: bool,
-                       established_only: bool) -> tuple[frozenset[Flow], bool]:
+def _owned_connections(connections: list, pid: int, pc: bool) -> tuple[frozenset[Flow], bool]:
     # IPv6 link-local scopes disappear in an IP packet. Two owners with identical
     # canonical tuples on different interfaces cannot be separated by that packet.
     owners = {}
     conflicts = set()
-    established = set()
     for conn in connections:
         if (conn.pid != pid or conn.type != socket.SOCK_STREAM or not conn.laddr or not conn.raddr
                 or conn.status not in _LIVE_STATES
-                or (not pc_only and conn.raddr[1] not in _GAME_PORTS)):
+                or (not pc and conn.raddr[1] not in _GAME_PORTS)):
             continue
         flow = Flow(_endpoint(conn.laddr), _endpoint(conn.raddr))
         raw_pair = (tuple(conn.laddr), tuple(conn.raddr))
         if owners.setdefault(flow, raw_pair) != raw_pair:
             conflicts.add(flow)
-        if established_only and conn.status == psutil.CONN_ESTABLISHED:
-            established.add(flow)
     local_ports = {flow.local.port for flow in owners}
     for conn in connections:
         if (conn.pid != pid and conn.laddr and conn.raddr and conn.laddr[1] in local_ports
@@ -86,15 +82,14 @@ def _owned_connections(connections: list, pid: int, pc_only: bool,
                 conflicts.add(key)
     # A loopback connection with both ends owned by this process has no unique uplink.
     conflicts.update(flow for flow in owners if Flow(flow.remote, flow.local) in owners)
-    eligible = established if established_only else owners.keys()
-    return frozenset(eligible - conflicts), bool(eligible & conflicts)
+    return frozenset(owners.keys() - conflicts), bool(owners.keys() & conflicts)
 
 
-def _matching_processes(pc_only: bool) -> list[psutil.Process]:
-    if not pc_only or not psutil.WINDOWS:
-        names = {_PC_EXECUTABLE} if pc_only else _EMULATORS
+def _matching_processes(pc: bool) -> list[psutil.Process]:
+    if not pc or not psutil.WINDOWS:
+        names = {_PC_EXECUTABLE} if pc else _EMULATORS
         return [process for process in psutil.process_iter(['name'])
-                if (process.info['name'] or '').casefold() in names and (not pc_only or process.is_running())]
+                if (process.info['name'] or '').casefold() in names and (not pc or process.is_running())]
     # On Windows process_iter may retain a previous occupant's cached name after PID reuse.
     # One OS snapshot finds all candidate names without opening every process.
     snapshot = _list_processes_toolhelp()
@@ -113,10 +108,10 @@ def _matching_processes(pc_only: bool) -> list[psutil.Process]:
     return matches
 
 
-def discover_target(pc_only: bool, *, established_only: bool = False) -> Target:
+def discover_target(pc: bool) -> Target:
     step = 'process_snapshot'
     try:
-        matches = _matching_processes(pc_only)
+        matches = _matching_processes(pc)
         if not matches:
             return Target('waiting_game')
         if len(matches) != 1:
@@ -125,8 +120,7 @@ def discover_target(pc_only: bool, *, established_only: bool = False) -> Target:
         step = 'process_birth'
         birth = process.create_time()
         step = 'socket_table'
-        flows, conflicting = _owned_connections(psutil.net_connections(kind='tcp'), process.pid,
-                                                pc_only, established_only)
+        flows, conflicting = _owned_connections(psutil.net_connections(kind='tcp'), process.pid, pc)
         step = 'owner_recheck'
         if not process.is_running():
             return Target('waiting_game')
@@ -138,11 +132,6 @@ def discover_target(pc_only: bool, *, established_only: bool = False) -> Target:
     except (psutil.Error, OSError, ValueError) as exc:
         # Avoid exception text, which can include usernames, paths or addresses.
         return Target('discovery_unavailable', discovery_error=f'{step}.{type(exc).__name__}')
-
-
-def detect_pc_status() -> str:
-    """Verify an established socket owned by the PC game without touching Npcap."""
-    return discover_target(True, established_only=True).state
 
 
 class _RecentCopies:
@@ -259,10 +248,11 @@ class _Adapters:
 
 
 class HostSource:
-    def __init__(self, pc_only: bool, *, discover: Callable[[bool], Target] = discover_target,
+    def __init__(self, pc: bool, *, discover: Callable[[bool], Target] = discover_target,
                  pcap_factory: Callable[[], Npcap] = Npcap, clock: Callable[[], float] = monotonic):
-        self.pc_only, self.discover = pc_only, discover
+        self._pc, self.discover = pc, discover
         self.pcap_factory, self.clock = pcap_factory, clock
+        self.verified_owner = None
 
     def run(self, stop: Event, on_segment: Callable[[Flow, Segment, float], None],
             on_status: Callable[[str], None], on_loss: Callable[[], None], *,
@@ -278,7 +268,7 @@ class HostSource:
             if on_source_loss is None:
                 on_loss()
             else:
-                if event.preserve_transport and not self.pc_only:
+                if event.preserve_transport and not self._pc:
                     event = replace(event, preserve_transport=False)
                 return on_source_loss(event)
 
@@ -312,6 +302,7 @@ class HostSource:
 
     def _capture(self, stop, adapters, on_segment, status, on_loss, on_tick, on_flow_closed, refresh,
                  on_buffer_release=None):
+        self.verified_owner = None
         target = Target('waiting_game')
         by_tuple = {}
         copies = _RecentCopies()
@@ -360,7 +351,8 @@ class HostSource:
                 discard_held('ownership_discovery_timeout')
                 target = Target('discovery_unavailable')
                 ownership_paused_at = None
-            if self.pc_only and candidate.state == 'discovery_unavailable' and target.owner:
+            if self._pc and candidate.state == 'discovery_unavailable' and target.owner:
+                self.verified_owner = None
                 if ownership_paused_at is None:
                     ownership_paused_at = now
                     by_tuple = {}
@@ -428,6 +420,7 @@ class HostSource:
                     by_tuple[(flow.local, flow.remote)] = flow
                     by_tuple[(flow.remote, flow.local)] = flow
             target = candidate
+            self.verified_owner = target.owner if target.flows else None
 
         while not stop.is_set():
             if refresh is not None and refresh.is_set():
@@ -439,7 +432,7 @@ class HostSource:
             if on_tick is not None:
                 on_tick(now)
             if now >= next_scan:
-                update(self.discover(self.pc_only))
+                update(self.discover(self._pc))
                 next_scan = self.clock() + (_OWNERSHIP_RETRY if ownership_paused_at is not None else _POLL)
             if ownership_paused_at is not None:
                 status('discovery_unavailable')
@@ -469,17 +462,17 @@ class HostSource:
                 flow = by_tuple.get(endpoints)
                 if flow is None and now >= urgent_scan and (
                         packet.src.port in _GAME_PORTS or packet.dst.port in _GAME_PORTS
-                        or (self.pc_only and packet.syn)):
+                        or (self._pc and packet.syn)):
                     # A new battle socket can send its opening message before the next poll.
                     # Check OS ownership before passing even the first byte to the decoder.
-                    if self.pc_only and selected and adapters.generation == verified_generation:
+                    if self._pc and selected and adapters.generation == verified_generation:
                         # These packets already matched the verified table before this
                         # new socket appeared. Its probe must not erase their first FULL.
                         deliver(selected, now)
                         selected.clear()
                     urgent_scan = now + .05
                     previous = target
-                    update(self.discover(self.pc_only))
+                    update(self.discover(self._pc))
                     if target.owner != previous.owner or ownership_paused_at is not None:
                         hold_selected(selected)
                         selected.clear()
@@ -493,7 +486,7 @@ class HostSource:
                     selected.append((observed.micros, name, flow, packet, adapters.generation))
             # A contributor loss can occur while draining handles. Verify the owner and
             # socket table again before offering any post-loss bytes to the retained stream.
-            if self.pc_only and adapters.generation != verified_generation:
+            if self._pc and adapters.generation != verified_generation:
                 verified_generation = adapters.generation
                 previous_owner = target.owner
                 update(self.discover(True))

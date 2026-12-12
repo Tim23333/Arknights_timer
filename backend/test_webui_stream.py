@@ -19,6 +19,15 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(packet['data']['fixedFrame'], 99)
         self.assertEqual(stream.read_after({'clock': packets[0][0]}, timeout=0), [])
 
+    def test_capacity_controls_are_bounded_by_the_same_topic_slots(self):
+        stream = LatestStream(packet_limit=256, stream_limit=256, topic_limit=1)
+        for index in range(50):
+            self.assertFalse(stream.publish('😀' * 62 + str(index), 'x' * 1024))
+        packet, = stream.read_after({}, timeout=0)
+        self.assertIsNone(json.loads(packet[2])['data'])
+        self.assertLessEqual(stream.stats()['retainedBytes'], 1024)
+        self.assertEqual(stream.stats()['rejectedPackets'], 50)
+
     def test_unchanged_values_do_not_send_and_close_wakes_readers(self):
         stream = LatestStream()
         stream.publish('enemies', {'items': []})

@@ -22,7 +22,7 @@ test('operations replay uses real HTTP, separates source units, and catches up a
       await page.locator('[data-settings-view="metrics"]').click();
       return {page,requests};
     };
-    const engines = {general_enabled:true,garrison_enabled:true,garrison_pc_only:true,protocol_tool:'safe',protocol_status:'capturing'};
+    const engines = {source:'pc',general_enabled:true,garrison_enabled:true,protocol_tool:'safe',protocol_status:'capturing'};
     const first = {segmentId:'battle', mode:'running',effectiveHz:2/3,seconds:3,measuredAt:90,lastNewAt:89,
       rounds:6,duplicateFrames:2,newFrames:2,failedRounds:1,recoveredRounds:1};
     const zero = {...first,effectiveHz:0,newFrames:0,duplicateFrames:6,measuredAt:100,segmentId:'rebound'};
@@ -106,7 +106,7 @@ test('operations replay uses real HTTP, separates source units, and catches up a
     await page.locator('#operations-fetch-error').waitFor({state:'hidden'});
     assert.deepEqual(diagnostics.map(d => d.event),['ui.request_failed']);
     const device = {segmentId:'device',mode:'combat',seconds:3,measuredAt:104,effectiveHz:4,newFrames:12};
-    publish(3,104,{...newer,device:[device]},{...engines,garrison_pc_only:false,protocol_tool:'auto'});
+    publish(3,104,{...newer,device:[device]},{...engines,source:'emulator',protocol_tool:'auto'});
     await page.locator('#operations-sources').getByText('4 帧/秒',{exact:true}).waitFor();
     assert.match(await legend.innerText(), /卫戍设备/);
     assert.doesNotMatch(await legend.innerText(), /条\/秒/);

@@ -43,6 +43,107 @@ class StoreResumeTests(unittest.TestCase):
         self.store.save(report('cccccccccccccccccccccccccccccccc'), finished=False)
         self.assertIsNone(self.store.find_resumable('act3autochess_m02', 7))
 
+    def test_malformed_continuations_do_not_hide_readable_reports(self):
+        sessions = ['a' * 32, 'b' * 32]
+        for session, links in zip(sessions, (None, [None, {}, 'invalid', sessions[1]])):
+            value = report(session)
+            value['capture'].update(source='host_protocol', continuedSessions=links)
+            self.store.save(value, finished=False)
+            actual = self.store.read(session)
+            self.assertEqual(actual['capture']['continuedSessions'], [])
+            self.assertEqual(actual['rounds'], value['rounds'])
+        self.assertEqual({row['id'] for row in self.store.recent()}, set(sessions))
+
+    def test_guest_resume_ignores_newer_host_checkpoints_and_settlements(self):
+        import os
+        guest = report('a' * 32)
+        guest['capture'].update(source='timeline_memory', self=1)
+        host = report('b' * 32)
+        host['capture'].update(source='host_protocol', target='pc', self=1)
+        self.store.save(guest, finished=False)
+        with self.store.archive.transaction(write=True) as db:
+            db.execute('UPDATE reports SET saved_ns=? WHERE session=?', (1000 * 10**9, guest['captureSessionId']))
+        for finished in (False, True):
+            with self.subTest(finished=finished):
+                self.store.save(host, finished=finished)
+                for seat in (None, 1):
+                    found = self.store.find_resumable(guest['capture']['stageId'], 7, seat=seat)
+                    self.assertEqual(found and found['captureSessionId'], guest['captureSessionId'])
+
+    def test_late_host_segment_cannot_reopen_or_replace_its_joined_report(self):
+        import os
+        earlier, middle, current = 'a' * 32, 'c' * 32, 'b' * 32
+        identity = ('coop', 'act3autochess_m01', 7, 1)
+        for finished in (False, True):
+            with self.subTest(finished=finished):
+                joined, checkpoint, old = report(current), report(middle), report(earlier)
+                for entry in (joined, checkpoint, old):
+                    entry['capture'].update(source='host_protocol', target='pc', modeId='coop', self=1)
+                checkpoint['capture'].update(round=7, continuedSessions=[earlier])
+                joined['capture'].update(round=10, continuedSessions=[middle])
+                self.store.save(joined, finished=finished)
+                self.store.save(checkpoint, finished=False)
+                self.store.save(old, finished=False)
+                for session, modified in ((middle, 999), (current, 1000), (earlier, 1001)):
+                    with self.store.archive.transaction(write=True) as db:
+                        db.execute('UPDATE reports SET saved_ns=? WHERE session=?', (modified * 10**9, session))
+                restored = self.store.host_history(identity, {1: '甲'}, 10)
+                self.assertEqual(restored and restored['captureSessionId'], None if finished else current)
+                self.assertIsNone(self.store.host_history(identity, {1: '甲'}, 5))
+
+    def test_unknown_host_checkpoint_round_cannot_restore_or_crash_the_route(self):
+        entry = report('c' * 32)
+        entry['capture'].update(source='host_protocol', target='pc', modeId='coop', self=1, round=None)
+        self.store.save(entry, finished=False)
+        self.assertIsNone(self.store.host_history(('coop', entry['capture']['stageId'], 7, 1), {1: '甲'}, 5))
+
+    def test_resume_loads_one_revision_when_a_checkpoint_is_finalized_during_lookup(self):
+        from unittest.mock import patch
+        for source in ('timeline_memory', 'host_protocol'):
+            with self.subTest(source=source):
+                entry = report(('a' if source == 'timeline_memory' else 'b') * 32)
+                cap = entry['capture']
+                cap.update(source=source, self=1, modeId='coop')
+                if source == 'host_protocol':
+                    cap['target'] = 'pc'
+                self.store.save(entry, finished=False)
+                header, attempted = Event(), Event()
+                read = self.store.read
+
+                def finalize():
+                    if not header.wait(3):
+                        return
+                    if self.store._disk_lock.acquire(blocking=False):
+                        try:
+                            self.store.save(entry, finished=True)
+                        finally:
+                            self.store._disk_lock.release()
+                            attempted.set()
+                    else:
+                        attempted.set()
+                        self.store.save(entry, finished=True)
+
+                def read_and_signal(session, **kwargs):
+                    value = read(session, **kwargs)
+                    if session == entry['captureSessionId'] and kwargs.get('include_shop') is False and not header.is_set():
+                        header.set()
+                        self.assertTrue(attempted.wait(3))
+                    return value
+
+                worker = Thread(target=finalize)
+                worker.start()
+                try:
+                    with patch.object(self.store, 'read', read_and_signal):
+                        if source == 'host_protocol':
+                            found = self.store.host_history(('coop', cap['stageId'], 7, 1), {1: '甲'}, 5)
+                        else:
+                            found = self.store.find_resumable(cap['stageId'], 7, seat=1)
+                    self.assertFalse(found['archive']['finished'])
+                finally:
+                    header.set()
+                    worker.join(3)
+                self.assertTrue(read(entry['captureSessionId'])['archive']['finished'])
+
     def test_coop_seats_keep_separate_reports_but_count_as_one_match(self):
         from unittest.mock import patch
         stage = 'act3autochess_m01'
@@ -51,12 +152,12 @@ class StoreResumeTests(unittest.TestCase):
                 entry = report(char * 32)
                 entry['capture']['self'] = seat
                 self.store.save(entry, finished=False)
-            self.assertEqual({p.stem for p in self.root.glob('*.json')}, {'b' * 32, 'c' * 32})
+            self.assertEqual({row['session'] for row in self.store.archive.catalog()}, {'b' * 32, 'c' * 32})
             for seat, char in [(1, 'c'), (2, 'b')]:
                 self.assertEqual(self.store.find_resumable(stage, 7, seat=seat)['captureSessionId'], char * 32)
             self.assertIsNone(self.store.find_resumable(stage, 7, seat=3))
             self.store.save(report('d' * 32, seed=8), finished=False)
-            self.assertEqual([p.stem for p in self.root.glob('*.json')], ['d' * 32])
+            self.assertEqual([row['session'] for row in self.store.archive.catalog()], ['d' * 32])
 
     def test_corrupt_archive_is_distinct_from_a_missing_report(self):
         from backend.app.errors import StorageError
@@ -76,7 +177,7 @@ class StoreResumeTests(unittest.TestCase):
     def test_archive_worker_records_write_failure_once(self):
         from unittest.mock import patch
         writer = ArchiveWriter(self.store)
-        with patch('backend.app.services.garrison_report_store.os.replace', side_effect=OSError('full')):
+        with patch.object(self.store.archive, '_before_commit', side_effect=OSError('full')):
             with self.assertLogs('backend.app.services') as logs:
                 writer.submit(report('8' * 32), False, 1)
                 writer.flush()
@@ -256,6 +357,59 @@ class ArchiveWriterTests(unittest.TestCase):
 
 
 class HistoryResumeTests(unittest.TestCase):
+    def test_partial_reconnect_does_not_replace_a_confirmed_assist_settlement(self):
+        history = BattleReportHistory()
+        totals = {'1': 6, '2': 0, '3': 0, '4': 0}
+        pair = {'owner': 2, 'killer': 1, 'count': 6}
+        history.set_resume(report(rounds={'8': {
+            'phase': 'settle', 'leaks': {'1': 0, '2': 6, '3': 0, '4': 0},
+            'assists': totals, 'assists_status': 'reported', 'assists_others': totals,
+            'assists_others_status': 'reported', 'assist_pairs': [pair]}}))
+        value = {'round': 8, 'phase': 5, 'stageId': 'act3autochess_m01', 'selfSeat': 3}
+        item = {'owner': 2, 'killer': 1, 'instance': 8, 'token': False}
+        def observe(items):
+            return history.observe('new', dict(value), seed=7, protocol={'session': 'new',
+                'rounds': {8: {'protocol_phase': 'assist', 'protocol_assists': items}}})['rounds'][8]
+        row = observe([item])
+        self.assertEqual(row['assists_status'], 'reported')
+        self.assertEqual(row['assist_pairs'], [pair])
+        self.assertEqual(row['assists_others'], {int(seat): n for seat, n in totals.items()})
+        # An incompatible assignment cannot inherit the certainty of the saved settlement.
+        row = observe([{**item, 'killer': 4}])
+        self.assertEqual(row['assists_status'], 'observed')
+        # Two different killers for the identical ordinary enemy invalidate its attribution.
+        self.assertEqual(row['assist_pairs'], [])
+
+    def test_confirmed_assists_also_survive_a_late_archive_lookup(self):
+        history = BattleReportHistory()
+        value = {'round': 8, 'phase': 5, 'stageId': 'act3autochess_m01', 'selfSeat': 3}
+        protocol = {'session': 'new', 'rounds': {8: {'protocol_phase': 'assist',
+                    'protocol_assists': [dict(owner=2, killer=1, token=False, instance=8)]}}}
+        first = history.observe('new', dict(value), protocol=protocol)
+        self.assertEqual(first['rounds'][8]['assists_status'], 'observed')
+        pair = {'killer': 1, 'owner': 2, 'count': 6}
+        history.set_resume(report(rounds={'8': {'assists_status': 'reported', 'assists': {'1': 6},
+                                  'assists_others_status': 'reported', 'assists_others': {'1': 6},
+                                  'assist_pairs': [pair], 'leaks': {'2': 6}}}))
+        row = history.observe('new', dict(value), protocol=protocol, seed=7)['rounds'][8]
+        self.assertEqual(row['assists_status'], 'reported')
+        self.assertEqual(row['assists'], {1: 6})
+        self.assertEqual(row['assist_pairs'], [pair])
+
+    def test_compatible_partial_replay_preserves_observations_without_promoting_them(self):
+        pairs = [{'killer': 2, 'owner': 1, 'count': 5}, {'killer': 3, 'owner': 1, 'count': 1}]
+        history = BattleReportHistory()
+        history.set_resume(report(rounds={'3': {
+            'assists': {'2': 5, '3': 1}, 'assists_status': 'observed', 'assists_others': {'2': 5, '3': 1},
+            'assists_others_status': 'observed', 'assist_pairs': pairs, 'leaks': {'1': 7, '4': 1}}}))
+        value = {'round': 3, 'phase': 5, 'stageId': 'act3autochess_m01', 'selfSeat': 1}
+        item = {'owner': 1, 'killer': 2, 'instance': 10, 'token': False}
+        row = history.observe('new', value, seed=7, protocol={'session': 'new',
+            'rounds': {3: {'protocol_phase': 'assist', 'protocol_assists': [item]}}})['rounds'][3]
+        self.assertEqual(row['assists_status'], 'observed')
+        self.assertEqual(row['assists_others'], {2: 5, 3: 1})
+        self.assertEqual(row['assist_pairs'], pairs)
+
     def test_resume_copies_rounds_into_a_fresh_session(self):
         history = BattleReportHistory()
         stored = report(rounds={'3': {'phase': 'battle'}, '4': {'phase': 'battle'}})
@@ -399,7 +553,7 @@ class PruneTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def files(self):
-        return sorted(path.stem for path in self.root.glob('*.json'))
+        return sorted(row['session'] for row in self.store.archive.catalog())
 
     def test_caps_at_twenty_matches_and_drops_oldest(self):
         for index in range(25):
@@ -451,6 +605,16 @@ class PruneTests(unittest.TestCase):
         self.store.save(report(session, seed=7), finished=False)
         self.store.prune()
         self.assertEqual(self.files(), [session])
+
+    def test_prune_uses_retention_index_without_loading_shop_payloads(self):
+        from unittest.mock import patch
+        first, second = 'a' * 32, 'b' * 32
+        self.store.save(report(first, seed=1), finished=False)
+        self.store.save(report(second, seed=2), finished=False)
+        with (patch.object(self.store, 'read', side_effect=AssertionError('full report read')),
+              patch.object(self.store.archive, 'iter_rows', side_effect=AssertionError('shop history read'))):
+            self.store.prune()
+        self.assertEqual(self.files(), [first, second])
 
 
 if __name__ == '__main__':

@@ -11,12 +11,24 @@ import threading
 from pathlib import Path
 
 from .. import custom_options, storage_paths
+from ..errors import StorageError
+from ..storage.preference_migration import allow_legacy_browser_import
 
 _LOCK = threading.Lock()
 _TABLE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _MAX_TABLES = 256
 _MAX_COLUMNS = 2048
 _MAX_FILE_BYTES = 2 * 1024 * 1024
+_TOGGLES = frozenset({
+    "deploymentFollow", "simulatorFollow", "preparationReminder", "simulatorShowRange",
+    "simulatorShowTimers", "simulatorShowSpeedIcon", "simulatorShowTimeline", "showStartupAnnouncement",
+})
+
+
+def _validate_toggles(values):
+    if (not isinstance(values, dict) or not values.keys() <= _TOGGLES
+            or any(type(value) is not bool for value in values.values())):
+        raise ValueError("工作台开关配置无效")
 
 
 def _validate_table(table):
@@ -77,6 +89,38 @@ class WebUiPreferences:
     def read(self):
         with _LOCK:
             return self._read_unlocked()
+
+    def _read_toggles_unlocked(self):
+        try:
+            with self.path.with_name("workbench-toggles.json").open("rb") as stream:
+                raw = stream.read(4097)
+        except FileNotFoundError:
+            return {}
+        except OSError as error:
+            raise StorageError("STORAGE.READ_FAILED", "无法读取工作台开关设置") from error
+        try:
+            if len(raw) > 4096:
+                raise ValueError("工作台开关配置超过大小限制")
+            document = json.loads(raw)
+            if (not isinstance(document, dict) or set(document) != {"version", "values"}
+                    or type(document["version"]) is not int or document["version"] != 1):
+                raise ValueError("工作台开关配置版本不受支持")
+            _validate_toggles(document["values"])
+        except (ValueError, RecursionError) as error:
+            raise StorageError("STORAGE.READ_FAILED", "工作台开关配置损坏或版本不受支持，已保留原文件") from error
+        return document["values"]
+
+    def toggles(self, changes=None, *, only_missing=False):
+        if changes is not None:
+            _validate_toggles(changes)
+        with _LOCK:
+            current = self._read_toggles_unlocked()
+            if changes and (not only_missing or allow_legacy_browser_import(self.path.parent)):
+                updates = {key: value for key, value in changes.items() if not only_missing or key not in current}
+                if any(current.get(key) != value for key, value in updates.items()):
+                    current.update(updates)
+                    custom_options.save(self.path.with_name("workbench-toggles.json"), {"version": 1, "values": current})
+            return current
 
     def update(self, table, order):
         """Update one table; ``None`` removes its preference (restore defaults)."""

@@ -68,6 +68,7 @@ function build(entry) {
       <h2 id="tl-dialog-title"></h2>
       <p id="tl-dialog-message"></p>
       ${entry.detail ? '<p class="tl-dialog-detail"></p>' : ''}
+      ${entry.onConfirm ? '<p class="tl-confirm-error" role="alert" hidden></p>' : ''}
       <div class="tl-dialog-actions">
         <button type="button" class="tl-cancel"></button>
         <button type="button" class="tl-confirm"></button>
@@ -149,17 +150,22 @@ export function bindContentDialog(layer, onDismiss) {
 function settle(entry, value) {
   if (entry.settled) return;
   entry.settled = true;
+  entry.signal?.removeEventListener('abort', entry.abort);
   if (!entry.layer) {
     // 样式未就绪时被 closeConfirm() 收尾：直接兑现，避免 promise 永远悬挂。
     if (active === entry) { active = null; const next = queue.shift(); if (next) open(next); }
+    else {
+      const index = queue.indexOf(entry);
+      if (index !== -1) queue.splice(index, 1);
+    }
     entry.resolve(value);
     return;
   }
   const done = () => {
-    entry.releaseInert();
+    entry.disposePresentation?.();
     if (entry.layer.open) entry.layer.close();
     entry.layer.remove();
-    if (entry.restoreFocus && entry.previousFocus?.isConnected) entry.previousFocus.focus();
+    if (entry.restoreFocus && entry.previousFocus?.isConnected) entry.previousFocus.focus({preventScroll:true});
     if (active === entry) {
       active = null;
       const next = queue.shift();
@@ -177,6 +183,8 @@ function open(entry) {
     if (active === entry && !entry.settled) mount(entry);
   }).catch(error => {
     void reportDiagnostic('ui.action_failed', error);
+    entry.signal?.removeEventListener('abort', entry.abort);
+    entry.disposePresentation?.();
     entry.layer?.remove();
     entry.settled = true;
     entry.reject(new Error('确认窗口打开失败，请重试'));
@@ -190,36 +198,55 @@ function open(entry) {
 
 function mount(entry) {
   entry.previousFocus = document.activeElement;
+  const parentModal = entry.previousFocus?.closest('dialog:modal') ??
+    Array.from(document.querySelectorAll('dialog:modal')).at(-1);
   const {layer, panel, cancel, confirm} = build(entry);
   entry.layer = layer;
-  entry.panel = panel;
+  const dismiss = () => { if (entry.dismissible && !entry.pending) settle(entry, false); };
   layer.addEventListener('mousedown', event => {
-    if (event.target === layer.querySelector('.tl-dialog-backdrop')) {
-      if (entry.dismissible) settle(entry, false);
+    if (event.target === layer.querySelector('.tl-dialog-backdrop')) dismiss();
+  });
+  cancel.addEventListener('click', () => { if (!entry.pending) settle(entry, false); });
+  confirm.addEventListener('click', async () => {
+    if (entry.pending || entry.settled) return;
+    if (!entry.onConfirm) { settle(entry, true); return; }
+    const error = panel.querySelector('.tl-confirm-error');
+    error.hidden = true;
+    entry.pending = cancel.disabled = confirm.disabled = true;
+    panel.setAttribute('aria-busy', 'true');
+    panel.focus({preventScroll:true});
+    try {
+      await entry.onConfirm(entry.signal);
+      settle(entry, true);
+    } catch (failure) {
+      if (entry.settled) return;
+      error.textContent = failure instanceof Error && failure.message ? failure.message : '操作失败，请重试';
+      error.hidden = false;
+      entry.pending = cancel.disabled = confirm.disabled = false;
+      panel.removeAttribute('aria-busy');
+      confirm.focus({preventScroll:true});
     }
   });
-  cancel.addEventListener('click', () => settle(entry, false));
-  confirm.addEventListener('click', () => settle(entry, true));
   panel.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && entry.dismissible) {
+    if (event.key === 'Escape') {
       event.preventDefault();
-      settle(entry, false);
+      dismiss();
       return;
     }
     if (event.key !== 'Tab') return;
     const items = focusables(panel);
-    if (!items.length) return;
+    if (!items.length) { event.preventDefault(); return; }
     const first = items[0], last = items[items.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   });
   document.body.append(layer);
   layer.showModal();
+  entry.disposePresentation = entry.present?.({layer, panel, parentModal});
   layer.addEventListener('cancel', event => {
     event.preventDefault();        // 自己控制关闭动画与焦点归还
-    if (entry.dismissible) settle(entry, false);
+    dismiss();
   });
-  entry.releaseInert = () => {};
   (entry.initialFocus === 'confirm' ? confirm : cancel).focus();
 }
 
@@ -233,10 +260,17 @@ export function confirmAction({
   tone = 'primary',
   dismissible = true,
   initialFocus = 'cancel',
+  onConfirm,
+  present,
+  signal,
+  restoreFocus = false,
 } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) { resolve(false); return; }
     const entry = {title, message, detail, confirmLabel, cancelLabel, tone,
-      dismissible, initialFocus, resolve, reject, settled: false, releaseInert: () => {}};
+      dismissible, initialFocus, onConfirm, present, signal, restoreFocus, resolve, reject, settled:false};
+    entry.abort = () => settle(entry, false);
+    signal?.addEventListener('abort', entry.abort, {once:true});
     if (active) queue.push(entry); else open(entry);
   });
 }

@@ -17,7 +17,7 @@ SPECS: tuple[ErrorSpec, ...] = (
     ErrorSpec(
         code='ADB.ROOT_MISSING', domain='adb', severity='error', state='unavailable',
         label='请开启模拟器 Root', retryable=True, action='enable_adb_root',
-        hint='MuMu 设置里开启 Root 后，点「选择 ADB → 获取 Root」或重启模拟器；本工具不会自动重启 adbd。',
+        hint='MuMu 设置里开启 Root 后，点「模拟器 → 获取 Root」或重启模拟器；本工具不会自动重启 adbd。',
         public=True, docs=_DOC,
     ),
     ErrorSpec(
@@ -84,6 +84,31 @@ SPECS: tuple[ErrorSpec, ...] = (
         hint='打开运行设置中的依赖管理，安装 Npcap 后重新检测。',
     ),
     ErrorSpec(
+        code='CAPTURE.PC_AUTH_REQUIRED', domain='capture', severity='warn', state='waiting',
+        label='请确认只读授权', action='authorize_pc', public=True, docs=_DOC,
+        hint='在 Windows 中确认提示。需要重新发起时切回模拟器，再切换到 PC 端。',
+    ),
+    ErrorSpec(
+        code='CAPTURE.PC_AUTH_CANCELLED', domain='capture', severity='warn', state='unavailable',
+        label='只读授权已取消', action='authorize_pc', public=True, docs=_DOC,
+        hint='切回模拟器，再切换到 PC 端重新发起授权。',
+    ),
+    ErrorSpec(
+        code='CAPTURE.PC_AUTH_TIMEOUT', domain='capture', severity='warn', state='unavailable',
+        label='只读授权已超时', action='authorize_pc', public=True, docs=_DOC,
+        hint='切回模拟器，再切换到 PC 端并及时确认 Windows 提示。',
+    ),
+    ErrorSpec(
+        code='CAPTURE.PC_AUTH_IPC_FAILED', domain='capture', severity='error', state='unavailable',
+        label='只读授权连接断开', action='authorize_pc', public=True, docs=_DOC,
+        hint='切回模拟器，再切换到 PC 端。持续失败时导出诊断包。',
+    ),
+    ErrorSpec(
+        code='CAPTURE.PC_PLATFORM_UNSUPPORTED', domain='capture', severity='error', state='unavailable',
+        label='请切换至模拟器', retryable=False, action='switch_emulator', public=True, docs=_DOC,
+        hint='PC 端采集需要受支持的 Windows x64 环境。',
+    ),
+    ErrorSpec(
         code='CAPTURE.NPCAP_PERMISSION', domain='capture', severity='warn', state='unavailable',
         label='Npcap 网卡访问受限', action='check_npcap_permissions', public=True, docs=_DOC,
         hint='检查 Npcap 的管理员访问限制，并使用有权限的账户启动工具包。',
@@ -97,6 +122,11 @@ SPECS: tuple[ErrorSpec, ...] = (
         code='CAPTURE.SCENE_FINISHED', domain='capture', severity='info', state='waiting',
         label='本局已结束', retryable=True, action='wait_next_match',
         hint='结算后本地记录保留到下一局开始。', public=True, docs=_DOC,
+    ),
+    ErrorSpec(
+        code='CAPTURE.READ_TIMEOUT', domain='capture', severity='warn', state='unavailable',
+        label='等待读取重试', retryable=True, action='retry_or_restart',
+        hint='本次采样超时，已撤回过期字段。持续发生时可导出诊断日志。', public=True, docs=_DOC,
     ),
     ErrorSpec(
         code='CAPTURE.READ_FAILED', domain='capture', severity='error', state='unavailable',
@@ -159,7 +189,33 @@ SPECS: tuple[ErrorSpec, ...] = (
         label='游戏未提供', retryable=False, action='none',
         hint='保留为空，不用推测值替代。', public=True, docs=_DOC,
     ),
+    ErrorSpec(
+        code='DATA.RESOURCE_MISSING', domain='data', severity='info', state='unavailable',
+        label='所选版本未提供此资源', retryable=False, action='check_resources',
+        hint='查看已安装资源版本及其清单。', public=True, docs=_DOC,
+    ),
+    ErrorSpec(
+        code='DATA.RESOURCE_INVALID', domain='data', severity='error', state='unavailable',
+        label='资源内容校验失败', retryable=False, action='check_resources',
+        hint='重新导入完整资源包，或选择已通过校验的资源版本。', public=True, docs=_DOC,
+    ),
+    ErrorSpec(
+        code='DATA.RESOURCE_INCOMPATIBLE', domain='data', severity='warn', state='unavailable',
+        label='资源版本与工具包不兼容', retryable=False, action='check_resources',
+        hint='选择兼容资源包，或升级微风的工具包。', public=True, docs=_DOC,
+    ),
     # --- storage / ui ------------------------------------------------------
+    ErrorSpec(
+        code='STORAGE.CAPACITY_EXCEEDED', domain='storage', severity='warn', state='unavailable',
+        label='请检查存储配额与可用空间', retryable=False, action='check_disk',
+        hint='在存储设置核对已用容量和剩余空间，整理后重试。', public=True, docs=_DOC,
+    ),
+    ErrorSpec(
+        code='UI.CAPACITY_EXCEEDED', domain='ui', severity='warn', state='unavailable',
+        label='已达到运行时资源上限', retryable=False, action='check_resources',
+        hint='等待其他操作结束后重试。持续出现时请缩小单次请求或导入规模。',
+        public=True, docs=_DOC,
+    ),
     ErrorSpec(
         code='STORAGE.ARCHIVE_SYNC_FALLBACK', domain='storage', severity='warn', state='ok',
         label='战报改为同步保存', retryable=True,
@@ -279,6 +335,17 @@ LEGACY_REASONS: dict[str, str] = {
     'unsupported_layout': 'CONTRACT.UNSUPPORTED_BY_SOURCE',
     'unsupported_in_source': 'CONTRACT.UNSUPPORTED_BY_SOURCE',
     'not_provided': 'DATA.NOT_PROVIDED',
+    'pc_waiting_battle': 'CAPTURE.NOT_IN_MATCH',
+    'pc_authorizing': 'CAPTURE.PC_AUTH_REQUIRED',
+    'pc_needs_authorization': 'CAPTURE.PC_AUTH_REQUIRED',
+    'pc_authorization_cancelled': 'CAPTURE.PC_AUTH_CANCELLED',
+    'pc_authorization_timeout': 'CAPTURE.PC_AUTH_TIMEOUT',
+    'pc_authorization_ipc_failed': 'CAPTURE.PC_AUTH_IPC_FAILED',
+    'pc_platform_unsupported': 'CAPTURE.PC_PLATFORM_UNSUPPORTED',
+    'pc_read_failed': 'CAPTURE.READ_FAILED',
+    'pc_frame_inconsistent': 'CAPTURE.FRAME_INCONSISTENT',
+    'pc_unsupported_layout': 'DATA.OFFSETS_MISMATCH',
+    'pc_field_unverified': 'CAPTURE.SOURCE_UNAVAILABLE',
 }
 
 

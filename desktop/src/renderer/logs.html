@@ -23,13 +23,13 @@
         <button class="button" data-log-command="logs-folder">打开日志目录</button>
         <button class="button quiet" id="logs-clear">清空显示</button>
       </div>
-      <div class="module-subbar"><label class="check"><input id="logs-paused" type="checkbox" role="switch">暂停显示</label><label class="check"><input id="logs-follow" type="checkbox" role="switch" checked>跟随最新</label><label>搜索<input id="logs-search" type="search" placeholder="日志内容 / 模块 / 异常"></label></div>
+      <div class="module-subbar"><label class="check"><input id="logs-paused" type="checkbox" role="switch">暂停显示</label><label class="check"><input id="logs-follow" type="checkbox" role="switch" checked>跟随最新</label><label>所属区间 <select id="logs-scope"><option value="">全部</option><option value="global">全局</option><option value="overview">通用</option><option value="garrison">卫戍</option><option value="roguelike">肉鸽</option><option value="unknown">未标记</option></select></label><label>搜索<input id="logs-search" type="search" placeholder="日志内容 / 模块 / 异常"></label></div>
       <p class="log-path" id="log-path"></p><p id="log-task-status" role="status">网页缓存最近 10000 行；导出包含本次运行的完整落盘日志。</p>
       <div class="log-export" id="logs-export" hidden>
         <a class="button primary log-download" id="logs-download" aria-describedby="logs-download-hint">下载导出副本</a>
         <span class="log-export-note" id="logs-download-hint">下载位置由浏览器设置决定，日志目录中的原文件仍会保留。</span>
       </div>
-      <div class="table-shell"><div class="table-scroll log-scroll"><table class="data-table log-table" id="log-table"><thead><tr><th>序号</th><th>日志</th></tr></thead><tbody></tbody></table><p class="empty-state table-empty-state">正在读取日志…</p></div></div>
+      <div class="table-shell"><div class="table-scroll log-scroll"><table class="data-table log-table" id="log-table"><thead><tr><th>序号</th><th>时间</th><th>级别</th><th>所属区间</th><th>错误码</th><th>线程</th><th>消息</th></tr></thead><tbody></tbody></table><p class="empty-state table-empty-state">正在读取日志…</p></div></div>
     </section>
   </main>
   <aside class="toast-stack" id="toast-stack" aria-live="polite" aria-label="操作提示"><div class="toast-list" id="toast-list"></div></aside>

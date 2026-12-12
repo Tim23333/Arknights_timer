@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const {chromium} = require('playwright-core');
-const {fixture,open:openHost} = require('./harness.cjs');
+const {approveModeSwitch, fixture,open:openHost} = require('./harness.cjs');
 
 async function verifyFilterTheme(page) {
   const toolbar = page.locator('#garrison-record > .module-toolbar');
@@ -71,6 +71,7 @@ async function run() {
     await page.locator('img.dshwv-img').hover();
     await page.locator('.dshwv-timeline-settings').click();
     await page.locator('#pet-menu [data-page=garrison]').click();
+    await approveModeSwitch(page, 'garrison');
     const open = async id => {
       const section = page.locator(id);
       if (!await section.evaluate(n => n.open)) await section.locator(':scope > summary').click();

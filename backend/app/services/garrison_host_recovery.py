@@ -1,6 +1,89 @@
 """Keep bounded, unnamed Boss settlement evidence until this socket supplies a roster."""
 from dataclasses import dataclass, replace
 from time import monotonic
+from copy import deepcopy
+import json
+import re
+
+
+class PendingSettlements:
+    """Numbered transactions only, never attribute an unnumbered hit across a gap."""
+
+    def __init__(self, budget=None):
+        self.rows = []
+        self.bytes = 0
+        self.dropped = 0
+        self.budget = budget
+
+    def clear(self):
+        self.rows.clear()
+        self.bytes = 0
+        if self.budget:
+            self.budget.replace(('settlements', id(self)), 0)
+
+    def offer(self, frame, number):
+        event = frame.event
+        now = monotonic()
+        self.rows = [row for row in self.rows if now - row.observed <= 120 and number - 2 <= row.frame.event['round'] <= number]
+        self.bytes = sum(row.memory_bytes for row in self.rows)
+        size = len(json.dumps(event, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) * 8 + 1024
+        if len(self.rows) >= 1024 or self.bytes + size > 2 * 1024 * 1024:
+            self.dropped += 1
+            return False
+        if number - 2 <= event['round'] <= number:
+            row = _PendingSettlement(now, size, replace(frame, event=deepcopy(event)))
+            if self.budget and not self.budget.replace(('settlements', id(self)), 0, (*self.rows, row)):
+                self.dropped += 1
+                return False
+            self.rows.append(row)
+            self.bytes += size
+            return True
+        return False
+
+    def drain(self):
+        now = monotonic()
+        frames = [row.frame for row in self.rows if now - row.observed <= 120]
+        self.clear()
+        return frames
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingSettlement:
+    observed: float
+    memory_bytes: int
+    frame: object
+
+
+def confirm_pc_scene(frame, sample):
+    """Confirm a downstream SCENE against the independent, process-owned PC snapshot."""
+    event = frame.event
+    if (event['round'] < 1 or event['phase'] in (0, 1, 8) or
+            any(event.get(k) != sample.get(k) for k in ('round', 'phase', 'forceEndTime'))
+            or not event.get('forceEndTime') or not sample.get('sceneId')):
+        return None
+    players = sample.get('players') or []
+    roster = {p['seat']: p for p in players}
+    if (len(roster) != len(players) or roster.keys() != event['seats']
+            or sample.get('selfSeat') not in roster
+            or any(any(row[k] != roster[row['seat']].get(k) for k in
+                       ('hp', 'gameStateCode', 'connectionCode', 'gameFinished')) for row in event['scene_players'])):
+        return None
+    accounts = []
+    for seat, player in sorted(roster.items()):
+        digest = player.get('_accountDigest', '')
+        if not re.fullmatch('[0-9a-f]{64}', digest):
+            return None
+        accounts.append((seat, bytes.fromhex(digest)))
+    if len({v for _, v in accounts}) != len(accounts):
+        return None
+    forecast = sample.get('enemyForecast') or {}
+    return replace(frame, event={
+        **event, 'identity': (sample['modeId'], sample['stageId'], sample['stageSeed'], sample['selfSeat']),
+        'roster_fingerprint': tuple(accounts), 'roster_accounts': tuple(accounts),
+        'player_names': {i: p['name'] for i, p in roster.items()},
+        'player_bands': {i: p.get('bandId') for i, p in roster.items()},
+        'scene_squad_names': [], 'boss': forecast.get('bossId'), 'hidden': forecast.get('hiddenBossId'),
+    })
 
 
 @dataclass(frozen=True)

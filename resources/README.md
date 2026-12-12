@@ -13,3 +13,21 @@
 用户导入媒体使用可写 `data/art/library.sqlite3`、`files/` 和 `thumbnails/`，与本目录分离。数据库仅存元数据、内容哈希和命名空间引用；桌宠配置/角色/音效绑定独立保存在 `data/plugins/breeze/resources.sqlite3`。旧 `data/pet/resources.sqlite3`、`data/backgrounds/library.sqlite3` 通过只读快照迁移，原库保留。完成标记在文件与配置核验后随事务提交。失败回滚后可重试；最后一个引用删除后回收物理文件。背景原件保留原始字节，静态 WebP 显示和缩略图沿用原有行为。
 
 Electron 发行版通过绝对路径环境变量 `BREEZE_ART_ROOT` 指向单份只读 `resources/art/`，通过 `BREEZE_PLUGIN_ROOT` 指向 `resources/plugins/`。未设置时使用上述源码布局。游戏映射继续由 sidecar 的 bundle 根解析 `game_data/`，不随图片或插件根覆盖而变化。
+
+## 游戏资源快照
+
+`snapshots/bundled.json` 是发行版总清单。清单按区服、游戏客户端和热更版本定位，
+以包内文件的 SHA-256 和大小锁定地图视觉、关卡路线、游戏资料及离线播放包。
+部署包保留原版数据的上游提交，Tomimi 播放包记录每个配置能否与部署包的地块键平面对照。
+这种对照不证明该配置与当前游戏热更的数值或路线相同。
+
+地图素材生成入口为 `python -m tools.build_map_visuals <Unity Editor/Catalog 目录> --revision <源码修订>`。
+它沿用 Unity 的地块符号与装置索引，将 PNG 无损转为 WebP，保留图集和来源哈希。
+装置图含游戏图标、模型和 Spine 截图以及机制标记。UI 通过游戏 ID 和快照查询图集。
+
+修改游戏数据或资源后执行 `python -m tools.build_resource_snapshot --revision <修订号>`，
+再通过 `python -m tools.build_resource_snapshot --verify` 检查清单和可读性。
+使用 `--export <文件.zip>` 导出可从「设置 → 版本信息 → 资源版本」导入的 ZIP。
+已知目标机器有基线清单时，可带 `--base <基线清单.json>` 只导出变化的文件。
+工具包以哈希保留所需内容，导入后可以安排下次启动启用或回滚。
+用户保存的带快照部署预设继续引用当时的资源，平台采集配置由原有指纹和数据目录选择。

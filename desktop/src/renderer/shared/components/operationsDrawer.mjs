@@ -1,6 +1,5 @@
-import {protocolStateText} from '../../features/garrison/protocol.mjs';
+import {protocolStateText, sceneDiagnosticRows, sceneStatusText} from '../../features/garrison/protocol.mjs';
 import {reportDiagnostic, requestJson} from '../api/diagnostics.mjs';
-import {targetStatus} from '../data/targetStatus.mjs';
 import {createOperationsTrend, gapLabel, historySeconds, rateOf, rateText} from './operationsTrend.mjs';
 import {createOperationsComparison} from './operationsComparison.mjs';
 
@@ -14,8 +13,8 @@ const ages = seconds => seconds < 1 ? '刚刚' : seconds < 60 ? Math.floor(secon
 
 export function sourceRows(engines, garrison, history, now, connected, clock) {
   const result = [];
-  function add(key, fallback, detection = false) {
-    const points = detection ? [] : history?.series[key] || [];
+  function add(key, fallback) {
+    const points = history?.series[key] || [];
     const last = points.at(-1);
     const deviceInPrep = key === 'device' && last?.mode === 'combat' &&
       Number.isInteger(garrison?.phase) && ![4,5,6,104].includes(garrison.phase);
@@ -34,22 +33,34 @@ export function sourceRows(engines, garrison, history, now, connected, clock) {
     else if (p?.mode === 'gap') status = '观测中断';
     else if (rateOf(p, key) !== null) status = key === 'protocol' ? '监听中' : key === 'device' ? '战斗中' : '采集中';
     else if (p && ['running','combat','listening'].includes(p.mode)) status = '统计中';
+    let scene;
+    if (key === 'protocol' && engines.source === 'pc' && engines.protocol_tool === 'enhanced' && connected) {
+      scene = garrison?.meta?.captureMode === 'enhanced' ? garrison.meta : undefined;
+      status += ' · ' + sceneStatusText(scene?.sceneStatus);
+    }
     const protocolLabel = key === 'protocol' ? (points.findLast(p => p.metricLabel)?.metricLabel || '已解码业务消息') : null;
     const axis = protocolLabel ? protocolLabel + '/秒' : lane.axis;
     const code = key === 'device' ? garrison?.meta?.code : key === 'protocol' ? engines.protocol_code : null;
-    result.push({...lane, code, name:key === 'protocol' ? (engines.garrison_pc_only ? '卫戍 PC' : '卫戍模拟器') : lane.name,
-      axis, metric:protocolLabel || lane.metric, detection, points, last, current:p, status:connected ? status : '后端连接中断'});
+    result.push({...lane, code, scene, name:key === 'protocol' ? (engines.source === 'pc' ? '卫戍 PC' : '卫戍模拟器') : lane.name,
+      axis, metric:protocolLabel || lane.metric, points, last, current:p, status:connected ? status : '后端连接中断'});
   }
-  if (engines?.general_enabled) add('general', clock?.connected ? '统计中' : '等待对局');
+  const pc = engines?.source === 'pc' && engines.pc_capture;
+  if (engines?.general_enabled && !pc) add('general', clock?.connected ? '统计中' : '等待对局');
+  if (engines?.general_enabled && pc) {
+    const status = engines.pc_capture;
+    const clockCurrent = connected && clock?.connected && clock.meta?.captureSource === 'pc'
+      && clock.meta.collectionState === 'current';
+    const rate = clockCurrent ? status?.metrics?.clock_publish?.uniqueFrameHz : null;
+    result.push({key:'pc', name:'PC 通用', metric:'时钟新帧发布率', unit:'帧/秒',
+      points:[], code:status?.code, pc:status,
+      current:Number.isFinite(rate) ? {mode:'running', effectiveHz:rate} : null,
+      status:connected ? status?.message || '等待 PC 客户端状态' : '后端连接中断'});
+  }
   if (engines?.garrison_enabled) {
-    if (engines.protocol_tool === 'safe') {
+    if (engines.source === 'pc' || engines.protocol_tool === 'safe') {
       const rejoining = garrison?.status === 'waiting' && garrison.lastBattle?.finished === false &&
         ['waiting_match','waiting_connection','connected'].includes(engines.protocol_status);
       add('protocol', rejoining ? '上次采集中断 · 等待重连' : protocolStateText(engines) || '等待监听');
-    }
-    else if (engines.garrison_pc_only) {
-      const pc = targetStatus(engines, null, {pcCurrent:connected});
-      add('protocol', pc.tone === 'online' ? 'PC 已检出 · 等待监听' : pc.caption, true);
     } else {
       const status = {old:'观测中断', locating:'正在寻址', unavailable:'采集不可用'};
       const reason = {engine_missing:'缺少卫戍引擎', scene_finished:'对局已结束',
@@ -66,8 +77,16 @@ function detailsFor(lane, now) {
   const add = (label, value, suffix = '') => {
     if (Number.isFinite(value)) facts.push([label, rateText(value) + suffix]);
   };
-  if (lane.detection) return [['连接检测', lane.status]];
   if (lane.code) facts.push(['采集状态码',lane.code]);
+  if (lane.scene) facts.push(...sceneDiagnosticRows(lane.scene));
+  if (lane.pc) {
+    const {lastAcceptedFrame, failedScopes, metrics} = lane.pc;
+    if (Number.isInteger(lastAcceptedFrame)) facts.push(['通用采集最近有效帧','F' + lastAcceptedFrame]);
+    add('时钟读取耗时 P95', metrics?.clock_poll?.p95Ms, ' ms');
+    add('时钟读取成功率', metrics?.clock_poll?.attempts > 0
+      ? 100 * metrics.clock_poll.accepted / metrics.clock_poll.attempts : null, '%');
+    for (const [scope, failure] of Object.entries(failedScopes ?? {})) facts.push([scope,failure.code]);
+  }
   if (p && p.mode !== 'gap') {
     add('本窗观测时长', p.seconds, ' 秒');
     if (lane.key === 'protocol') {
@@ -137,7 +156,7 @@ export function createOperationsDrawer(document, readClock = () => null, load = 
         ? lane.points.findLast(point => point.segmentId === lane.last.segmentId && Number.isFinite(point.lastNewAt))?.lastNewAt
         : lane.last?.lastNewAt;
       const age = Number.isFinite(seen) && now >= seen ? ages(now - seen) : '—';
-      return [lane.name,lane.status,lane.detection ? '' : lane.metric,
+      return [lane.name,lane.status,lane.metric,
         rate === null ? '—' : rateText(rate) + ' ' + lane.unit,
         (lane.key === 'protocol' ? '最近消息 ' : '最近新帧 ') + age];
     });
@@ -158,10 +177,11 @@ export function createOperationsDrawer(document, readClock = () => null, load = 
         return row;
       }));
     }
-    const chartLanes = lanes.filter(lane => !lane.detection);
-    plot.closest('figure').hidden = !chartLanes.length;
-    if (chartLanes.length) trend.show(now,chartLanes); else trend.hide();
-    comparison.show(now, chartLanes);
+    const historicalLanes = lanes.filter(lane => lane.key !== 'pc');
+    plot.closest('figure').hidden = historicalLanes.length === 0;
+    if (historicalLanes.length) trend.show(now, historicalLanes);
+    else trend.hide();
+    comparison.show(now, historicalLanes);
     if (!details.open) return;
     const sections = lanes.map(lane => [lane.name, detailsFor(lane, now)]);
     if (snapshot && snapshot.sessionId === current.service?.operationsSessionId && Number.isSafeInteger(snapshot.revision) && Number.isSafeInteger(current.service?.operationsRevision)) {
@@ -224,8 +244,10 @@ export function createOperationsDrawer(document, readClock = () => null, load = 
       });
     }
     const drawKey = [connected, session, service?.operationsRevision, engines?.general_enabled, engines?.garrison_enabled,
-      engines?.garrison_pc_only, engines?.protocol_status, engines?.protocol_tool, engines?.pc_check?.revision,
-      garrison?.phase, garrison?.status, details.open, Math.floor(win.performance.now() / 1000)].join('|');
+      engines?.source, engines?.protocol_status, engines?.protocol_tool, engines?.pc_capture?.state,
+      garrison?.phase, garrison?.status, garrison?.meta?.captureMode, garrison?.meta?.sceneStatus,
+      garrison?.meta?.sceneCode, JSON.stringify(garrison?.meta?.sceneIssues),
+      details.open, Math.floor(win.performance.now() / 1000)].join('|');
     if (opening || drawKey !== lastDraw || force === true) { lastDraw = drawKey; draw(); }
   }
   const retry = () => render(true);

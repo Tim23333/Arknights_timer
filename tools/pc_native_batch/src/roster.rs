@@ -1,6 +1,9 @@
 use super::read;
 use std::{collections::HashMap, ffi::c_void, slice};
 
+#[path = "garrison.rs"]
+mod garrison;
+
 const CAP: usize = 256;
 const NAME_CAP: usize = 256;
 const NONE: u32 = u32::MAX;
@@ -68,6 +71,13 @@ pub struct RosterRow {
 struct Reader {
     process: *mut c_void,
     calls: usize,
+}
+
+enum MembershipError {
+    Read,
+    Layout,
+    Count,
+    Changed,
 }
 
 impl Reader {
@@ -154,32 +164,41 @@ impl Reader {
     }
 
     fn membership(&mut self, plan: &RosterPlan) -> Option<(u64, u64, Vec<u64>)> {
-        let manager = self.pointer(plan.instance + u64::from(plan.manager_offset))?;
-        let manager_class = self.pointer(manager)?;
-        if !self.class_name(manager_class, b"UnitManager")? {
-            return None;
+        self.membership_for(plan.instance, plan.manager_offset, plan.enemy_list_offset, CAP).ok()
+    }
+
+    fn membership_for(
+        &mut self, instance: u64, manager_offset: u32, list_offset: u32, limit: usize,
+    ) -> Result<(u64, u64, Vec<u64>), MembershipError> {
+        let manager = self.pointer(instance + u64::from(manager_offset)).ok_or(MembershipError::Read)?;
+        let manager_class = self.pointer(manager).ok_or(MembershipError::Layout)?;
+        if self.class_name(manager_class, b"UnitManager") != Some(true) {
+            return Err(MembershipError::Layout);
         }
-        let container = self.pointer(manager + u64::from(plan.enemy_list_offset))?;
-        let container_class = self.pointer(container)?;
-        if !self.class_name(container_class, b"UnorderedArray`1")? {
-            return None;
+        let container = self.pointer(manager + u64::from(list_offset)).ok_or(MembershipError::Read)?;
+        let container_class = self.pointer(container).ok_or(MembershipError::Layout)?;
+        if self.class_name(container_class, b"UnorderedArray`1") != Some(true) {
+            return Err(MembershipError::Layout);
         }
-        let head = self.bytes::<20>(container + 0x10)?;
+        let head = self.bytes::<20>(container + 0x10).ok_or(MembershipError::Read)?;
         let array = u64_at(&head, 0);
         let count = u32_at(&head, 16) as usize;
-        let capacity = if array == 0 { 0 } else { self.pointer(array + 0x18)? };
-        if count > CAP || count as u64 > capacity {
-            return None;
+        let capacity = if array == 0 { 0 } else {
+            self.pointer(array.checked_add(0x18).ok_or(MembershipError::Read)?).ok_or(MembershipError::Read)?
+        };
+        if count > limit || count as u64 > capacity {
+            return Err(MembershipError::Count);
         }
         let mut raw = vec![0; count * 8];
         if count != 0 {
-            self.fill(array + 0x20, &mut raw)?;
+            self.fill(array.checked_add(0x20).ok_or(MembershipError::Read)?, &mut raw)
+                .ok_or(MembershipError::Read)?;
         }
-        let after = self.bytes::<20>(container + 0x10)?;
+        let after = self.bytes::<20>(container + 0x10).ok_or(MembershipError::Read)?;
         if (array, count) != (u64_at(&after, 0), u32_at(&after, 16) as usize) {
-            return None;
+            return Err(MembershipError::Changed);
         }
-        Some((manager, container, raw.chunks_exact(8).map(|chunk| u64_at(chunk, 0)).collect()))
+        Ok((manager, container, raw.chunks_exact(8).map(|chunk| u64_at(chunk, 0)).collect()))
     }
 
     fn label(&mut self, pointer: u64) -> Option<Vec<u16>> {

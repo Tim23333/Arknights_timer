@@ -1,226 +1,464 @@
-import {classes, tiles as definitions} from './definitions.mjs';
-import {tileBlackboard} from './blackboard.mjs';
+import {createDomMapRenderer,defaultEmptyGrid,markerAnchor} from './domRenderer.mjs';
+import {createBoardProjection} from './projection.mjs';
+import {describeTile,drawAnnotations,drawTerrain,drawUnits} from './canvasLayers.mjs';
+import {createMapTargets} from './mapTargets.mjs';
 import {operatorVisual,operatorRange} from './operators.mjs';
+import {createRouteOverlay} from './routeOverlay.mjs';
+import {acquireMapVisuals,deviceId} from './visuals.mjs';
+import {reportDiagnostic} from '../api/diagnostics.mjs';
+import {createCanvasBudget} from './canvasBudget.mjs';
 
-const cls=(...names)=>names.filter(Boolean).map(name=>classes[name]||'').filter(Boolean).join(' ');
-const renamed={tile_start_cooperate:'tile_start',tile_end_cooperate:'tile_end',tile_fence_bound:'tile_fence',tile_rcm_operator:'tile_road',tile_rcm_crate:'tile_road'};
+export {defaultEmptyGrid,markerAnchor};
+const TERRAIN = 1, ANNOTATIONS = 2, UNITS = 4, ALL = 7;
+const cellKey = (row,col) => `${row}:${col}`;
+const SLEEP_DELAY_MS = 2000;
+const MAX_PIXELS_PER_LAYER = 3000000;
+const MAX_BACKING_EDGE = 16384;
 
-/** Pick an existing DOM parent, retaining the exact entity position as offsets.
- * Only the anchor is bounded; unknown/outside game coordinates are never fixed.
- */
-export function markerAnchor(x,y,rows,cols){
-  if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=cols||y>=rows)return null;
-  const col=Math.min(cols-1,Math.round(x)),row=Math.min(rows-1,Math.round(y));
-  return {col,row,dx:x-col,dy:y-row};
+export function createMapRenderer(host, options = {}) {
+  const doc = host.ownerDocument;
+  const layers = ['terrain','annotations','units'].map(name => {
+    const canvas = doc.createElement('canvas');
+    canvas.className = 'map-canvas';
+    canvas.width = canvas.height = 0;
+    canvas.dataset.mapLayer = name;
+    canvas.setAttribute('aria-hidden','true');
+    return {canvas,context:canvas.getContext('2d')};
+  });
+  if (layers.some(layer => !layer.context)) return createDomMapRenderer(host,options);
+  return createCanvasMap(host,layers,options);
 }
 
-/** Pure presentation: no network data channel, clocks, extrapolation or level files.
- * The caller owns freshness, session boundaries and policy. DOM identities survive
- * ordinary updates; only an unavailable board or a new session clears the scene.
- */
-export function createMapRenderer(host, {portrait = (_, visual) => visual?.icon, emptyGrid} = {}) {
-  const doc=host.ownerDocument, root=host.attachShadow({mode:'open'});
-  const node=(tag,className,parent,text)=>{
-    const element=doc.createElement(tag);element.className=className;
-    if(text!==undefined)element.textContent=text;
-    parent?.append(element);return element;
-  };
-  for(const file of ['./reference.css','./map.css','../components/switch.css']){
-    const link=node('link','',root);link.rel='stylesheet';link.href=new URL(file,import.meta.url).href;
+function createCanvasMap(host,layers,{portrait = (_, visual) => visual?.icon, emptyGrid, interaction,
+  preferPortrait = false, adaptiveDepth = false, onRealTimeChange} = {}) {
+  const doc = host.ownerDocument, note = host.closest('details.index-note');
+  let win = doc.defaultView;
+  const root = host.attachShadow({mode:'open'});
+  function add(parent,tag,className = '') {
+    const element = doc.createElement(tag);
+    element.className = className;
+    parent.append(element);
+    return element;
   }
-  const controls=node('div','controls',root);
-  function mapSwitch(label) {
-    const wrap=node('label','map-switch',controls);
-    const input=node('input','',wrap);
-    input.type='checkbox';
+  for (const file of ['./map.css','../components/switch.css']) {
+    const link = add(root,'link');
+    link.rel = 'stylesheet';
+    link.href = new URL(file,import.meta.url).href;
+  }
+  const controls = add(root,'div','controls');
+  function mapSwitch(label, checked = true) {
+    const wrap = add(controls,'label','map-switch');
+    const input = add(wrap,'input');
+    input.type = 'checkbox';
     input.setAttribute('role','switch');
-    input.checked=true;
-    wrap.append(doc.createTextNode(label));
+    input.checked = checked;
+    wrap.append(label);
     return input;
   }
-  const depth=mapSwitch('立体视图'), coords=mapSwitch('显示坐标');
-  const viewport=node('div','viewport',root), sizer=node('div','sizer',viewport);
-  const scene=node('div','scene map_render_hover',sizer);
-  const detail=node('pre','detail tile-inspection',root);
+  const depth = mapSwitch('立体视图'), coords = mapSwitch('显示坐标');
+  const realTime = onRealTimeChange && mapSwitch('实时渲染',false);
+  const realTimeEnabled = () => realTime?.checked ?? true;
+  const viewport = add(root,'div','viewport canvas-map-viewport');
+  const sizer = add(viewport,'div','sizer');
+  const scene = add(sizer,'div','scene canvas-map-scene map_render_hover');
+  scene.dataset.renderer = 'canvas';
+  scene.append(...layers.map(layer => layer.canvas));
+  const tileHost = add(scene,'div','map-cell-targets');
+  const routeHost = add(scene,'div','map-route-plane');
+  const unitHost = add(scene,'div','map-unit-targets');
+  const detail = add(root,'pre','detail tile-inspection');
   detail.hidden = true;
-  const cells=new Map(), markers=new Map();
-  let shape='',session=null,selected=null,width=664,height=440,renderedTiles=null;
-  let layoutDirty=true,fitWidth=0,extent=null,disposed=false;
-  let selectedOperator=null,lastView=null;
-  const rangeNodes=new Map();
-  // Perspective can project tall maps beyond the nominal scene rectangle.
-  // Measure static tile geometry only after actual geometry/style changes,
-  // never on ordinary entity updates. Resize reuses these unscaled bounds.
-  const fit=()=>{
-    const available=viewport.clientWidth-4;
-    if(disposed || available<=0 || (!layoutDirty && fitWidth===available))return;
-    if(layoutDirty){
-      scene.style.transform='scale(1)';scene.style.left='0px';scene.style.top='0px';
-      const origin=scene.getBoundingClientRect();
-      let left=0,top=0,right=width,bottom=height;
-      for(const cell of cells.values())for(const element of [cell.node,...cell.node.children]){
-        if(element.classList.contains('live-unit') || element.classList.contains('preview-range'))continue;
-        const box=element.getBoundingClientRect();
-        left=Math.min(left,box.left-origin.left-2);top=Math.min(top,box.top-origin.top-2);
-        right=Math.max(right,box.right-origin.left+2);bottom=Math.max(bottom,box.bottom-origin.top+2);
-      }
-      extent={left,top,width:right-left,height:bottom-top};layoutDirty=false;
+
+  const cells = new Map();
+  let units = [], annotations = new Map(), range = new Map(), selectedUnit = null;
+  let latest = null, displayed = null, projection = null, fit = null, fitDirty = true, depthOverride;
+  let renderedTiles = null, renderedInput = null;
+  let unitsEnabled = realTimeEnabled();
+  let art = null, artLease, artKey, artToken = 0, retryArtAfter = 0;
+  let routes = null, routeInput = null, routeDirty = false, replay = false;
+  let active = true, offscreen = false, disposed = false, frame = 0, dirty = 0;
+  let sleepTimer = 0, dormant = false;
+  const budget = createCanvasBudget(() => {if (!active || offscreen) sleep();},() => {
+    fitDirty = true;
+    schedule();
+  });
+  const images = createImages(host,invalidate);
+  const targets = createMapTargets(scene,tileHost,unitHost,routeHost,detail,cells,{
+    interaction,onRange(key) { selectedUnit = key; updateRange(); },
+  });
+
+  function schedule() {
+    if (!frame && active && !offscreen && !disposed) frame = win.requestAnimationFrame(flush);
+  }
+  function invalidate(mask) {
+    dirty |= mask;
+    schedule();
+  }
+  function resetScene(clearSelection = true) {
+    targets.clear();
+    cells.clear();
+    routes?.destroy();
+    routes = null;
+    units = [];
+    range = new Map();
+    if (clearSelection) selectedUnit = null;
+    delete scene.dataset.previewRangeCount;
+    renderedTiles = renderedInput = null;
+  }
+  function setProjection(grid,depthEnabled) {
+    projection = createBoardProjection(grid.rows,grid.cols,depthEnabled);
+    fit = null;
+    depth.checked = depthEnabled;
+    scene.classList.toggle('map_render_hover',depthEnabled);
+    scene.classList.toggle('flat-live-terrain',adaptiveDepth && !depthEnabled);
+    scene.style.width = projection.width + 'px';
+    scene.style.height = projection.height + 'px';
+    Object.assign(routeHost.style,{
+      left:projection.planeLeft+'px', top:projection.planeTop+'px',
+      width:projection.planeWidth+'px', height:projection.planeHeight+'px',
+      transform:depthEnabled ? `perspective(${projection.distance}px) rotateX(30deg)` : '',
+    });
+  }
+  function fitLayers() {
+    if (!fitDirty && fit) return true;
+    const available = viewport.clientWidth - 4;
+    if (available <= 0) return false;
+    fitDirty = false;
+    const {left,top,width,height} = projection.extent;
+    const scale = Math.min(1,available/width);
+    const ratio = Math.min(win.devicePixelRatio || 1,2,Math.sqrt(MAX_PIXELS_PER_LAYER/(width*height*scale*scale)),
+      MAX_BACKING_EDGE / (Math.max(width,height) * scale));
+    const idealWidth = Math.max(1,Math.floor(width*scale*ratio));
+    const idealHeight = Math.max(1,Math.floor(height*scale*ratio));
+    const availablePixels = Math.floor(budget.available(idealWidth*idealHeight*layers.length) / layers.length);
+    if (!availablePixels) return false;
+    const resolution = Math.min(1,Math.sqrt(availablePixels/(idealWidth*idealHeight)));
+    const backingWidth = Math.min(availablePixels,Math.max(1,Math.floor(idealWidth*resolution)));
+    const backingHeight = Math.min(Math.floor(availablePixels/backingWidth),Math.max(1,Math.floor(idealHeight*resolution)));
+    if (fit?.scale === scale && fit.width === backingWidth && fit.height === backingHeight) return true;
+    fit = {scale,width:backingWidth,height:backingHeight};
+    targets.fit(scale);
+    sizer.style.width = width*scale+'px';
+    sizer.style.height = height*scale+'px';
+    scene.style.transform = `translate(${-left*scale}px,${-top*scale}px) scale(${scale})`;
+    for (const {canvas} of layers) {
+      Object.assign(canvas.style,{left:left+'px',top:top+'px',width:width+'px',height:height+'px'});
+      // Clear the old buffer before growing either edge, avoiding a transient
+      // intermediate image that uses one large edge from each allocation.
+      canvas.width = 0;
+      canvas.height = backingHeight;
+      canvas.width = backingWidth;
     }
-    const scale=Math.min(1,available/extent.width);
-    scene.style.transform=`scale(${scale})`;scene.style.left=-extent.left*scale+'px';scene.style.top=-extent.top*scale+'px';
-    sizer.style.width=extent.width*scale+'px';sizer.style.height=extent.height*scale+'px';fitWidth=available;
+    budget.commit(backingWidth*backingHeight*layers.length);
+    dirty |= ALL;
+    return true;
+  }
+  function paint(layer, draw) {
+    const {canvas,context} = layers[Math.log2(layer)];
+    const {left,top,width,height} = projection.extent;
+    const sx = canvas.width/width, sy = canvas.height/height;
+    context.resetTransform();
+    context.clearRect(0,0,canvas.width,canvas.height);
+    context.setTransform(sx,0,0,sy,-left*sx,-top*sy);
+    draw(context);
+  }
+  function flush() {
+    frame = 0;
+    if (disposed || !active || offscreen || !latest) return;
+    dormant = false;
+    const {view,grid,placeholder} = latest;
+    const depthEnabled = depthOverride ?? (!adaptiveDepth ||
+      (grid.rows*grid.cols < 192 && Math.max(grid.rows,grid.cols) <= 24));
+    const newScene = !sameScene(displayed,latest);
+    const newProjection = newScene || !projection || displayed.depth !== depthEnabled;
+    if (newScene) resetScene();
+    if (newProjection) setProjection(grid,depthEnabled);
+    if (!fitLayers()) return;
+    displayed = {...latest,depth:depthEnabled};
+    if (!placeholder) loadArt(view.snapshotId);
+    const tileInput = placeholder ? null : view.tiles;
+    const terrainChanged = newProjection || !sameTiles(renderedTiles,tileInput);
+    if (terrainChanged) {
+      projectTiles(tileInput,grid,placeholder,depthEnabled);
+      dirty |= ALL;
+    }
+    renderedTiles = tileInput;
+    const renderUnits = realTimeEnabled();
+    if (unitsEnabled !== renderUnits || renderUnits && (terrainChanged || renderedInput !== view)) {
+      projectUnits(view,placeholder || !renderUnits,depthEnabled);
+      renderedInput = view;
+      unitsEnabled = renderUnits;
+    }
+    if (dirty & TERRAIN) paint(TERRAIN,ctx => drawTerrain(ctx,cells.values(),art,images,coords.checked));
+    if (dirty & ANNOTATIONS) {
+      const overlay = range.size ? new Map([...annotations,...range]) : annotations;
+      targets.annotate(overlay);
+      paint(ANNOTATIONS,ctx => drawAnnotations(ctx,cells,overlay));
+    }
+    if (dirty & UNITS) paint(UNITS,ctx => drawUnits(ctx,units,images,art));
+    dirty = 0;
+    if (!routes) {
+      routes = createRouteOverlay(routeHost,grid.cols,grid.rows);
+      routes.setAnimationEnabled(renderUnits);
+      routeDirty = true;
+    }
+    routes.setActive(true);
+    if (routeDirty) {
+      routes.update(routeInput?.routes ?? [],routeInput?.select);
+      routeDirty = false;
+    }
+    if (replay) { replay = false; routes.replay(); }
+  }
+
+  function projectTiles(tiles,grid,placeholder,depthEnabled) {
+    // Populate once in depth order, then iterate the same cells on subsequent terrain updates.
+    if (!cells.size) for (let row=grid.rows-1;row>=0;row--) for (let col=0;col<grid.cols;col++) {
+      const key = cellKey(row,col);
+      cells.set(key,{key,row,col,coordinate:String.fromCharCode(65+row)+(col+1)});
+    }
+    for (const cell of cells.values()) cell.tile = null;
+    for (const tile of tiles ?? []) {
+      const cell = cells.get(cellKey(tile.row,tile.col));
+      if (cell) cell.tile = tile;
+    }
+    for (const cell of cells.values()) {
+      const {col,row,tile} = cell;
+      cell.info = tile && describeTile(tile,art,depthEnabled);
+      const lift = cell.info?.lift || 0;
+      cell.ground = projection.quad(col,row);
+      cell.top = lift ? projection.quad(col,row,lift) : cell.ground;
+      cell.center = projection.point(col,row,lift);
+    }
+    targets.terrain(placeholder,grid);
+  }
+  function projectUnits(view,placeholder,depthEnabled) {
+    const next = [];
+    for (const item of placeholder ? [] : view.markers ?? []) {
+      const anchor = markerAnchor(item.x,item.y,view.rows,view.cols);
+      const cell = anchor && cells.get(cellKey(anchor.row,anchor.col));
+      if (!cell) continue;
+      const source = view.sources?.[item.kind === 'enemy' ? 'enemyLayout' : 'allyLayout'] ?? {};
+      const device = deviceId(item), visual = operatorVisual(item), icon = portrait(item,visual) || '';
+      const sprite = device && !(preferPortrait && icon) ? art?.visuals?.devices[device] : null;
+      const center = projection.point(item.x,item.y,depthEnabled ? (cell.info?.lift || 0)+5 : 0);
+      next.push({key:`${item.kind}:${item.id}`,kind:item.kind,item,source,center,cell,icon,sprite,visual,
+        size:(sprite || icon ? 32 : 18)*center.scale,
+        interactive:Boolean(visual || interaction?.onMarker && item.kind === 'ally'),
+        old:source.state === 'last_known' || item.displayOld === true,
+        label:(item.kind === 'enemy' ? '敌' : device ? '装' : '友')+(item.directionName || '')});
+    }
+    if (next.length !== units.length || next.some((unit,index) => !sameUnitDrawing(unit,units[index]))) dirty |= UNITS;
+    units = next;
+    targets.units(units);
+    if (selectedUnit) updateRange();
+  }
+  function updateRange() {
+    const item = units.find(unit => unit.key === selectedUnit)?.item;
+    if (!item) selectedUnit = null;
+    const next = new Map((item ? operatorRange(item).cells : []).map(point => [cellKey(point.row,point.col),{kind:'preview'}]));
+    if (next.size !== range.size || [...next.keys()].some(key => !range.has(key))) {
+      range = next;
+      scene.dataset.previewRangeCount = String(range.size);
+      dirty |= ANNOTATIONS;
+      schedule();
+    }
+  }
+  function loadArt(id) {
+    const key = id || '';
+    if (artKey === key && (!retryArtAfter || win.performance.now() < retryArtAfter)) return;
+    const token = ++artToken;
+    artLease?.release();
+    artLease = null;
+    if (art) { art = null; renderedTiles = renderedInput = null; }
+    artKey = key;
+    retryArtAfter = 0;
+    void acquireMapVisuals(key).then(lease => {
+      if (disposed || token !== artToken) {lease.release();return;}
+      artLease = lease;
+      art = lease.value;
+      delete scene.dataset.visuals;
+      renderedTiles = renderedInput = null;
+      invalidate(TERRAIN | UNITS);
+    }).catch(error => {
+      if (disposed || token !== artToken) return;
+      scene.dataset.visuals = 'unavailable';
+      retryArtAfter = win.performance.now() + 30000;
+      void reportDiagnostic('ui.asset_unavailable',error);
+    });
+  }
+
+  function pause() {
+    win.cancelAnimationFrame(frame);
+    frame = 0;
+    routes?.setActive(false);
+  }
+  function cancelSleep() {win.clearTimeout(sleepTimer);sleepTimer = 0;}
+
+  function sleep() {
+    cancelSleep();
+    if (dormant) return;
+    dormant = true;
+    pause();
+    for (const {canvas} of layers) canvas.width = canvas.height = 0;
+    budget.release();
+    images.clear();
+    artToken++;
+    artLease?.release();
+    artLease = art = artKey = null;
+    retryArtAfter = 0;
+    projection = fit = null;
+    fitDirty = true;
+    resetScene(false);
+    if (displayed) displayed = {session:displayed.session,grid:{rows:displayed.grid.rows,cols:displayed.grid.cols},
+      placeholder:displayed.placeholder,depth:displayed.depth};
+  }
+  let resize, visibility;
+  function observeVisibility([entry]) {
+    offscreen = !entry.isIntersecting;
+    if (offscreen) {
+      viewport.style.containIntrinsicBlockSize = sizer.style.height || '300px';
+      viewport.style.contentVisibility = 'hidden';
+      pause();
+      cancelSleep();
+      sleepTimer = win.setTimeout(sleep,SLEEP_DELAY_MS);
+    } else {
+      cancelSleep();
+      viewport.style.removeProperty('content-visibility');
+      schedule();
+    }
+  }
+  function bindViewport() {
+    resize = new win.ResizeObserver(() => { fitDirty = true; schedule(); });
+    resize.observe(viewport);
+    visibility = typeof win.IntersectionObserver === 'function'
+      ? new win.IntersectionObserver(observeVisibility, {rootMargin:'64px'}) : null;
+    visibility?.observe(viewport);
+  }
+  function moveViewport() {
+    const next = host.ownerDocument.defaultView;
+    if (!next || next === win) return;
+    pause();
+    cancelSleep();
+    resize.disconnect();
+    visibility?.disconnect();
+    win = next;
+    offscreen = false;
+    fitDirty = true;
+    viewport.style.removeProperty('content-visibility');
+    routes?.moveViewport();
+    bindViewport();
+    schedule();
+  }
+  bindViewport();
+  note?.addEventListener('breeze-note-document-changed', moveViewport);
+  depth.onchange = () => { depthOverride = depth.checked; schedule(); };
+  coords.onchange = () => {
+    scene.classList.toggle('hide-coords',!coords.checked);
+    invalidate(TERRAIN);
   };
-  const observer=new ResizeObserver(fit);observer.observe(viewport);
-  const refit=()=>{layoutDirty=true;fit();};
-  for(const link of root.querySelectorAll('link'))link.onload=refit;
-  scene.addEventListener('transitionend',event=>{if(event.target===scene.firstElementChild && event.propertyName==='transform')refit();});
-  depth.onchange=()=>{scene.classList.toggle('map_render_hover',depth.checked);refit();};
-  coords.onchange=()=>scene.classList.toggle('hide-coords',!coords.checked);
-  function clear(){scene.replaceChildren();cells.clear();markers.clear();rangeNodes.clear();shape='';selected=null;selectedOperator=null;lastView=null;renderedTiles=null;layoutDirty=true;detail.hidden=true;detail.textContent='';}
-  function drawRange(){
-    const item=lastView?.markers.find(item=>`${item.kind}:${item.id}`===selectedOperator);
-    const result=item?operatorRange(item):null;
-    const wanted=new Set();
-    for(const point of result?.cells||[]){
-      const key=`${point.row}:${point.col}`,cell=cells.get(key);if(!cell)continue;
-      wanted.add(key);
-      if(!rangeNodes.has(key))rangeNodes.set(key,node('span','preview-range',cell.node));
-    }
-    for(const [key,overlay] of rangeNodes)if(!wanted.has(key)){overlay.remove();rangeNodes.delete(key);}
-    if(!item)selectedOperator=null;
-  }
-  function show(cell){
-    if (!cell.tile) return;
-    cells.get(selected)?.node.classList.remove('selected');selected=cell.key;cell.node.classList.add('selected');
-    const t=cell.tile,bb=tileBlackboard(t,'timeline');
-    detail.hidden = false;
-    detail.textContent=`(${t.col}, ${t.row}) · ${t.tileKey}\n高度 ${t.heightType??'未知'} · 建造类型 ${t.buildableType??'未知'} · 通行掩码 ${t.passableMask??'未知'}\n${bb.provenance}\nblackboard: ${JSON.stringify(bb.board.entries)}${bb.board.issues.length?'\n'+bb.board.issues.join('；'):''}\n地块许可不等于此刻可部署；参数不等于当前地块模式。`;
-  }
-  function decorate(cell,t){
-    const key=t.tileKey,definition=definitions[key]||{},kind=definition.render_as||renamed[key]||key;
-    const high=t.heightType===1||t.heightType==='HIGHLAND';
-    const block=(high&&key!=='tile_flystart')||['tile_passable_wall','tile_passable_wall_forbidden'].includes(key);
-    const box=['tile_start','tile_end','tile_flystart','tile_crate','tile_start_cooperate','tile_end_cooperate'].includes(key);
-    const hole=['tile_hole','tile_deepwater'].includes(key),fence=['tile_fence','tile_fence_bound'].includes(key);
-    const allowed=['MELEE','RANGED','ALL'].includes(t.buildableType)||(typeof t.buildableType==='number'&&t.buildableType>0);
-    const tile=cell.node;
-    tile.className=cls('tile',kind,block&&'tile_block',box&&'tile_box',hole&&'tile_hole',fence&&'tile_fence',allowed&&key!=='tile_crate'&&'tile_deployable')+(selected===cell.key?' selected':'');
-    tile.style.zIndex=5900-10*t.row;tile.dataset.key=key;tile.setAttribute('aria-label',`${t.col},${t.row} ${key}`);
-    // Only decorative children change. Preserve attached entity nodes and focus.
-    for(const child of [...tile.children])if(!child.classList.contains('live-unit')&&!child.classList.contains('preview-range'))child.remove();
-    if(block||box||hole||fence)for(const face of ['tile_box_left','tile_box_top','tile_box_right'])node('span',cls(face),tile);
-    let index=0;
-    const overlay=(type,text,options=[])=>{const e=node('span',cls('tile_overlay',type,...options,options.includes('content_on_top')&&'tile_block_overlay','enable_animation'),tile,text);e.style.zIndex=5900-10*t.row+(++index);return e;};
-    const bb=tileBlackboard(t,'timeline');
-    if(definition.effect){
-      if(!key.startsWith('tile_yinyang')||bb.yinYang||key==='tile_yinyang_switch')overlay(definition.effect,undefined,[block&&'content_on_top',box&&'content_on_box',bb.yinYang]);
-      else node('span','unknown',tile,'?');
-    }
-    if(!['tile_hole','tile_empty','tile_deepwater','tile_smog'].includes(key)&&(block||!definition.content)){
-      const e=overlay('coord',String.fromCharCode(65+t.row)+(t.col+1),[block&&'content_fade_out_perspective']);e.dataset.coordinate='';
-    }
-    if(definition.content)overlay('content',definition.content,[block&&definition.content_on_top&&'content_on_top',box&&definition.content_on_top&&'content_on_box',key==='tile_hole'&&'content_fade_out_perspective']);
-    if(key==='tile_grvtybtn')overlay('button_tile_grvtybtn',bb.gravity);
-    if(allowed&&key!=='tile_crate')overlay('deployable',undefined,[block&&'content_on_top']);
-    tile.title=`${key} · (${t.col}, ${t.row})${!definitions[key]?' · 专属样式未知':''}`;
-  }
-  function update(view,nextSession){
-    if(session!==nextSession){clear();session=nextSession;}
-    const placeholder = !view.available && Boolean(emptyGrid);
-    host.hidden = !view.available && !placeholder;
-    if (host.hidden) { clear(); return; }
+  if (realTime) realTime.onchange = () => {
+    routes?.setAnimationEnabled(realTime.checked);
+    onRealTimeChange();
+    schedule();
+  };
+  for (const {canvas} of layers) canvas.addEventListener('contextrestored',() => invalidate(ALL));
 
-    const {rows, cols} = placeholder ? emptyGrid : view;
-    const nextShape = `${rows}:${cols}:${placeholder}`;
-    if (shape !== nextShape) {
-      clear();
-      shape = nextShape;
-      width = Math.max(664, cols * 50 + 100);
-      height = rows * 50 + 94;
-      if (placeholder) {
-        scene.setAttribute('role', 'img');
-        scene.setAttribute('aria-label', '空棋盘，暂无地图数据');
-      } else {
-        scene.removeAttribute('role');
-        scene.removeAttribute('aria-label');
+  return {
+    get realTimeEnabled() {return realTimeEnabled();},
+    update(view,session,placeholderGrid = emptyGrid) {
+      const placeholder = !view.available && Boolean(placeholderGrid);
+      const grid = placeholder ? placeholderGrid : view;
+      const available = (view.available || placeholder) && Number.isSafeInteger(grid.rows) &&
+        Number.isSafeInteger(grid.cols) && grid.rows > 0 && grid.cols > 0 && grid.rows*grid.cols <= 65536;
+      if (host.hidden !== !available) host.hidden = !available;
+      const next = available ? {view,session,placeholder,grid} : null;
+      const same = sameScene(latest,next);
+      if (!same) {
+        annotations = new Map();
+        routeInput = null;
+        replay = false;
+        routes?.setActive(false);
       }
+      if (next && same && !realTimeEnabled() && sameTiles(latest.view.tiles,view.tiles) &&
+          latest.view.snapshotId === view.snapshotId) return;
+      latest = next;
+      if (next) schedule();
+      else if (displayed) {
+        sleep();
+        resetScene();
+        displayed = null;
+      }
+    },
+    annotate(next) {
+      if (next === annotations) return;
+      annotations = next;
+      invalidate(ANNOTATIONS);
+    },
+    showRoutes(routes = [],select) {
+      if (routes === routeInput?.routes && select === routeInput.select) return;
+      routeInput = {routes,select};
+      routeDirty = true;
+      schedule();
+    },
+    replayRoutes() { if (realTimeEnabled()) {replay = true; schedule();} },
+    setActive(next) {
+      if (active === next || disposed) return;
+      active = next;
+      if (next) {cancelSleep();schedule();}
+      else sleep();
+    },
+    destroy() {
+      disposed = true;
+      sleep();
+      resize.disconnect();
+      visibility?.disconnect();
+      note?.removeEventListener('breeze-note-document-changed', moveViewport);
+      images.clear();
+      resetScene();
+      root.replaceChildren();
+    },
+  };
+}
 
-      scene.style.width = width + 'px';
-      scene.style.height = height + 'px';
-      const grid = node('div', cls('tile_rows'), scene);
-      for (let row = 0; row < rows; row++) {
-        const line = node('div', cls('tile_row'), grid);
-        for (let col = 0; col < cols; col++) {
-          const wrap = node('div', cls('tile_wrapper'), line);
-          const tile = node('div', cls('tile'), wrap);
-          const key = `${row}:${col}`;
-          const cell = {key, node: tile, tile: null, signature: null};
-          cells.set(key, cell);
-          tile.dataset.cell = key;
-          if (placeholder) {
-            const coordinate = node('span', cls('tile_overlay', 'coord'), tile,
-              String.fromCharCode(65 + row) + (col + 1));
-            coordinate.dataset.coordinate = '';
-          } else {
-            tile.tabIndex = 0;
-            tile.setAttribute('role', 'button');
-            tile.onclick = () => show(cell);
-            tile.onkeydown = event => {
-              if (event.key !== 'Enter' && event.key !== ' ') return;
-              event.preventDefault();
-              show(cell);
-            };
-          }
+function sameScene(a,b) {
+  return a === b || Boolean(a && b && a.session === b.session && a.placeholder === b.placeholder &&
+    a.grid.rows === b.grid.rows && a.grid.cols === b.grid.cols);
+}
+
+function sameTiles(a,b) {
+  return a === b || Boolean(a && b && a.length === b.length &&
+    a.every((tile,index) => tile === b[index] || JSON.stringify(tile) === JSON.stringify(b[index])));
+}
+
+function sameUnitDrawing(a,b) {
+  return a.center.x === b.center.x && a.center.y === b.center.y && a.size === b.size &&
+    a.icon === b.icon && a.sprite === b.sprite && a.label === b.label && a.old === b.old && a.kind === b.kind;
+}
+
+function createImages(host, invalidate) {
+  const entries = new Map();
+  return {
+    get(url,layers) {
+      let entry = entries.get(url);
+      if (!entry) {
+        if (entries.size >= 256) {
+          const key = entries.keys().next().value;
+          entries.get(key).image.onload = null;
+          entries.delete(key);
         }
+        const image = host.ownerDocument.createElement('img');
+        entry = {image,layers};
+        entries.set(url,entry);
+        image.referrerPolicy = 'no-referrer';
+        image.onload = () => invalidate(entry.layers);
+        image.src = url;
       }
-    }
-    if (placeholder) { fit(); return; }
-    if(renderedTiles!==view.tiles){
-      for(const t of view.tiles){
-        const cell=cells.get(`${t.row}:${t.col}`);if(!cell)continue;
-        const geometryChanged=!cell.tile || cell.tile.tileKey!==t.tileKey || cell.tile.heightType!==t.heightType;
-        const signature=JSON.stringify(t);cell.tile=t;
-        if(cell.signature!==signature){
-          if(geometryChanged)layoutDirty=true;
-          decorate(cell,t);cell.signature=signature;if(selected===cell.key)show(cell);
-        }
-      }
-      renderedTiles=view.tiles;
-    }
-    fit();
-    const wanted=new Set();
-    for(const item of view.markers){
-      const anchor=markerAnchor(item.x,item.y,view.rows,view.cols);
-      if(!anchor)continue;
-      const {col,row,dx,dy}=anchor,cell=cells.get(`${row}:${col}`);
-      if(!cell)continue;
-      const key=`${item.kind}:${item.id}`;wanted.add(key);let marker=markers.get(key);
-      if(!marker){marker=node('span','live-unit '+item.kind);markers.set(key,marker);}
-      if(marker.parentNode!==cell.node)cell.node.append(marker);
-      const source=view.sources[item.kind==='enemy'?'enemyLayout':'allyLayout'];
-      const old=source.state==='last_known'||item.displayOld===true;
-      const label=(item.kind==='enemy'?'敌':'友')+(item.directionName||'');
-      const visual=operatorVisual(item),icon=portrait(item,visual)||'';
-      // Rebuild only when identity/portrait changes, not every sampling frame.
-      if(marker.dataset.icon!==icon){
-        marker.replaceChildren();marker.dataset.icon=icon;
-        marker.classList.toggle('portrait',Boolean(icon));
-        if(icon){const img=node('img','operator-icon',marker);img.alt=item.name||visual?.definition.name||String(item.id);img.referrerPolicy='no-referrer';img.onerror=()=>{img.hidden=true;marker.classList.add('portrait-failed');};img.src=icon;}
-        marker.classList.remove('portrait-failed');
-        node('span','unit-label',marker);
-      }
-      const caption=marker.querySelector('.unit-label');if(caption.textContent!==label)caption.textContent=label;
-      if(visual){
-        marker.tabIndex=0;marker.setAttribute('role','button');marker.setAttribute('aria-label',`${item.name||visual.definition.name}：查看配置范围`);
-        marker.onclick=event=>{event.stopPropagation();selectedOperator=key;drawRange();};
-        marker.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();selectedOperator=key;drawRange();}};
-      }else{marker.removeAttribute('tabindex');marker.removeAttribute('role');marker.removeAttribute('aria-label');marker.onclick=null;marker.onkeydown=null;}
-      marker.style.opacity=old?'0.6':'1';
-      marker.style.transform=`translate(${dx*52}px,${-dy*52}px) translateZ(28px)`;
-      marker.title=`${item.name||item.enemyId||item.characterId||item.id} · (${item.x}, ${item.y})\n${old?'旧 · ':''}来源 F${item.displayFrame??source.sourceFrame??'未知'}`;
-    }
-    for(const [key,marker] of markers)if(!wanted.has(key)){marker.remove();markers.delete(key);}
-    lastView=view;drawRange();
-  }
-  return {update,destroy(){disposed=true;observer.disconnect();root.replaceChildren();}};
+      entry.layers |= layers;
+      return entry.image.complete && entry.image.naturalWidth ? entry.image : null;
+    },
+    clear() {
+      for (const entry of entries.values()) entry.image.onload = null;
+      entries.clear();
+    },
+  };
 }

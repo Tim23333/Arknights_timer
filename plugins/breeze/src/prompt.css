@@ -1,0 +1,75 @@
+.tl-dialog-layer[data-breeze-prompt] {
+  padding: 12px;
+}
+
+.tl-dialog-layer[data-breeze-prompt] .tl-dialog {
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 16px;
+  background: var(--control-paper, #e2d4bc);
+  border-radius: 12px;
+  animation-name: breeze-prompt-in;
+  animation-duration: 160ms;
+}
+
+.tl-dialog-layer[data-breeze-prompt][data-state="closing"] .tl-dialog {
+  animation: breeze-prompt-in 140ms reverse both;
+}
+
+.breeze-prompt-placed .tl-dialog {
+  position: absolute;
+  margin: 0;
+}
+
+.breeze-prompt-nested .tl-dialog-backdrop {
+  background: transparent;
+}
+
+.breeze-prompt-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.breeze-prompt-header img {
+  flex: 0 0 48px;
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+}
+
+.breeze-prompt-header h2 {
+  margin-bottom: 4px;
+}
+
+.breeze-prompt-header p {
+  margin-bottom: 0;
+  white-space: pre-line;
+}
+
+.tl-dialog-layer[data-breeze-prompt] .tl-cancel:hover {
+  background: var(--control-hover, #d8c5ab);
+}
+
+.tl-dialog-layer[data-breeze-prompt] .tl-dialog-actions {
+  flex-wrap: wrap;
+}
+
+.tl-dialog-layer[data-breeze-prompt] .tl-confirm-error {
+  margin: 10px 0 0;
+  color: var(--red, #9b3447);
+}
+
+@keyframes breeze-prompt-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tl-dialog-layer[data-breeze-prompt] .tl-dialog,
+  .tl-dialog-layer[data-breeze-prompt][data-state="closing"] .tl-dialog {
+    animation-name: tl-dialog-fade;
+  }
+}

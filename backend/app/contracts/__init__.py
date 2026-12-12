@@ -13,6 +13,17 @@ from pathlib import Path
 
 
 @lru_cache(maxsize=1)
+def _garrison_schema():
+    path = (Path(sys._MEIPASS) / 'backend/app/contracts/garrison_evidence.schema.json'
+            if getattr(sys, 'frozen', False) else Path(__file__).with_name('garrison_evidence.schema.json'))
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def garrison_evidence_contract():
+    return copy.deepcopy(_garrison_schema())
+
+
+@lru_cache(maxsize=1)
 def _schema():
     # Frozen modules are imported as app.*, while the data bundle destination
     # is backend/app/contracts. Do not assume those two __file__ paths match.

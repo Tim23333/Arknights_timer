@@ -7,7 +7,7 @@ import psutil
 import pytest
 
 from backend.app.services import garrison_host_source as host
-from backend.app.services.garrison_host_source import HostSource, Target, discover_target, detect_pc_status
+from backend.app.services.garrison_host_source import HostSource, Target, discover_target
 from backend.app.services.garrison_npcap import Observed, SourceError
 from backend.app.services.garrison_packets import Endpoint, Flow, decode_segment
 
@@ -63,11 +63,11 @@ def test_selection_is_pid_owned_and_pc_is_independent(monkeypatch):
     monkeypatch.setattr(psutil, 'net_connections', lambda **_: connections)
     assert discover_target(False).flows == frozenset({FLOW})
     assert {f.remote.port for f in discover_target(True).flows} == {443}
-    assert detect_pc_status() == 'waiting_match'
+    assert discover_target(True).state == 'waiting_match'
     processes.append(process(6, 'Arknights.exe'))
-    assert detect_pc_status() == 'ambiguous_target'
+    assert discover_target(True).state == 'ambiguous_target'
     processes[:] = [process(5, 'MuMuVMMHeadless.exe')]
-    assert detect_pc_status() == 'waiting_game'
+    assert discover_target(True).state == 'waiting_game'
 
 
 def test_socket_enumeration_denial(monkeypatch):
@@ -75,42 +75,40 @@ def test_socket_enumeration_denial(monkeypatch):
     def denied(**_):
         raise psutil.AccessDenied()
     monkeypatch.setattr(psutil, 'net_connections', denied)
-    assert detect_pc_status() == 'discovery_unavailable'
-    assert discover_target(True).discovery_error == 'socket_table.AccessDenied'
+    target = discover_target(True)
+    assert target.state == 'discovery_unavailable'
+    assert target.discovery_error == 'socket_table.AccessDenied'
 
 
-def test_pc_check_requires_an_established_connection_owned_by_the_game(monkeypatch):
+def test_pc_host_source_keeps_opening_and_closing_connections_owned_by_the_game(monkeypatch):
     game = process(4, 'ARKNIGHTS.EXE')
     candidate = conn(game.pid, 443)
     unrelated = conn(27, 6001)
     install_processes(monkeypatch, [game])
     monkeypatch.setattr(psutil, 'net_connections', lambda **_: [candidate, unrelated])
-    for state in ('SYN_SENT', 'SYN_RECV', 'CLOSE_WAIT'):
+    for state in ('SYN_SENT', 'SYN_RECV', 'ESTABLISHED', 'CLOSE_WAIT'):
         candidate.status = state
-        assert detect_pc_status() == 'waiting_connection'
-        assert discover_target(True).flows  # Capture can still see opening and closing frames.
-    candidate.status = 'ESTABLISHED'
-    assert detect_pc_status() == 'waiting_match'
+        assert {flow.remote.port for flow in discover_target(True).flows} == {443}
     candidate.status = 'CLOSED'
-    assert detect_pc_status() == 'waiting_connection'
+    assert discover_target(True).state == 'waiting_connection'
 
 
-def test_pc_check_ignores_exited_candidates_and_rechecks_after_socket_scan(monkeypatch):
+def test_pc_target_ignores_exited_candidates_and_rechecks_after_socket_scan(monkeypatch):
     exited, game = process(4, 'Arknights.exe'), process(5, 'Arknights.exe')
     exited.is_running = lambda: False
     install_processes(monkeypatch, [exited, game])
     monkeypatch.setattr(psutil, 'net_connections', lambda **_: [conn(game.pid)])
-    assert detect_pc_status() == 'waiting_match'
+    assert discover_target(True).state == 'waiting_match'
 
     def race(**_):
         game.is_running = lambda: False
         return [conn(game.pid)]
 
     monkeypatch.setattr(psutil, 'net_connections', race)
-    assert detect_pc_status() == 'waiting_game'
+    assert discover_target(True).state == 'waiting_game'
 
 
-def test_windows_pc_check_finds_game_reusing_a_pid_cached_under_another_name(monkeypatch):
+def test_windows_pc_target_finds_game_reusing_a_pid_cached_under_another_name(monkeypatch):
     cached_other = process(17, 'launcher.exe')
     game = process(17, 'Arknights.exe')
     current = [cached_other]
@@ -118,18 +116,18 @@ def test_windows_pc_check_finds_game_reusing_a_pid_cached_under_another_name(mon
     monkeypatch.setattr(psutil, 'WINDOWS', True)
     monkeypatch.setattr(psutil, 'process_iter', lambda *_: [cached_other])
     monkeypatch.setattr(psutil, 'net_connections', lambda **_: [conn(17)])
-    assert detect_pc_status() == 'waiting_game'
+    assert discover_target(True).state == 'waiting_game'
     current[:] = [game]
-    assert detect_pc_status() == 'waiting_match'
+    assert discover_target(True).state == 'waiting_match'
     # PID recycled again between the naming snapshot and opening the candidate.
     monkeypatch.setattr(psutil, 'Process', lambda _: cached_other)
-    assert detect_pc_status() == 'waiting_game'
+    assert discover_target(True).state == 'waiting_game'
 
 
 def test_windows_process_snapshot_failure_distinct_from_game_missing(monkeypatch):
     monkeypatch.setattr(psutil, 'WINDOWS', True)
     monkeypatch.setattr(host, '_list_processes_toolhelp', lambda: [])
-    assert detect_pc_status() == 'discovery_unavailable'
+    assert discover_target(True).state == 'discovery_unavailable'
 
 
 def test_ipv6_link_local_different_owners_on_different_adapters_is_ambiguous(monkeypatch):
@@ -501,7 +499,7 @@ def test_permission_status_and_close_on_setup_failure():
     from backend.app.services.garrison_npcap import Npcap
     lib = Mock()
     lib.pcap_create.return_value = 99
-    for name in ('pcap_set_snaplen', 'pcap_set_promisc', 'pcap_set_timeout', 'pcap_set_immediate_mode'):
+    for name in ('pcap_set_snaplen', 'pcap_set_promisc', 'pcap_set_timeout', 'pcap_set_immediate_mode', 'pcap_set_buffer_size'):
         getattr(lib, name).return_value = 0
     lib.pcap_activate.return_value = -8
     cap = object.__new__(Npcap)
@@ -573,7 +571,7 @@ def test_npcap_local_devices_only_and_native_lifecycle(monkeypatch):
     lib.pcap_freealldevs.assert_called_once()
     lib.pcap_create.return_value = 55
     for name in ('pcap_set_snaplen', 'pcap_set_promisc', 'pcap_set_timeout', 'pcap_set_immediate_mode',
-                 'pcap_activate', 'pcap_datalink', 'pcap_setnonblock'):
+                 'pcap_activate', 'pcap_datalink', 'pcap_setnonblock', 'pcap_set_buffer_size', 'pcap_compile', 'pcap_setfilter'):
         getattr(lib, name).return_value = 0
     handle = api.open(loopback)
     def stats(h, pointer):
@@ -598,11 +596,7 @@ def test_npcap_local_devices_only_and_native_lifecycle(monkeypatch):
         native.Npcap()
 
 
-def test_no_handles_without_target_and_no_driver_in_pc_detection(monkeypatch):
-    install_processes(monkeypatch, [process(1, 'Arknights.exe')])
-    monkeypatch.setattr(psutil, 'net_connections', lambda **_: [])
-    monkeypatch.setattr(host, 'Npcap', lambda: pytest.fail('detection started capture'))
-    assert host.detect_pc_status() == 'waiting_connection'
+def test_no_handles_without_unique_target():
     stop = ClockStop()
     dep = SimpleNamespace(devices=lambda: pytest.fail('ambiguous owner started capture'))
     statuses = []
@@ -663,7 +657,7 @@ def test_pc_worker_retries_automatically_and_logs_interruption_against_original_
     capture = HostCapture(notify=lambda: None, report_store=store,
                           source=lambda pc: SimpleNamespace(run=replay), diagnostic=logger.emit)
     try:
-        capture.configure((True, True))
+        capture.configure('pc')
         paused = wait_for(lambda: capture.snapshot().get('lastBattle'))
         original = paused['captureSessionId']
         assert not paused['finished']
@@ -712,7 +706,7 @@ def test_pc_engine_toggle_hard_resets_transport_but_keeps_its_own_report(tmp_pat
     store = GarrisonReportStore(tmp_path)
     host = HostCapture(notify=lambda: None, report_store=store, source=start_reader)
     try:
-        host.configure((True, True))
+        host.configure('pc')
         mode, send = readers.get(timeout=3)
         assert mode
         send(frame(300, full(522, 8, 3)) + frame(306, preparation([(114, 1, 0)]))
@@ -720,7 +714,7 @@ def test_pc_engine_toggle_hard_resets_transport_but_keeps_its_own_report(tmp_pat
         pc_id = host.snapshot()['captureSessionId']
         host.configure(None)
         assert host.snapshot()['status'] == 'disabled'
-        host.configure((True, False))
+        host.configure('emulator')
         mode, send = readers.get(timeout=3)
         assert not mode
         send(frame(302, scene(15, 6)))
@@ -728,7 +722,7 @@ def test_pc_engine_toggle_hard_resets_transport_but_keeps_its_own_report(tmp_pat
         send(frame(300, full(522, 15, 6)))
         other_id = host.snapshot()['captureSessionId']
         assert other_id != pc_id
-        host.configure((True, True))
+        host.configure('pc')
         mode, send = readers.get(timeout=3)
         assert mode
         send(frame(302, scene(15, 6)))
@@ -747,6 +741,45 @@ def test_pc_engine_toggle_hard_resets_transport_but_keeps_its_own_report(tmp_pat
     other_report = store.read(other_id, strict=True)
     assert other_report['capture']['target'] == 'emulator'
     assert '14' not in other_report['rounds']
+
+
+@pytest.mark.parametrize('link,prefix', [(101, b''), (0, struct.pack('<I', 2)),
+                                         (1, bytes(12) + bytes.fromhex('0800')),
+                                         (1, bytes(12) + bytes.fromhex('88a8 0001 8100 0002 0800'))])
+def test_npcap_queue_filter_keeps_game_tcp_and_skips_toolkit_traffic(tmp_path, link, prefix):
+    import ctypes as c
+    from backend.app.services import garrison_npcap as native
+    try:
+        api = native.Npcap()
+    except SourceError as exc:
+        if str(exc) == 'npcap_missing':
+            pytest.skip('Npcap not installed')
+        raise
+    ui = Flow(Endpoint('127.0.0.1', 53105), Endpoint('127.0.0.1', 5220))
+    outside = Flow(Endpoint('192.0.2.1', 53105), Endpoint('192.0.2.2', 5220))
+    packets = [prefix + ipv4(flow, data=payload) for flow, payload in
+               ((ui, b'ui'), (FLOW, b'game'), (outside, b'same-port'))]
+    udp = bytearray(ipv4(FLOW, data=b'unrelated'))
+    udp[9] = 17
+    packets.insert(0, prefix + udp)
+    file = tmp_path / 'queue.pcap'
+    file.write_bytes(struct.pack('<IHHIIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, link) +
+                     b''.join(struct.pack('<IIII', 1, 0, len(p), len(p)) + p for p in packets))
+    opening = api._lib.pcap_open_offline
+    opening.argtypes, opening.restype = [c.c_char_p, native._CharBuffer], native._Handle
+    handle = opening(str(file).encode('mbcs'), c.create_string_buffer(256))
+    assert handle
+    reader = native.NativeAdapter(api._lib, handle, link)
+    try:
+        native._filter_capture_queue(api._lib, handle, link, [5220])
+        # Tagged frames go through the full existing decoder, including nested VLANs.
+        if len(prefix) > 14:
+            assert reader.read() is False
+            assert reader.read().segment.payload == b'ui'
+        assert reader.read().segment.payload == b'game'
+        assert reader.read().segment.payload == b'same-port'
+    finally:
+        reader.close()
 
 
 def test_installed_npcap_header_abi_with_offline_capture(tmp_path):

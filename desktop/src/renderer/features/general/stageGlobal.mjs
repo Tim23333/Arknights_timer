@@ -2,7 +2,16 @@ import {sourceStopped} from '../../shared/components/attributeValue.mjs';
 import {formatValue} from '../../shared/data/model.mjs';
 import {createFieldDisplay} from '../../shared/data/fieldDisplay.mjs';
 import {createSourceMeta} from '../../shared/data/sourceMeta.mjs';
-import {createMapRenderer} from '../../shared/map/renderer.mjs';
+import {createMapRenderer, defaultEmptyGrid} from '../../shared/map/renderer.mjs';
+import {createEnemyPreviewWorkspace} from '../../shared/enemy-preview/workspace.mjs';
+import {createStageSimulatorWorkspace} from '../stage-simulator/workspace.mjs';
+import {createDeploymentWorkspace} from '../deployment-planner/workspace.mjs';
+import {liveBattleKey, liveBattleView} from './liveBattle.mjs';
+import {createBattleRecap} from '../roguelike/battleRecap.mjs';
+import {conditionPreviewScope, conditionReadScope, conditionRunVerification, conditionScope} from '../roguelike/conditionsModel.mjs';
+import {createRoguelikeConditionWorkspace} from '../roguelike/conditionsWorkspace.mjs';
+import {nodeFollowTarget, selectRoguelikeFollowSource} from '../roguelike/nodeFollow.mjs';
+import {reportDiagnostic} from '../../shared/api/diagnostics.mjs';
 
 const gateLabels = {spawning:'正在出怪',fragment_block:'片段条件阻塞',clearance_wait:'等待清敌',timeout_wait:'有限清敌等待',pre_delay:'波前等待',post_delay:'波后等待',mode_wait:'模式条件等待',finished:'调度结束',unknown:'门控未知'};
 const unavailable = state => ['unavailable','not_collected'].includes(state?.collectionState || state?.state);
@@ -146,9 +155,13 @@ export function stageGlobalView(data = {}, policy = {}) {
     listStates,
     stageId:visible(policy,'stageName') ? identity.stageId || identity.levelId || '—' : '未展示',
     nextEnemies:visible(policy,'nextWaveEnemies') && !unavailable(fieldRecord(global,'nextWaveEnemies')) && Array.isArray(waves.nextEnemies) ? waves.nextEnemies : [],
-    enemyLayout:visible(policy,'enemyLayout') && !unavailable(fieldRecord(units,'enemyLayout')) && Array.isArray(units.enemyLayout) ? units.enemyLayout : [],
-    allyLayout:visible(policy,'allyLayout') && !unavailable(fieldRecord(units,'allyLayout')) && Array.isArray(units.allyLayout) ? units.allyLayout : [],
+    enemyLayout:visibleLayout(units,'enemyLayout',policy),
+    allyLayout:visibleLayout(units,'allyLayout',policy),
   };
+}
+
+function visibleLayout(units,key,policy) {
+  return visible(policy,key) && !unavailable(fieldRecord(units,key)) && Array.isArray(units[key]) ? units[key] : [];
 }
 
 const tileProperties=['tileKey','heightType','buildableType','passableMask','playerSideMask','advancedBuildableMask'];
@@ -174,20 +187,20 @@ export function createTileProjection() {
 }
 
 /** Canonical coordinates are bottom-left; only display order is reversed here. */
-export function boardView(data = {}, policy = {}, projectTiles = flattenTiles) {
+export function boardView(data = {}, policy = {}, projectTiles = flattenTiles, realTime = true) {
   const payload = topicData(data,'stage_map',policy), base = payload.map;
   if (!visible(policy,'map') || unavailable(fieldRecord(payload,'map')) || !base || !Number.isInteger(base.rows) || !Number.isInteger(base.cols)
       || base.rows < 1 || base.cols < 1 || base.rows * base.cols > 65536 || !Array.isArray(base.tiles)
       || base.tiles.length !== base.rows || base.tiles.some(row => !Array.isArray(row) || row.length !== base.cols)) return {available:false,tiles:[],markers:[],unplaced:[]};
   const runtime = payload.mapRuntime;
-  const useRuntime = visible(policy,'mapRuntime') && !unavailable(fieldRecord(payload,'mapRuntime')) && runtime?.revision === base.revision
+  const useRuntime = realTime && visible(policy,'mapRuntime') && !unavailable(fieldRecord(payload,'mapRuntime')) && runtime?.revision === base.revision
     && Array.isArray(runtime.tiles) && runtime.tiles.length === base.rows && runtime.tiles.every(row => Array.isArray(row) && row.length === base.cols);
   const selected = useRuntime ? runtime : base, tiles = projectTiles(selected,base.rows,base.cols);
   const unitSession=data.stage_units?.meta?.sessionId, mapSession=payload.meta?.sessionId;
-  const scopedData=unitSession && mapSession && unitSession !== mapSession ? {...data,stage_units:{}} : data;
-  const view = stageGlobalView(scopedData,policy), units=topicData(scopedData,'stage_units',policy), markers = [], unplaced = [];
-  for (const [kind,items] of [['enemy',view.enemyLayout],['ally',view.allyLayout]]) {
-    for (const item of items) {
+  const matched = !unitSession || !mapSession || unitSession === mapSession;
+  const units=realTime && matched ? topicData(data,'stage_units',policy) : {}, markers = [], unplaced = [];
+  for (const [kind,key] of [['enemy','enemyLayout'],['ally','allyLayout']]) {
+    for (const item of visibleLayout(units,key,policy)) {
       const x = kind === 'enemy' ? item.position?.x : item.grid?.col;
       const y = kind === 'enemy' ? item.position?.y : item.grid?.row;
       const entry = {...item,kind,entityKind:item.kind,x,y};
@@ -197,9 +210,11 @@ export function boardView(data = {}, policy = {}, projectTiles = flattenTiles) {
     }
   }
   const mapField=useRuntime?'mapRuntime':'map';
+  const enemyState=listState(units,'enemyLayout',units.enemyLayout,policy);
+  const allyState=listState(units,'allyLayout',units.allyLayout,policy);
   const sources={map:{sourceFrame:sourceFrame(payload,mapField),state:fieldRecord(payload,mapField).collectionState || (useRuntime?'current':'static'),active:true},
-    enemyLayout:{sourceFrame:sourceFrame(units,'enemyLayout'),state:view.listStates.enemyLayout,active:view.listStates.enemyLayout === 'current'},
-    allyLayout:{sourceFrame:sourceFrame(units,'allyLayout'),state:view.listStates.allyLayout,active:view.listStates.allyLayout === 'current'}};
+    enemyLayout:{sourceFrame:sourceFrame(units,'enemyLayout'),state:enemyState,active:enemyState === 'current'},
+    allyLayout:{sourceFrame:sourceFrame(units,'allyLayout'),state:allyState,active:allyState === 'current'}};
   for(const key of ['enemyLayout','allyLayout']) if(sources[key].state==='last_known') sources[key].active=true;
   const active=Object.values(sources).filter(item=>item.active), frames=active.map(item=>item.sourceFrame);
   const frameRelation=active.length === 1 ? 'no_layout' : frames.some(frame=>frame === null) ? 'unknown_frame' : new Set(frames).size === 1 ? 'same_frame' : 'mixed_frames';
@@ -207,39 +222,88 @@ export function boardView(data = {}, policy = {}, projectTiles = flattenTiles) {
 }
 
 /** Stable DOM owner: only changed text/tiles/markers mutate; raw JSON is lazy. */
-export function createStageGlobalRenderer(root, {table, policy = () => ({}), retained = () => false}) {
-  const doc = root.ownerDocument, find = id => doc.getElementById(id);
+export function createStageGlobalRenderer(root, {table, policy = () => ({}), retained = () => false,
+  previewMode = () => false, summaryData = data => data, online = () => false, clockOnline = () => false,
+  request, openContent, actionFeedback, getById, offlineMode, focusWorkbench}) {
+  const doc = root.ownerDocument, find = getById ?? (id => doc.getElementById(id));
   const mapHost=find('global-perspective-map');
   const mapEmpty=find('global-map-empty');
+  const mapRetained=find('global-map-retained');
   const wavePanel=find('global-wave-panel'), mapPanel=find('global-map-panel');
-  const perspective=mapHost?createMapRenderer(mapHost):null;
+  const mapSection = mapPanel.closest('details.index-note');
+  const simulatorPanel=find('stage-simulator');
+  const deploymentPanel=find('deployment-planner');
+  let screenActive = true;
+  const mapVisible = () => screenActive && mapPanel.open && Boolean(mapSection?.open);
+  const onFollow = () => updateFollowers(lastFollowData);
+  const deployment=deploymentPanel ? createDeploymentWorkspace(deploymentPanel, onFollow, actionFeedback) : null;
+  let offlineStage = null, previousOfflineMap = null, lastMapData = {}, lastFollowData = {};
+  const recap = createBattleRecap();
+  let completedBattle = null, nodeReference = null, lastNodeReference = null, holdRogueView = false;
+  const simulator=simulatorPanel ? createStageSimulatorWorkspace(simulatorPanel, selection => {
+    offlineStage = selection;
+    if (mapPanel.open) drawMapPanels(lastData, lastMapData);
+  }, onFollow, actionFeedback) : null;
+  const perspective=mapHost?createMapRenderer(mapHost,{onRealTimeChange:() => {
+    if (mapPanel.open) drawMapPanels(lastData,lastMapData);
+  }}):null;
+  let appliedConditions, currentConditionScope, conditionSamples, editorNodeKey, canEditConditions = false;
+  const conditions = createRoguelikeConditionWorkspace(doc,{
+    loadStage:simulator?.loadConditionStage,feedback:actionFeedback,
+    onPreviewChange:onFollow,
+    onApply(next) {
+      appliedConditions = next;
+      if (!screenActive || !previewMode()) return;
+      simulator?.setRunConditions(next);
+      if (mapPanel.open) drawMapPanels(lastData,lastMapData);
+    },
+  });
+  const preview=find('enemy-preview-side') ? createEnemyPreviewWorkspace(doc, perspective, {
+    request, openContent,
+    visible:mapVisible,
+    openConditions:button => { focusWorkbench?.(); conditions.open(button); },
+  }) : null;
+  const suspendFoldedPreview = () => {if (!mapVisible()) preview?.suspend();};
+  mapPanel.addEventListener('toggle',suspendFoldedPreview);
+  mapSection?.addEventListener('toggle',suspendFoldedPreview);
+  const offlineOnly = () => previewMode() && (offlineMode?.() ?? root.closest('[data-rogue-offline]') !== null);
   const set = (id,value) => { const element=find(id), text=String(value); if (element && element.textContent !== text) element.textContent=text; };
   const facts = new Map(), tileNodes = new Map(), markerNodes = new Map();
   const display = createFieldDisplay(), topicDisplay=createStageTopicDisplay();
   const source = createSourceMeta(find('global-meta'), {sourceLabel:'运行采样帧',additionalFrames:[{key:'clockSourceFrame',label:'时钟来源帧'}]});
-  let shape = '', expiry = null, lastData = {}, previousMap = null, previousUnits = null, previousSession = null;
+  let shape = '', expiry = null, lastData = {}, previousMap = null, previousUnits = null, previousSession = null, previousEmptyGrid;
+  let previousRealTime;
   const displayPayloads = new WeakMap();
   const append = (tag,host,className,text) => {const element=doc.createElement(tag); if(className) element.className=className; if(text!==undefined) element.textContent=text; host.append(element); return element;};
   const factHost = find('global-facts');
   const counterHost = find('global-counters') || factHost;
   let projectTiles=createTileProjection(), renderedTiles=null;
   function updateSources(data) {
+    if (!screenActive) return;
+    data = summaryData(data);
     const payload=topicData(data,'stage_global',policy()), clock=data.clock || {};
     const sameSession=!sessionId(data) || !clock.meta?.sessionId || clock.meta.sessionId===sessionId(data);
     source.update({...payload.meta,sourceFrame:payload.meta?.runtimeFrame,
       clockSourceFrame:sameSession?clock.meta?.sourceFrame:null},'多来源采样');
   }
-  function drawMap(data) {
-    const currentSession=sessionId(data);
-    if (previousMap === data.stage_map && previousUnits === data.stage_units && previousSession === currentSession) return;
+  function drawMap(data, offlineMap = null) {
+    const emptyGrid = previewMode() ? defaultEmptyGrid : null;
+    const currentSession=offlineMap ? 'offline:' + offlineMap.revision : sessionId(data) ?? data.stage?.meta?.sessionId;
+    const realTime = perspective?.realTimeEnabled ?? true;
+    const unitInput = realTime ? data.stage_units : null;
+    if (offlineMap && previousOfflineMap === offlineMap && previousMap !== null) return;
+    if (previousMap === data.stage_map && previousUnits === unitInput && previousSession === currentSession && previousRealTime === realTime &&
+        previousOfflineMap === offlineMap && previousEmptyGrid === emptyGrid) return;
     if(previousSession!==currentSession) {projectTiles=createTileProjection();renderedTiles=null;}
-    previousMap=data.stage_map; previousUnits=data.stage_units; previousSession=currentSession;
-    const view = boardView(data,policy(),projectTiles), board=find('global-board'), markers=find('global-markers');
-    perspective?.update(view,currentSession);
+    previousMap=data.stage_map; previousUnits=unitInput; previousSession=currentSession; previousOfflineMap=offlineMap;
+    previousEmptyGrid=emptyGrid;
+    previousRealTime=realTime;
+    const view = offlineMap || boardView(data,policy(),projectTiles,realTime), board=find('global-board'), markers=find('global-markers');
+    perspective?.update(view,currentSession,emptyGrid);
     board.hidden=!view.available;
-    if (mapEmpty) mapEmpty.hidden=view.available;
+    if (mapEmpty) mapEmpty.hidden=view.available || Boolean(perspective && emptyGrid);
     if (!view.available) {
-      set('global-map-empty','地图不可用或未展示');
+      set('global-map-empty',mapEmpty?.hidden ? '' : '地图不可用或未展示');
       board.replaceChildren(); markers.replaceChildren(); tileNodes.clear(); markerNodes.clear();
       shape=''; renderedTiles=null; projectTiles=createTileProjection();
       return;
@@ -278,10 +342,145 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
     }
     for(const [key,marker] of markerNodes) if(!wanted.has(key)) {marker.remove(); markerNodes.delete(key);}
   }
+  function drawMapPanels(data, mapData) {
+    if (!mapVisible()) return;
+    const rogueMode = previewMode();
+    const historical = rogueMode && holdRogueView && lastNodeReference;
+    if (mapRetained) mapRetained.hidden = !(historical || (rogueMode && completedBattle && !nodeReference));
+    if (rogueMode && nodeReference) {
+      const {reference} = nodeReference;
+      drawMap({},reference?.map);
+      preview?.draw({},false,true,reference?.enemies,undefined,undefined,canEditConditions);
+      return;
+    }
+    const reference = rogueMode && !simulator?.following ? offlineStage : null;
+    const validScope = rogueMode && currentConditionScope && currentConditionScope.sessionId === data.stage?.meta?.sessionId;
+    const active = validScope && appliedConditions?.scope.sessionId === currentConditionScope.sessionId &&
+      appliedConditions?.scope.runId === currentConditionScope.runId &&
+      appliedConditions?.scope.nodeSlot === currentConditionScope.nodeSlot ? appliedConditions : null;
+    const configured = active && (offlineStage?.runConditions === active ? offlineStage.conditionPreview : active.preview);
+    const fallback = shown => {
+      if (!rogueMode || !simulator?.following || !offlineStage?.battleKey) return undefined;
+      const currentPolicy = policy();
+      if (currentPolicy.fields?.some(field => (field.id === 'stage_global.map' || field.id === 'enemy.eid') &&
+          (field.collect === false || field.display === false))) return undefined;
+      if (liveBattleKey(shown,currentPolicy) === offlineStage.battleKey) return offlineStage.enemies;
+      return undefined;
+    };
+    if (rogueMode && completedBattle && !reference) {
+      drawMap(completedBattle);
+      preview?.draw(completedBattle,true,true,undefined,fallback(completedBattle),undefined,canEditConditions);
+      return;
+    }
+    if (historical && !reference) {
+      drawMap({},historical.map);
+      preview?.draw({},false,true,historical.enemies,undefined,undefined,canEditConditions);
+      return;
+    }
+    if (offlineOnly()) {
+      drawMap({}, reference?.map);
+      preview?.draw({}, false, true, reference?.enemies,undefined,undefined,canEditConditions);
+      return;
+    }
+    drawMap(mapData,configured ? null : reference?.map);
+    preview?.draw(data,online(),rogueMode,reference?.enemies,fallback(data),configured,canEditConditions);
+  }
+
+  function updateNodeReference(target, withEnemies) {
+    const nextKey = target ? JSON.stringify([target.key,withEnemies ? target.inputs : null]) : null;
+    if ((nodeReference?.key ?? null) === nextKey) return;
+    nodeReference?.controller.abort();
+    nodeReference = null;
+    if (target) {
+      const controller = new AbortController();
+      const active = nodeReference = {key:nextKey,controller};
+      simulator.loadNodeReference(target,controller.signal,withEnemies).then(reference => {
+        if (controller.signal.aborted) return;
+        active.reference = reference;
+        if (reference?.map?.available) lastNodeReference = reference;
+        if (mapPanel.open) drawMapPanels(lastFollowData,lastMapData);
+      }).catch(error => {
+        if (!controller.signal.aborted) void reportDiagnostic('ui.asset_unavailable',error,actionFeedback?.scope?.());
+      });
+    }
+  }
+
+  const projectLiveTiles = createTileProjection();
+  let liveBoard, liveBoardKey;
+  function updateFollowers(data = lastData) {
+    if (!screenActive) return;
+    lastFollowData = data;
+    const visible = previewMode();
+    const currentPolicy = policy();
+    const blocked = id => currentPolicy.fields?.some(field => field.id === id &&
+      (field.collect === false || field.display === false));
+    const expanded = mapVisible();
+    const canRetain = visible && data.captureEngines?.source === 'pc' && !blocked('stage_global.map');
+    const retained = recap.update(data,currentPolicy.generation,online());
+    completedBattle = canRetain ? retained : null;
+    if ((data.captureEngines?.source && data.captureEngines.source !== 'pc') || blocked('stage_global.map')) lastNodeReference = null;
+    else if (blocked('enemy.eid') && lastNodeReference?.enemies) lastNodeReference = {...lastNodeReference,enemies:undefined};
+    const canFollowNode = visible && expanded && online() && !blocked('stage_global.map');
+    const allowed = canFollowNode && !blocked('enemy.eid');
+    const samples = [allowed,data.captureEngines?.source,data.roguelike,data.stage,data.stage_enemy_preview,currentPolicy.generation];
+    const conditionsChanged = !conditionSamples || samples.some((value,index) => value !== conditionSamples[index]);
+    if (conditionsChanged) {
+      conditionSamples = samples;
+      const next = allowed ? conditionScope(data,currentPolicy.generation) : null;
+      const waitingForSample = allowed && currentConditionScope && data.captureEngines?.source === 'pc' &&
+        data.stage?.meta?.sessionId === currentConditionScope.sessionId &&
+        data.stage.meta.policyGeneration === currentPolicy.generation &&
+        ['frame_inconsistent','read_failed'].includes(data.roguelike?.meta?.reason);
+      currentConditionScope = next ?? (waitingForSample ? currentConditionScope : null);
+      simulator?.setLiveRunConditions(currentConditionScope);
+    }
+    let battle = null, nodeTarget = null, reviewing = false;
+    let active;
+    if (visible && expanded && online()) {
+      active = !offlineOnly() && liveBattleKey(data,currentPolicy) ? data : null;
+      const target = canFollowNode ? nodeFollowTarget(data,currentPolicy.generation) : null;
+      const selected = selectRoguelikeFollowSource(active,target,completedBattle);
+      if (selected.battleData && (simulator?.following || deployment?.following)) {
+        battle = followedBattle(selected.battleData,currentPolicy);
+      }
+      nodeTarget = selected.nodeTarget;
+      reviewing = selected.reviewing && Boolean(battle);
+    }
+    holdRogueView = canRetain && !active && !nodeTarget;
+    const conditionSource = conditionReadScope(data,currentPolicy.generation);
+    if (conditionsChanged || editorNodeKey !== nodeTarget?.key) {
+      editorNodeKey = nodeTarget?.key;
+      const localScope = allowed ? conditionPreviewScope(data,conditionSource,nodeTarget) : null;
+      const editorScope = nodeTarget ? localScope : currentConditionScope ?? localScope;
+      canEditConditions = Boolean(editorScope);
+      conditions.update(editorScope,conditionRunVerification(data,currentPolicy.generation));
+    }
+    const conditionedTarget = conditions.previewInputs(nodeTarget,conditionSource);
+    if (simulator) updateNodeReference(conditionedTarget,allowed);
+    simulator?.update({visible,expanded,battle,nodeTarget:conditionedTarget,retain:holdRogueView,reviewing});
+    deployment?.update({visible,expanded,battle,nodeTarget:conditionedTarget,retain:holdRogueView,reviewing});
+    if (expanded) drawMapPanels(data,lastMapData);
+  }
+
+  function followedBattle(shown,currentPolicy) {
+    const stageMeta = shown.stage?.meta;
+    const sameSession = shown.stage_global?.meta?.sessionId === stageMeta?.sessionId;
+    const global = sameSession ? shown.stage_global : undefined;
+    const key = [stageMeta?.sessionId, currentPolicy, shown.stage_map, sharedStopped({stage_global:global})];
+    if (!liveBoardKey || key.some((value,index) => value !== liveBoardKey[index])) {
+      liveBoard = boardView({stage_map:shown.stage_map,stage_global:global,clock:{meta:stageMeta}},currentPolicy,projectLiveTiles);
+      liveBoardKey = key;
+    }
+    return liveBattleView(clockOnline() ? shown : {...shown,clock:null},currentPolicy,liveBoard);
+  }
   function draw(data = lastData, forceMap = false) {
+    if (!screenActive) return;
     lastData=data;
-    const view=stageGlobalView(data,policy()), payload=view.global;
-    const presentation=topicDisplay.project(data,policy()), presentedView=stageGlobalView(presentation.data,policy());
+    const summary = summaryData(data);
+    const blank = previewMode() && !summary.stage_global;
+    const view=stageGlobalView(summary,policy()), payload=view.global;
+    const presentation=topicDisplay.project(data,policy()), presentedView=stageGlobalView(summaryData(presentation.data),policy());
+    lastMapData = presentation.data;
     const columns=view.facts.map(item => ({key:item.id,fieldId:item.fieldId}));
     let displayPayload=displayPayloads.get(payload);
     if(!displayPayload || displayPayload.policy !== policy()
@@ -309,7 +508,7 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
       if(!value) {const box=append('div',item.counter ? counterHost : factHost,'global-fact'); append('span',box,'',item.label); value=append('strong',box); facts.set(item.id,value);}
       const cell=presented.cell(row,{key:item.id});
       const pending = item.counter && cell.freshness === 'unavailable' && !cell.code && item.record.reason === 'source_unverified';
-      const text = pending ? '来源待验证' : cell.text;
+      const text = blank ? '—' : pending ? '来源待验证' : cell.text;
       if(value.textContent!==text) value.textContent=text;
       if(value.dataset.freshness!==cell.freshness) value.dataset.freshness=cell.freshness;
     }
@@ -326,9 +525,30 @@ export function createStageGlobalRenderer(root, {table, policy = () => ({}), ret
         return {text, freshness:text === '—' ? 'unverified' : retained() ? 'last_known' : presentedView.listStates.nextEnemies};
       });
     }
-    set('global-wave-status',['current','last_known'].includes(presentedView.listStates.nextEnemies) ? `${presentedView.nextEnemies.length} 项配置${presentedView.listStates.nextEnemies==='last_known'?'（旧）':''}（不是已实例化敌人）` : listLabels[presentedView.listStates.nextEnemies] || '不可用');
+    set('global-wave-status',blank ? '—' : ['current','last_known'].includes(presentedView.listStates.nextEnemies) ? `${presentedView.nextEnemies.length} 项配置${presentedView.listStates.nextEnemies==='last_known'?'（旧）':''}（不是已实例化敌人）` : listLabels[presentedView.listStates.nextEnemies] || '不可用');
     if(forceMap) {previousMap=null;previousUnits=null;}
-    if (mapPanel.open) drawMap(presentation.data);
+    updateFollowers(data);
   }
-  return {draw, updateSources, destroy(){clearTimeout(expiry);perspective?.destroy();}};
+  return {draw, updateSources, updateFollowers,
+    prepareClose() {return deployment?.prepareClose() ?? {saved:true,recoverable:false};},
+    setActive(next) {
+      if (screenActive === next) return;
+      screenActive = next;
+      perspective?.setActive(next);
+      if (!next) {
+        preview?.suspend();
+        clearTimeout(expiry);
+        nodeReference?.controller.abort();
+        nodeReference = null;
+        conditionSamples = null;
+        appliedConditions = null;
+        conditions.suspend();
+        simulator?.suspend();
+        deployment?.suspend();
+      }
+    },
+    destroy(){clearTimeout(expiry);nodeReference?.controller.abort();conditions.destroy();preview?.destroy();
+      mapPanel.removeEventListener('toggle',suspendFoldedPreview);
+      mapSection?.removeEventListener('toggle',suspendFoldedPreview);
+      perspective?.destroy();simulator?.destroy();deployment?.destroy();}};
 }

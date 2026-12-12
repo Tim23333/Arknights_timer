@@ -8,6 +8,26 @@ from unittest.mock import Mock
 import pytest
 
 from backend.app.runtime.manual_addressing import ManualAddressing, _scan_values
+
+
+def test_compact_candidates_spill_and_reject_without_retaining_partial_batch(tmp_path, monkeypatch):
+    from array import array
+    from backend.app.runtime import manual_addressing as addressing
+
+    monkeypatch.setattr(addressing, 'data_root', lambda: tmp_path)
+    monkeypatch.setattr(addressing, '_RESULT_MEMORY_BYTES', 16)
+    monkeypatch.setattr(addressing, '_RESULT_TOTAL_BYTES', 40)
+    candidates = addressing._Candidates()
+    try:
+        candidates.append_batch(array('Q', [0x28, 0x128]))
+        candidates.append_batch(array('Q', [0x228, 0x328]))
+        assert candidates._file is not None
+        assert list(candidates) == [0x28, 0x128, 0x228, 0x328]
+        with pytest.raises(addressing._ScanBudgetExceeded):
+            candidates.append_batch(array('Q', [0x428, 0x528]))
+        assert len(candidates) == 4 and list(candidates.batch(2, 2)) == [0x228, 0x328]
+    finally:
+        candidates.close()
 import backend.app.runtime.manual_addressing as scanner
 
 
@@ -32,7 +52,7 @@ def test_float_scan_keeps_clock_alignment_and_partial_tail():
     values = bytearray(72)
     struct.pack_into("<f", values, 0x28, 12.5)
     struct.pack_into("<f", values, 0x2C, 12.5)
-    assert _scan_values(bytes(values) + b"x", 0, 12.0, 13.0) == [0x28]
+    assert list(_scan_values(bytes(values) + b"x", 0, 12.0, 13.0)) == [0x28]
 
 
 @pytest.mark.parametrize(

@@ -192,7 +192,9 @@ def test_wallpaper_upload_cannot_name_files_or_modify_garrison_reports(tmp_path)
     session = "f" * 32
     reports.save({"captureSessionId": session, "rounds": {},
                   "players": {"1": "回放玩家"}}, finished=True)
-    original = (reports.root / f"{session}.json").read_bytes()
+    original = reports.read(session, include_shop=False)
+    assert original and original["captureSessionId"] == session
+    database = reports.archive.path.read_bytes()
     background_root = tmp_path / "backgrounds"
     with wallpaper_server(background_root, report_store=reports) as origin:
         assert state(origin)["current"] is None
@@ -205,8 +207,9 @@ def test_wallpaper_upload_cannot_name_files_or_modify_garrison_reports(tmp_path)
         accepted(settings(origin, action="reset"))
         status, report, _ = request(origin, f"/api/garrison/reports/{session}")
         assert status == 200
-        assert json.loads(report) == json.loads(original)
-    assert (reports.root / f"{session}.json").read_bytes() == original
+        assert json.loads(report) == original
+    assert reports.read(session, include_shop=False) == original
+    assert reports.archive.path.read_bytes() == database
 
 @pytest.mark.parametrize("writing", [False, True])
 def test_corrupt_art_database_returns_storage_code(tmp_path, writing):
