@@ -19,6 +19,97 @@ from tools.enemy_health.memcore import (
 )
 
 
+class AdbDeviceSelectionTests(unittest.TestCase):
+    primary = '127.0.0.1:16384'
+    legacy = '127.0.0.1:7555'
+    second = '127.0.0.1:16416'
+    package = 'com.hypergryph.arknights.bilibili'
+    process = ('00000000-0000-0000-0000-000000000001', 100)
+    other_process = ('00000000-0000-0000-0000-000000000002', 100)
+
+    @staticmethod
+    def _online(*serials):
+        return [{'serial': serial, 'state': 'device'} for serial in serials]
+
+    def test_same_game_process_uses_primary_mumu_port(self):
+        mc = MemCore('adb.exe', adb_serial='')
+        rows = self._online(self.legacy, self.primary)
+        identities = {self.legacy: self.process, self.primary: self.process}
+        with patch.object(mc, '_device_rows', return_value=rows), \
+                patch.object(mc, '_pid_for_known_package', return_value=(self.package, 42)), \
+                patch.object(mc, '_read_process_instance',
+                             side_effect=lambda pid: identities[mc.adb_serial]) as read_identity:
+            mc._select_device()
+        self.assertEqual((mc.adb_serial, mc.package), (self.primary, self.package))
+        self.assertEqual(read_identity.call_count, 2)
+
+    def test_distinct_or_unidentified_devices_still_require_selection(self):
+        cases = {
+            'two instances with equal PIDs and start ticks': {
+                self.primary: self.process, self.second: self.other_process,
+            },
+            'one aliased instance alongside another instance': {
+                self.primary: self.process, self.legacy: self.process,
+                self.second: self.other_process,
+            },
+            'an unavailable identity': {self.primary: self.process, self.legacy: None},
+        }
+        for case, identities in cases.items():
+            with self.subTest(case=case):
+                mc = MemCore('adb.exe', adb_serial='')
+                with patch.object(mc, '_device_rows', return_value=self._online(*identities)), \
+                        patch.object(mc, '_pid_for_known_package', return_value=(self.package, 42)), \
+                        patch.object(mc, '_read_process_instance',
+                                     side_effect=lambda pid: identities[mc.adb_serial]):
+                    with self.assertRaisesRegex(RuntimeError, '多个在线设备'):
+                        mc._select_device()
+                self.assertEqual(mc.adb_serial, '')
+
+    def test_truncated_process_stat_requires_manual_selection(self):
+        mc = MemCore('adb.exe', adb_serial='')
+        rows = self._online(self.primary, self.legacy)
+        truncated = self.process[0] + '\n42 (com.hypergryph'
+        with patch.object(mc, '_device_rows', return_value=rows), \
+                patch.object(mc, '_pid_for_known_package', return_value=(self.package, 42)), \
+                patch.object(mc, 'shell', return_value=truncated):
+            with self.assertRaisesRegex(RuntimeError, '多个在线设备'):
+                mc._select_device()
+        self.assertEqual(mc.adb_serial, '')
+
+    def test_single_online_instance_does_not_probe_identity(self):
+        mc = MemCore('adb.exe', adb_serial='')
+        with patch.object(mc, '_device_rows', return_value=self._online(self.primary)), \
+                patch.object(mc, '_pid_for_known_package') as find_game, \
+                patch.object(mc, '_read_process_instance') as read_identity:
+            mc._select_device()
+        self.assertEqual(mc.adb_serial, self.primary)
+        find_game.assert_not_called()
+        read_identity.assert_not_called()
+
+    def test_one_running_game_among_several_instances_is_selected(self):
+        mc = MemCore('adb.exe', adb_serial='')
+        rows = self._online(self.primary, self.second)
+        with patch.object(mc, '_device_rows', return_value=rows), \
+                patch.object(mc, '_pid_for_known_package',
+                             side_effect=[('', 0), (self.package, 42)]), \
+                patch.object(mc, '_read_process_instance') as read_identity:
+            mc._select_device()
+        self.assertEqual((mc.adb_serial, mc.package), (self.second, self.package))
+        read_identity.assert_not_called()
+
+    def test_manual_legacy_port_stays_selected(self):
+        mc = MemCore('adb.exe', adb_serial=self.legacy)
+        rows = self._online(self.primary, self.legacy)
+        with patch.object(mc, '_require_adb', return_value='adb.exe'), \
+                patch('tools.enemy_health.memcore.query_adb_devices', return_value=rows), \
+                patch.object(mc, '_pid_for_known_package') as find_game, \
+                patch.object(mc, '_read_process_instance') as read_identity:
+            mc._select_device()
+        self.assertEqual(mc.adb_serial, self.legacy)
+        find_game.assert_not_called()
+        read_identity.assert_not_called()
+
+
 class _PrecisePositionMemCore:
     @staticmethod
     def is_ptr(value):
