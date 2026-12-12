@@ -40,16 +40,10 @@ C/D 盘绝对路径、当前工作目录或 PyInstaller `_MEIPASS` 解压目录�
 单局缓存复用计时器底层换局事件，不依赖自动扫描 UI 开关或单独的关卡 ID 比较；
 恢复历史保留原来源帧，禁止冒充当前采样，禁止访问已回收的对象指针。
 
-## 战斗模拟器开发基线
+## 战斗模拟器
 
-`Ark_emulator/ark_sim`（V2）是后续战斗仿真开发的统一底座。进入模拟器目录前阅读
-[Ark_emulator/AGENTS.md](Ark_emulator/AGENTS.md)，实际能力与入口见
-[V2 实现说明](Ark_emulator/docs/V2_IMPLEMENTATION.md)。
-
-`Ark_emulator/ark_emulator`（V1，包括阶段一原型）、旧网页、旧 AI 接口和旧测试为历史实现，
-仅用于离线数据提取和代码、行为样本参考。新功能、规则修复、干员和关卡扩展、UI/AI 接入与验收使用 V2；
-V2 运行时不得导入 V1 战斗、地图、技能、Buff、波次或 RNG 实现。
-此处的 V1/V2 指战斗模拟器，不涉及内存工具协议或服务器 API 的版本号。
+战斗仿真开发与验收已迁至独立仓库 [Ark_emulator](https://github.com/Tim23333/Ark_emulator)，请遵循该仓库的开发约定。
+本仓库继续维护安卓模拟器和 PC 客户端采集、游戏数据解析与桌面工具。
 
 ## 使用方法
 

@@ -3,4 +3,4 @@
 - `新手使用教程.md` — 桌面工具第一次使用指南（定位/扫描/监控）。
 - `关卡排轴数据格式.md` — 代理序列/操作记录的 JSON 格式说明。
 - [外链资源索引](EXTERNAL_RESOURCES.md) — 解包工具、数据仓库、历史资源与按需下载。
-- [V2 模拟器文档索引](../Ark_emulator/docs/README.md) — 当前仿真底座、作者指南与按关卡验收；V1 仅作历史数据提取和参考。
+- [Ark_emulator](https://github.com/Tim23333/Ark_emulator) — 独立的战斗模拟器仓库。

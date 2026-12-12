@@ -6,7 +6,7 @@ Source: data/battle/prefabs/[uc]projectiles.ab_unpacked/CAB-* (or the game's
 StreamingAssets copy). Each projectile GameObject has a movement component
 with `_speed` (grids/second); the table is keyed by GameObject name.
 
-Output: ark_emulator/ark_emulator/data_projectile_speeds.json
+Output: ark_parser/character/data_projectile_speeds.json
 """
 import glob
 import io as _io

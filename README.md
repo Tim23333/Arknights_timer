@@ -1,5 +1,3 @@
-> ArkSim V2 最新暂停与跨电脑接手说明：[2026-10-07完整交接](Ark_emulator/HANDOFF_20261007.md)。参考数据和冻结候选已打包进Git，环境/还原入口为 `Ark_emulator/Setup-Portable.ps1`。
-
 # 微风的工具包
 
 明日方舟游戏数据实时显示工具集：通过内存读取，实时显示**游戏时间、逻辑帧数、倍速状态、场上所有敌人的名称/血量/属性/坐标/技能CD、战斗随机数序列（已消耗+未来预测）**，并附带游戏数据解析与服务器接口逆向文档。
@@ -45,20 +43,9 @@ Electron 宿主管理的无界面 Python 后台提供以下采集能力：
 - **WebSocket 推送**：游戏数据实时推送给外部客户端
 - 窗口置顶、管理员权限自动提权
 
-## 战斗模拟器（Ark_emulator/）
+## 战斗模拟器
 
-当前开发底座为独立 **V2 `ark_sim`**。干员、敌人、技能、Buff 和状态机由内容定义组合，
-数值通过可替换的表达式、计算图和算法提供器执行；按关卡收集依赖并逐步验证。
-
-- **入口**：`Compiler` / `Engine` Python API，以及 `validate`、`explain`、`preview`、`run`、`replay` CLI。
-- **自定义**：任意单位 ID、属性与资源、组合技能、局部规则和整条计算管线。
-- **验收**：2026-10-02 的 332 项 V2 测试通过；0-1 夜刀与克洛丝模型 11 击杀、零漏怪，检查点续跑与完整事件回放一致。
-- **准确性范围**：当前是模型验证，真实客户端的命中帧、移动、教程和随机调用仍需校准。
-
-**V1 `ark_emulator` 及阶段一原型已标记为历史实现，仅用于离线数据提取和代码、行为样本参考。**
-旧网页、`Simulator`、`AgentEnv` 和旧测试不作为新功能入口或 V2 验收依据；后续模拟器开发统一在 V2 进行。
-
-快速开始与用法见 [Ark_emulator/README.md](Ark_emulator/README.md)。
+战斗仿真已迁至独立仓库 [Ark_emulator](https://github.com/Tim23333/Ark_emulator)。本仓库继续维护 PC 客户端和安卓模拟器的数据采集。
 
 ## 敌人监控原理（tools/enemy_health/）
 
@@ -136,7 +123,6 @@ MuMu 模拟器 (Android arm64)
 解包工具、游戏数据仓库和历史资源站点见 [外链资源索引](docs/EXTERNAL_RESOURCES.md)，其中附有查询和按需下载命令。
 
 ```
-├── Ark_emulator/           # 明日方舟战斗模拟器（见 Ark_emulator/README.md）
 ├── backend/                # QtCore 无界面采集后台
 │   ├── desktop_app.py      # 后台事件循环入口
 │   ├── run.py              # 启动入口
@@ -272,12 +258,9 @@ Windows 安装向导从上述 ZIP 构建。在安装了 Inno Setup 6.6 的构建
 
 打包详情见 [backend/README_BUILD.md](backend/README_BUILD.md)。
 
-## 游戏更新后如何同步更新模拟器
+## 游戏更新后如何同步数据表
 
-明日方舟数据分两层：**基础包**（大版本，随安装/重装更新）与**热更包**
-（每次热更新下载，覆盖同名表）。模拟器同步 = 重新解包 base+hot → 重建解析
-JSON → 更新 V2 关卡内容包 → 验证该关卡依赖与模型。V1 目录中的提取产物可作为离线输入，
-新增机制与算法统一在 `ark_sim` 和 V2 内容包中实现。步骤：
+基础包和热更包需要分别解包。合并时以热更包中的同名表为准。
 
 ### 1. 解包数据表（exportRaw，base 与 hot 各跑一遍）
 
@@ -309,36 +292,7 @@ python extract_enemy_data.py       # enemy_database/stage_enemy_usage/levels 等
 python build_sim_bundle.py         # stage_sim_bundle.json（模拟器关卡 bundle）
 ```
 
-### 4. 更新离线提取产物与 V2 内容包
-
-下表为历史数据提取产物及生成脚本，可继续作为离线转换输入；其存放在 V1 目录不表示 V2 依赖旧运行时：
-
-| 模拟器数据文件 | 生成来源 |
-|---|---|
-| `Ark_emulator/ark_emulator/data_buff_templates.json` | `unpack_work/buff_table_scan/parse_buff_templates.py` |
-| `Ark_emulator/ark_emulator/data_enemy_prefab_catalog_current.json` | `ark_parser/enemy/extract_prefab_skills.py`（enm_pfb 导出） |
-| `Ark_emulator/ark_emulator/data_level_assets_index.json` | 关卡资产解包（`unpack_work/level_assets*`） |
-| `Ark_emulator/ark_emulator/data_env_systems.json` | `[uc]envsystems` AB 的 UnityPy typetree 导出 |
-| `Ark_emulator/ark_emulator/data_projectile_speeds.json` 等 | 弹道/Spine 事件提取脚本 |
-
-新内容转换为 `Ark_emulator/packages/` 下的 V2 定义，保留数据来源摘要与校准状态。
-首关内容为 `packages/ark_content/level_main_00_01.json`，创作和导入边界见
-[V2 作者指南](Ark_emulator/docs/V2_AUTHORING.md)。
-
-### 5. 验证 V2 内容与底座
-
-```bash
-cd Ark_emulator
-python -m ark_sim validate packages/ark_content/level_main_00_01.json
-python -m pytest tests_v2 -q
-python tools/verify_v2_baseline.py
-```
-
-按关卡检查实际引用的技能、Buff、状态机与数值契约，保存运行、回放与客户端对照证据。
-新机制在 V2 的内容、规则或领域模块中实现。V1 的扫描工具与覆盖数字属于历史参考，
-不能替代 V2 能力预检与当前验收。
-
-### 6. 内存工具偏移更新（可选，结构变化时）
+### 4. 内存工具偏移更新（可选，结构变化时）
 
 ```bash
 python -m tools.enemy_health.update_from_unpack --assets <热更解包目录>
@@ -353,8 +307,6 @@ python -m tools.enemy_health.update_from_unpack --assets <热更解包目录>
   `zz_hot_*` 在 base 之后），并重跑 `extract_tables.py`。
 - **新活动关卡缺失**：活动数据未下载时客户端无对应表，需先进游戏下载该
   活动资源再解包（参考覆潮之下 OD-8 的处理）。
-- **新关卡缺少模拟能力**：根据 V2 编译器报告的实际依赖补内容、规则或领域原语，
-  再补独立预期与关卡验收；历史 V1 handler 仅用于查阅行为与提取数据。
 
 ## WebSocket 接口
 
