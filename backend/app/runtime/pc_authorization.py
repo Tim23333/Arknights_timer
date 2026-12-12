@@ -10,7 +10,7 @@ from pathlib import PureWindowsPath
 import secrets
 from threading import Event, RLock
 
-from tools.pc_memory import _image_path, query_process_image
+from core.pc.pc_memory import _image_path, query_process_image
 
 from .host_access import (READ_ACCESS, _PC_IMAGE, _PipeServer, _identity, _kernel, _launch_helper,
                           _read_signed, _same_identity, _send_signed, _signature,

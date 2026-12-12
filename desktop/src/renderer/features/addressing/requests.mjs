@@ -25,8 +25,12 @@ export function createAddressingRequests({request,onState,onError,onPending=()=>
     }).then(value=>{
       if (closed || current!==version) return;
       if(value?.superseded===true)return;
+      if(operation==='apply' && typeof value?.ok==='boolean'){
+        if(!value.ok) throw new Error(value.message || '地址应用失败');
+        value={...lastState,state:'applied',error:'',progress:100};
+      }
       if(!value||typeof value!=='object'||typeof value.state!=='string')throw new Error('寻址状态响应格式无效');
-      lastState=value;onState(value);
+      lastState=value;onState(value,operation);
     }).catch(error=>{
       if (!closed && current===version && error?.name!=='AbortError') onError(error);
     }).finally(()=>{

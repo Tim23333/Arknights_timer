@@ -49,10 +49,12 @@ async function verifyResources(repoRoot, bundlePath) {
     if (error.code !== 'ENOENT') throw error;
   });
   if (testBuild) throw new Error('后端发行包包含 TEST_BUILD 标记，请使用正式构建。');
-  const localConfig = await lstat(path.join(internal, 'tools/enemy_health/config.json')).catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-  });
-  if (localConfig) throw new Error('后端发行包包含本机 ADB 配置，请清理后重建。');
+  for (const folder of ['tools', 'core/emulator']) {
+    const localConfig = await lstat(path.join(internal, folder, 'enemy_health/config.json')).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (localConfig) throw new Error('后端发行包包含本机 ADB 配置，请清理后重建。');
+  }
   await verifyFrontend(repoRoot);
   const contract = 'backend/app/contracts/runtime_storage.json';
   const declared = await readFile(path.join(repoRoot,contract));
@@ -135,6 +137,7 @@ async function verifyFrontend(repoRoot) {
   for (const entry of [
     'renderer/index.html', 'renderer/logs.html', 'renderer/standby.html', 'renderer/timeline-tool/index.html',
     'renderer/features/garrison/mini.html', 'renderer/enemy-mini/index.html', 'renderer/addressing/index.html',
+    'renderer/addressing/clock.html', 'preload/clock.js',
     'renderer/floating-note/index.html', 'renderer/floating-note/shell.mjs', 'main/main.js', 'preload/index.js',
   ]) {
     const info = await lstat(path.join(repoRoot, 'desktop/dist', entry)).catch(error => {

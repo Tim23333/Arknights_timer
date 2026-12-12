@@ -117,6 +117,8 @@ test('announcements preserve Markdown and adapt the chapter controls to the wind
   assert.deepEqual(await nav.getByRole('button').allTextContents(), [
     '本次更新', '历史更新', '现行更新方式', '长期公告', '友情链接',
   ]);
+  assert.match(await reader.textContent(),/卫戍「安全模式」需要安装 Npcap/);
+  assert.equal(await reader.getByRole('link',{name:'Npcap 官方下载页'}).getAttribute('href'),'https://npcap.com/#download');
   await nav.getByRole('button', {name:'历史更新', exact:true}).click();
   assert.match(await reader.textContent(), /v4\.0\.0.*PC 客户端/);
   await nav.getByRole('button', {name:'现行更新方式', exact:true}).click();

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>微风的工具包 · 计时浮窗</title>
+  <link rel="stylesheet" href="/shared/theme/layout.css">
+  <link rel="stylesheet" href="/shared/theme/workspace.css">
+  <link rel="stylesheet" href="/features/addressing/clock.css">
+  <script type="module" src="/features/addressing/clock.mjs"></script>
+</head>
+<body>
+  <main id="timer">
+    <header><strong>战斗计时</strong><span id="source" role="status">等待时钟</span>
+      <button id="close" aria-label="关闭计时浮窗" title="关闭计时浮窗">×</button></header>
+    <section><output id="time" aria-label="游戏时间" aria-live="off">—</output>
+      <div>逻辑帧<output id="frame" aria-live="off">—</output></div></section>
+    <footer>
+      <label>不透明度 <input type="range" id="opacity" min="25" max="100" step="1" value="85"></label>
+      <span id="percent">85%</span><button id="lock">锁定 · Alt+K</button>
+    </footer>
+    <p id="hint" hidden>已锁定 · Alt+K 解锁</p>
+  </main>
+</body>
+</html>

@@ -16,7 +16,7 @@ import uuid
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
 
-from tools.enemy_health import memcore
+from core.emulator.enemy_health import memcore
 from ..errors import DeviceError, UiError, spec_for
 
 

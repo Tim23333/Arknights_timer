@@ -32,11 +32,11 @@ from .adb_selection import AdbSelection
 from .runtime_diagnostics import RuntimeDiagnostics
 from .webui_stream import LatestStream
 from .websocket_api import _public_pathing, _safe, _validate_pathing_frame
-from tools.enemy_health.memcore import probe_adb_presence
-from tools.enemy_health.frame_metrics import CaptureRate
-from tools.pc_domains import ENEMY_CORE_FIELDS
-from tools.pc_pathing import PATH_FIELDS
-from tools.stage_global_state.profiling import StageProfiler
+from core.emulator.enemy_health.memcore import probe_adb_presence
+from core.emulator.enemy_health.frame_metrics import CaptureRate
+from core.pc.pc_domains import ENEMY_CORE_FIELDS
+from core.pc.pc_pathing import PATH_FIELDS
+from core.emulator.stage_global_state.profiling import StageProfiler
 
 
 _LOG = logging.getLogger(__name__)

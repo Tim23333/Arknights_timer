@@ -2,13 +2,13 @@
 """动作生效帧展示：敌我双方详情窗口「生效帧」tab 的行构建。
 
 数据源 data/tables/effect_frames.json（ark_parser/extract_effect_frames.py 产物），
-经 tools/enemy_health/enemy_db.load_effect_frames 加载。数据为静态配置：
+经 core/emulator/enemy_health/enemy_db.load_effect_frames 加载。数据为静态配置：
 每个动作（普攻/技能）的动画名、动画事件时间（生效帧）、弹道速度。
 
 命中帧 = 弹道发射帧 + 距离 × 每格帧数；每格帧数 = 30 / 弹道速度(格/秒)。
 """
 
-from tools.enemy_health.enemy_db import load_effect_frames
+from core.emulator.enemy_health.enemy_db import load_effect_frames
 
 TICK = 30.0
 

@@ -27,8 +27,8 @@ options.set('capture_engines', 'general_default', False)
 options.set('capture_engines', 'garrison_default', False)
 options.set('capture_engines', 'protocol_default', False)
 options.set('websocket_api', 'enabled', False)
-with patch('tools.enemy_health.memcore.find_mumu_adb', return_value=None), \
-     patch('tools.enemy_health.memcore.load_adb_config', return_value={}):
+with patch('core.emulator.enemy_health.memcore.find_mumu_adb', return_value=None), \
+     patch('core.emulator.enemy_health.memcore.load_adb_config', return_value={}):
     runtime = BackendRuntime(options=options, settings=QSettings(str(root / 'prefs.ini'), QSettings.IniFormat), start_services=False)
 assert runtime.parent() is None
 assert not any(type(value).__module__.startswith('PySide6.QtWidgets') for value in vars(runtime).values())

@@ -15,11 +15,11 @@ import psutil
 
 from .. import storage_paths
 from ..errors import BY_CODE, CaptureError, code_for_reason
-from tools.pc_battle import (PC_IMAGE, InconsistentPcFrame, NoPcBattle, PcBattleReader,
+from core.pc.pc_battle import (PC_IMAGE, InconsistentPcFrame, NoPcBattle, PcBattleReader,
                              PcBattleSample, UnsupportedPcLayout)
-from tools.pc_memory import WindowsProcessMemory, query_process_image
-from tools.pc_domains import ENEMY_LIVE_SCOPES
-from tools.pc_pathing import PATH_FIELDS
+from core.pc.pc_memory import WindowsProcessMemory, query_process_image
+from core.pc.pc_domains import ENEMY_LIVE_SCOPES
+from core.pc.pc_pathing import PATH_FIELDS
 
 from .host_access import close_handle
 from .pc_authorization import PcAuthorizationDisconnected, PcReadAuthorization
@@ -36,7 +36,7 @@ _DOMAIN_PERIOD = {'waves': 1 / 12, 'rng': 1 / 30, 'spawn': 1 / 8}
 
 
 def _make_garrison_reader(battle_reader):
-    from tools.pc_garrison import PcGarrisonReader
+    from core.pc.pc_garrison import PcGarrisonReader
     return PcGarrisonReader.from_battle(battle_reader)
 
 

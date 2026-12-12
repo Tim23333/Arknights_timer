@@ -15,7 +15,7 @@ def test_failed_compiler_output_never_becomes_the_next_build_cache(tmp_path, mon
     tools_dir, backend = tmp_path / 'tools', tmp_path / 'backend'
     android = tools_dir / 'garrison_engine/android'
     android.mkdir(parents=True)
-    shared = tools_dir / 'enemy_health/memsrv.c'
+    shared = tmp_path / 'core/emulator/enemy_health/memsrv.c'
     shared.parent.mkdir(parents=True)
     for source in (shared, android / 'private_memsrv.c', android / 'private_sniff.c'):
         source.write_text('fixture')

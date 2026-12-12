@@ -7,7 +7,7 @@ ARM64 ELF field-offset array; PC fields are never substituted.
 from pathlib import Path
 import struct
 
-from tools.enemy_health.update_from_unpack import FIELD_MAP, ENUM_MAP
+from core.emulator.enemy_health.update_from_unpack import FIELD_MAP, ENUM_MAP
 from tools.game_update.metadata import normalize_metadata
 from tools.game_update.coroutines import is_scheduler_coroutine
 

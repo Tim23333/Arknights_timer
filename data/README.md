@@ -50,4 +50,4 @@
 
 游戏大版本更新只需重做步骤 2-3（和可选的 4）：覆盖解包到新版本 AB，
 重跑 `extract_tables.py`。若内存扫描偏移失效，另需刷新逆向偏移——
-见 `tools/enemy_health/update_from_unpack.py`（从新版 `Ark_data/dump.cs` 重新生成）。
+见 `core/emulator/enemy_health/update_from_unpack.py`（从新版 `Ark_data/dump.cs` 重新生成）。

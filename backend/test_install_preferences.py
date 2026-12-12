@@ -20,6 +20,27 @@ def test_update_imports_options_once_into_selected_root(tmp_path, monkeypatch):
     assert json.loads(Path(custom_options.default_path()).read_text())["capture_engines"]["general_default"] is False
 
 
+@pytest.mark.parametrize("old_checkout", [False, True])
+def test_source_checkout_imports_adb_once_across_core_move(tmp_path, monkeypatch, old_checkout):
+    monkeypatch.setattr(custom_options, "__file__", str(tmp_path / "backend/app/custom_options.py"))
+    monkeypatch.delenv("BREEZE_SETTINGS_FILE", raising=False)
+    monkeypatch.delenv("BREEZE_INSTALL_ROOT", raising=False)
+    monkeypatch.setenv("BREEZE_DATA_ROOT", str(tmp_path / "data"))
+    current = tmp_path / "core/emulator/enemy_health/config.json"
+    current.parent.mkdir(parents=True)
+    current.write_text('{"adb_serial":"current"}')
+    if old_checkout:
+        old = tmp_path / "tools/enemy_health/config.json"
+        old.parent.mkdir(parents=True)
+        old.write_text('{"adb_serial":"old"}')
+    migration.upgrade_uninstalled_preferences()
+    target = tmp_path / "data/config/enemy_adb_config.json"
+    assert json.loads(target.read_text())["adb_serial"] == ("old" if old_checkout else "current")
+    target.write_text('{"adb_serial":"user"}')
+    migration.upgrade_uninstalled_preferences()
+    assert json.loads(target.read_text())["adb_serial"] == "user"
+
+
 def test_native_migration_uses_only_recognized_settings(tmp_path, monkeypatch):
     from PySide6.QtCore import QSettings
 

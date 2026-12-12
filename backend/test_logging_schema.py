@@ -195,15 +195,15 @@ def test_stdlib_bridge_forwards_info_without_raising(tmp_path):
     existing = list(logging.getLogger().handlers)
     bridge = install_stdlib_bridge(Sink(), 'info')
     try:
-        logging.getLogger('tools.enemy_health.memcore').info('桥接生效 %s', 1)
+        logging.getLogger('core.emulator.enemy_health.memcore').info('桥接生效 %s', 1)
     finally:
         remove_stdlib_bridge(bridge)
     assert logging.getLogger().handlers == existing
     rows = read_lines(sink.path)
     assert rows[-1]['msg'] == '桥接生效 1'
-    assert rows[-1]['evt'] == 'log.tools.enemy_health.memcore'
+    assert rows[-1]['evt'] == 'log.core.emulator.enemy_health.memcore'
     assert rows[-1]['lvl'] == 'info'
-    assert forwarded == [('info', 'log.tools.enemy_health.memcore', '桥接生效 1')]
+    assert forwarded == [('info', 'log.core.emulator.enemy_health.memcore', '桥接生效 1')]
 
 
 def test_levels_are_ordered_for_filtering():

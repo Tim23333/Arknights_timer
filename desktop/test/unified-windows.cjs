@@ -17,7 +17,8 @@ from backend.app.services.webui_stream import LatestStream
 from backend.app.services.webui_preferences import WebUiPreferences
 root=Path(sys.argv[1]); root.mkdir(parents=True,exist_ok=True)
 streams={key:LatestStream() for key in ('clock','modules')}
-clock={'fixedFrame':120,'gameTime':4.0,'connected':True}
+clock={'fixedFrame':120,'gameTime':4.0,'connected':True,'clockSource':'host',
+       'meta':{'sessionId':'unified-test','policyGeneration':0,'sourceFrame':120,'collectionState':'current','captureSource':'emulator'}}
 policy={'generation':0,'fields':[{'id':key,'display':True,'collect':True,'publish':False} for key in ('stage_global.fixedFrame','stage_global.gameTime','enemy.name','enemy.hp')]}
 columns=[{'key':'name','label':'名称','default':True,'width':200},{'key':'hp','label':'血量','default':True,'width':180}]
 enemies={'meta':{'sessionId':'unified-test','policyGeneration':0,'sourceFrame':120,'collectionState':'current'},'items':[{'id':'test-enemy','lifecycle':'active','columns':{'name':'离线测试敌人','hp':'10/20'},'fieldStates':{'enemy.name':{'collectionState':'static','sourceFrame':None},'enemy.hp':{'collectionState':'current','sourceFrame':120}}}]}
@@ -29,7 +30,8 @@ def command(action,params):
         operation=params.get('operation')
         if operation=='processes': return {'processes':[{'pid':4242,'name':'OfflineFixture.exe','recommended':True}]}
         if operation=='status': return {'state':'idle','candidateCount':0,'candidates':[],'progress':0,'requiresAdmin':False}
-        raise ValueError('The offline fixture permits read operations only')
+        if operation=='apply' and params.get('address')=='0x1234': return {'ok':True}
+        raise ValueError('Unexpected offline command')
     if action=='logs-read': return {'sessionId':'unified-test','items':[],'nextCursor':0}
     return {'ok':True,'accepted':True}
 server=WebUiServer(lambda:{'clock':clock,'enemies':enemies,'columns':{'enemy':columns},'service':{},'options':{},'policyGeneration':0},lambda:policy,lambda *_:policy,command,lambda _:'# Offline fixture',streams=streams,health=lambda:{'status':'ok','logFormat':'jsonl','sessionId':'unified-test','subsystems':{}},pet_root=root/'pet',background_root=root/'backgrounds',preferences=WebUiPreferences(root/'columns.json'))
@@ -38,6 +40,10 @@ print(json.dumps({'url':server.url}),flush=True)
 try:
     for line in sys.stdin:
         if line.strip()=='counts': print(json.dumps({'streams':server.stream_counts(),'commands':commands}),flush=True)
+        elif line.strip() in ('host','guest'):
+            clock.update(clockSource=line.strip(),gameTime=5.0,fixedFrame=150)
+            clock['meta']['sourceFrame']=150
+            streams['clock'].publish('clock',clock)
         elif line.strip()=='close': break
 finally: server.stop()
 `;
@@ -51,7 +57,7 @@ async function fixture(directory) {
   const lines = readline.createInterface({input:child.stdout})[Symbol.asyncIterator]();
   const read = async () => {const next=await lines.next();assert.equal(next.done,false,'offline fixture exited');return JSON.parse(next.value);};
   const {url} = await Promise.race([read(),stopped.then(code => {throw Error('Fixture exited: '+code);})]);
-  return {url,counts:async () => {child.stdin.write('counts\n');return read();},close:async () => {if(child.exitCode===null)child.stdin.end('close\n');await stopped;}};
+  return {url,source:name=>child.stdin.write(name+'\n'),counts:async () => {child.stdin.write('counts\n');return read();},close:async () => {if(child.exitCode===null)child.stdin.end('close\n');await stopped;}};
 }
 
 test('production Electron window routes, role checks and native mini appearance work without hooks or capture', {timeout:60000}, async () => {
@@ -100,6 +106,37 @@ test('production Electron window routes, role checks and native mini appearance 
     await addressing.locator('#addressing-status').filter({hasText:'等待扫描'}).waitFor();
     await addressing.locator('#refresh-processes').click();
     assert.equal(await addressing.evaluate(() => typeof window.breezeDesktop),'undefined');
+    const clockOpened = host.waitForEvent('window',{timeout:8000});
+    await addressing.locator('#address').fill('0x1234');
+    await addressing.locator('#apply').click();
+    const clock = await clockOpened;
+    await clock.waitForURL('**/addressing/clock.html');
+    await clock.locator('#time').filter({hasText:'00:04.00'}).waitFor();
+    assert.equal(await clock.locator('#frame').textContent(),'120');
+    assert.equal(await clock.evaluate(() => typeof window.breezeDesktop),'undefined');
+    assert.match(await addressing.evaluate(() => window.unifiedProbe.invoke('breeze:timer-window','lock',true).catch(e=>e.message)),/计时浮窗/);
+    await clock.locator('#opacity').fill('55');
+    await clock.waitForFunction(() => document.querySelector('#percent').textContent==='55%');
+    await clock.screenshot({path:path.join(output,'timer-clock.png')});
+    await clock.locator('#lock').click();
+    await clock.locator('#hint').waitFor();
+    const clockState = await host.evaluate(({BrowserWindow})=>{
+      const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('/addressing/clock.html'));
+      return [win.isAlwaysOnTop(),win.isFocusable(),Math.round(win.getOpacity()*100),
+        globalThis.unifiedOs.windows.get(win.id).mouseIgnoreRequests.at(-1)];
+    });
+    assert.deepEqual(clockState,[true,false,55,[true]]);
+    service.source('guest');
+    await clock.locator('#source').filter({hasText:'当前为自动寻址'}).waitFor();
+    assert.equal(await clock.locator('#time').textContent(),'—');
+    assert.equal(await clock.locator('#frame').textContent(),'—');
+    service.source('host');
+    await clock.locator('#time').filter({hasText:'00:05.00'}).waitFor();
+    assert.equal(await clock.locator('#frame').textContent(),'150');
+    await host.evaluate(() => globalThis.unifiedOs.shortcuts.get('Alt+K')());
+    await clock.locator('#lock').waitFor();
+    await addressing.locator('#open-clock').click();
+    assert.equal(host.windows().filter(p=>p.url().endsWith('/addressing/clock.html')).length,1);
     const wrongAddressing = await addressing.evaluate(() => window.unifiedProbe.invoke('breeze:enemy-mini','status').then(()=>false,error=>error.message));
     assert.match(wrongAddressing,/敌人迷你窗口/);
 
@@ -142,6 +179,12 @@ test('production Electron window routes, role checks and native mini appearance 
     assert.match(badMain,/敌人迷你窗口/);
     assert.match(await addressing.evaluate(() => window.unifiedProbe.invoke('breeze:enemy-mini','status').then(()=>false,error=>error.message)),/敌人迷你窗口/);
     await addressing.close();
+    await host.evaluate(() => globalThis.unifiedOs.shortcuts.get('Alt+K')());
+    await clock.locator('#hint').waitFor();
+    await mini.getByText('已锁定 · Alt+K 解锁',{exact:true}).waitFor();
+    await host.evaluate(() => globalThis.unifiedOs.shortcuts.get('Alt+K')());
+    await clock.locator('#close').click();
+    assert.equal(await host.evaluate(() => globalThis.unifiedOs.shortcuts.has('Alt+K')),true);
     const rejections = await mini.evaluate(async () => {
       const calls = [
         () => window.breezeDesktop.enemyMini('lock','yes'),
@@ -199,7 +242,8 @@ test('production Electron window routes, role checks and native mini appearance 
     assert.equal(await host.evaluate(() => globalThis.unifiedOs.shortcuts.size),0);
     const observed = await service.counts();
     assert.deepEqual(observed.streams,{clock:1,modules:1});
-    assert.ok(observed.commands.filter(item=>item.action==='manual-addressing').every(item=>['status','processes'].includes(item.params.operation)));
+    assert.ok(observed.commands.filter(item=>item.action==='manual-addressing').every(item=>['status','processes','apply'].includes(item.params.operation)));
+    assert.equal(observed.commands.filter(item=>item.params.operation==='apply').length,1);
     assert.ok(observed.commands.some(item=>item.action==='timer'));
     assert.ok(observed.commands.some(item=>item.action==='mini'));
     assert.deepEqual(await host.evaluate(() => globalThis.unifiedOs.errors),[]);

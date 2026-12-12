@@ -54,6 +54,7 @@ module.exports = {
       for (const relative of [
         'breeze-backend.exe',
         '_internal/game_data/manifest.json', '_internal/tools/garrison_engine/timeline-garrison.exe',
+        '_internal/core/pc/pc_native_batch.dll', '_internal/core/emulator/enemy_health/bin/memsrv',
       ]) {
         await access(path.join(bundlePath, relative));
       }
@@ -71,7 +72,7 @@ module.exports = {
           recursive: true,
           filter(source) {
             const relative = path.relative(bundlePath, source).split(path.sep).join('/');
-            if (!relative.startsWith('_internal/tools/')) return true;
+            if (!relative.startsWith('_internal/tools/') && !relative.startsWith('_internal/core/')) return true;
             return !/(?:^|\/)(?:__pycache__|\.pytest_cache|test_[^/]+\.py)(?:\/|$)|\.(?:pyc|pyo|pkl)$/.test(relative);
           },
         });

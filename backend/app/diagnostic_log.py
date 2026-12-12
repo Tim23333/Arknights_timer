@@ -390,7 +390,7 @@ class DiagnosticLogManager(QObject):
         except Exception as exc:
             rows.append(f"pyside6=读取失败: {exc}")
         try:
-            from tools.enemy_health import game_structs
+            from core.emulator.enemy_health import game_structs
             rows.append("generated_offsets=" + json.dumps(
                 redact_metadata(game_structs.GENERATED_OFFSET_INFO), ensure_ascii=False,
                 sort_keys=True, default=str))
@@ -471,7 +471,7 @@ class DiagnosticLogManager(QObject):
                 {'sessionId': self.session_id, 'counts': self.error_counts(50),
                  'log': self.summary()}, ensure_ascii=False, indent=2) + "\n")
             try:
-                from tools.enemy_health import game_structs
+                from core.emulator.enemy_health import game_structs
                 offsets = Path(game_structs.__file__).with_name("generated_offsets.json")
                 from tools.game_data import offset_path, bundle_root
                 offsets = offset_path('android_arm64') or offsets

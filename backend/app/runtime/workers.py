@@ -1,7 +1,7 @@
 """Sampling and location workers extracted intact from the desktop controller."""
 
 from __future__ import annotations
-from tools.enemy_health import EnemyReader
+from core.emulator.enemy_health import EnemyReader
 
 from .common import DEPLOY_POLL_SEC
 from .common import RngService
@@ -9,11 +9,11 @@ from .common import TEST_BUILD
 from .common import _tlog
 from PySide6.QtCore import QThread
 from PySide6.QtCore import Signal
-from tools.deploy_tracker.ak_deploy_reader import DeployTrackerReader
-from tools.enemy_health.guest_addressing import GuestBattleClock
-from tools.enemy_health.memcore import MemCore
-from tools.enemy_health.scan_timing import timed_scan
-from tools.stage_global_state import StageGlobalReader
+from core.emulator.deploy_tracker.ak_deploy_reader import DeployTrackerReader
+from core.emulator.enemy_health.guest_addressing import GuestBattleClock
+from core.emulator.enemy_health.memcore import MemCore
+from core.emulator.enemy_health.scan_timing import timed_scan
+from core.emulator.stage_global_state import StageGlobalReader
 import threading
 import time
 
@@ -72,7 +72,7 @@ class EnemyScanWorker(QThread):
                     )
                 except Exception as ex:
                     _tlog("诊断 adb 检查失败:", f"{type(ex).__name__}: {ex}")
-            from tools.enemy_health.scan_timing import scan_phase
+            from core.emulator.enemy_health.scan_timing import scan_phase
 
             with scan_phase(self.log.emit, "敌我连接"):
                 pid = self.reader.connect()

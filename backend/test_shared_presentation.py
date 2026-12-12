@@ -6,7 +6,7 @@ import pytest
 
 from backend import test_webui_runtime as runtime_fixture
 from backend.app.services.websocket_api import entity_public_id
-from tools.enemy_health.enemy_reader import EnemyInfo
+from core.emulator.enemy_health.enemy_reader import EnemyInfo
 
 
 @pytest.fixture

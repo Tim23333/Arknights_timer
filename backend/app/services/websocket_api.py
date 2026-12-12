@@ -28,7 +28,7 @@ from ..errors import code_for_reason
 from ..resource_control.budget import BudgetExceeded, ByteBudget, Reservation
 from .garrison_scene_contract import project_garrison_game_topic
 from .public_json import encode_sanitized
-from tools.stage_global_state.wave_state import WAVE_FIELDS
+from core.emulator.stage_global_state.wave_state import WAVE_FIELDS
 
 
 HOST = "127.0.0.1"
@@ -380,7 +380,7 @@ def _detail(entity: Any, basic: dict[str, Any], *, primary_enemy: Any = None,
     # The same immutable, locally extracted resource used by the Qt detail tab.
     # Static table evidence must never borrow the current battle's source frame.
     domain = 'enemy_detail' if 'enemyId' in basic else 'character_detail'
-    from tools.enemy_health import game_structs as gs
+    from core.emulator.enemy_health import game_structs as gs
     details['attributeDefinitions'] = [list(value) for value in gs.ATTRIBUTE_DEFS]
     details['statusDefinitions'] = [list(value) for value in gs.ABNORMAL_FLAG_DEFS]
     details['comboDefinitions'] = [list(value) for value in gs.ABNORMAL_COMBO_DEFS
@@ -670,7 +670,7 @@ class WebSocketApi:
         if not isinstance(data, dict):
             return data
         if topic == _STAGE_ENEMY_PREVIEW:
-            from tools.pc_enemy_preview import project_preview
+            from core.pc.pc_enemy_preview import project_preview
 
             return project_preview(data, policy, layer)
         payload = dict(data)

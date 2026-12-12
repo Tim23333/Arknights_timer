@@ -12,7 +12,7 @@ from time import monotonic
 
 import psutil
 
-from tools.timer.process_scan import EMULATOR_PROCESS_NAMES, _list_processes_toolhelp
+from core.emulator.timer.process_scan import EMULATOR_PROCESS_NAMES, _list_processes_toolhelp
 
 from .garrison_npcap import Npcap, SourceError
 from .garrison_host_quarantine import HeldFlow

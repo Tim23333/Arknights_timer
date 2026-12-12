@@ -8,11 +8,11 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from tools.enemy_health.memcore import parse_adb_root_output, request_adb_root
+from core.emulator.enemy_health.memcore import parse_adb_root_output, request_adb_root
 
 
 def test_passive_root_probe_distinguishes_unknown_uid_from_denied(tmp_path, monkeypatch):
-    from tools.enemy_health.memcore import probe_adb_root
+    from core.emulator.enemy_health.memcore import probe_adb_root
     adb = tmp_path / 'adb.exe'
     adb.touch()
     for response, expected in [(b'error: closed', None), (b'', None), (b'2000\n', False), (b'0\n', True)]:
@@ -41,7 +41,7 @@ class ParseAdbRootTests(unittest.TestCase):
 
 class RequestAdbRootTests(unittest.TestCase):
     def setUp(self):
-        self.exists = patch('tools.enemy_health.memcore.os.path.isfile', return_value=True)
+        self.exists = patch('core.emulator.enemy_health.memcore.os.path.isfile', return_value=True)
         self.exists.start()
 
     def tearDown(self):
@@ -49,35 +49,35 @@ class RequestAdbRootTests(unittest.TestCase):
 
     def test_restart_then_uid_zero_reports_success(self):
         calls = [result(b'restarting adbd as root\n'), result(b''), result(b'0\n')]
-        with patch('tools.enemy_health.memcore.subprocess.run', side_effect=calls):
+        with patch('core.emulator.enemy_health.memcore.subprocess.run', side_effect=calls):
             ok, message = request_adb_root('adb.exe', '127.0.0.1:16384', timeout=2)
         self.assertTrue(ok)
         self.assertIn('Root', message)
 
     def test_already_root_is_not_an_error(self):
         calls = [result(b'adbd is already running as root\n'), result(b''), result(b'0\n')]
-        with patch('tools.enemy_health.memcore.subprocess.run', side_effect=calls):
+        with patch('core.emulator.enemy_health.memcore.subprocess.run', side_effect=calls):
             ok, message = request_adb_root('adb.exe', '127.0.0.1:16384', timeout=2)
         self.assertTrue(ok)
         self.assertIn('已经', message)
 
     def test_failed_confirmation_cannot_report_root_from_partial_stdout(self):
         calls = [result(b'restarting adbd as root'), result(), result(b'0', returncode=1)]
-        with patch('tools.enemy_health.memcore.subprocess.run', side_effect=calls), \
-             patch('tools.enemy_health.memcore.time.monotonic', side_effect=[0, 0, 5]), \
-             patch('tools.enemy_health.memcore.time.sleep'):
+        with patch('core.emulator.enemy_health.memcore.subprocess.run', side_effect=calls), \
+             patch('core.emulator.enemy_health.memcore.time.monotonic', side_effect=[0, 0, 5]), \
+             patch('core.emulator.enemy_health.memcore.time.sleep'):
             ok, _ = request_adb_root('adb.exe', 'local', timeout=2)
         self.assertFalse(ok)
 
     def test_unsupported_build_points_at_the_mumu_setting(self):
         calls = [result(b'adbd cannot run as root in production builds\n')]
-        with patch('tools.enemy_health.memcore.subprocess.run', side_effect=calls):
+        with patch('core.emulator.enemy_health.memcore.subprocess.run', side_effect=calls):
             ok, message = request_adb_root('adb.exe', '127.0.0.1:16384', timeout=2)
         self.assertFalse(ok)
         self.assertIn('MuMu', message)
 
     def test_missing_adb_or_serial_is_rejected_without_running_anything(self):
-        with patch('tools.enemy_health.memcore.subprocess.run') as run:
+        with patch('core.emulator.enemy_health.memcore.subprocess.run') as run:
             self.assertFalse(request_adb_root('', '127.0.0.1:16384')[0])
             self.assertFalse(request_adb_root('adb.exe', '')[0])
         run.assert_not_called()

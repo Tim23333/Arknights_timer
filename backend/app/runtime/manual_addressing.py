@@ -19,8 +19,8 @@ import pymem
 import pymem.memory
 import psutil
 
-from tools.timer.process_scan import find_emulator_processes, list_processes
-from tools.timer.ak_memory_reader import AKMemoryReader
+from core.emulator.timer.process_scan import find_emulator_processes, list_processes
+from core.emulator.timer.ak_memory_reader import AKMemoryReader
 from ..storage_paths import data_root
 from .host_access import HostAccess
 

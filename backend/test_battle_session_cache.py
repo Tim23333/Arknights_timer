@@ -3,7 +3,7 @@ import unittest
 from dataclasses import dataclass, field
 
 from backend.app.battle_session_cache import BattleSessionCache
-from tools.enemy_health.enemy_reader import EnemyInfo
+from core.emulator.enemy_health.enemy_reader import EnemyInfo
 
 
 @dataclass

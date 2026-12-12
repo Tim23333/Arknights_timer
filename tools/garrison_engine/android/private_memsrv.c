@@ -2,7 +2,7 @@
  * authenticated, ADB-only Unix socket for one garrison engine session. */
 #define _GNU_SOURCE
 #define main memsrv_v5
-#include "../../enemy_health/memsrv.c"
+#include "../../../core/emulator/enemy_health/memsrv.c"
 #undef main
 
 #include <limits.h>

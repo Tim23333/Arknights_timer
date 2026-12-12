@@ -29,7 +29,7 @@ from backend import desktop_app
 from backend.runtime_test_support import RuntimeStub
 from PySide6.QtCore import QThread, Signal, QSettings
 from PySide6.QtWidgets import QApplication
-from tools.ak_live_rng.rng_service import RngService
+from core.emulator.ak_live_rng.rng_service import RngService
 
 
 class _CloseProbe:

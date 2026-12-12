@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import math
 
-from tools.enemy_health.guest_addressing import GuestBattleClock
+from core.emulator.enemy_health.guest_addressing import GuestBattleClock
 from ..errors import code_for_reason
 from ..models.notifications import OVERVIEW_TOAST_MODES
 
@@ -224,7 +224,7 @@ class AddressingRuntime:
         if serial:
             return serial
         try:
-            from tools.enemy_health.memcore import load_adb_config
+            from core.emulator.enemy_health.memcore import load_adb_config
 
             saved = load_adb_config().get("adb_serial") or ""
             if saved:

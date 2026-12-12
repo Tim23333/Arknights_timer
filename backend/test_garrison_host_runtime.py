@@ -219,7 +219,7 @@ def test_http_global_source_switch_keeps_pc_and_emulator_safe_sessions_separate(
     # Reuse the existing real localhost HTTP -> queued Qt command harness.
     from backend import test_webui_runtime as bridge
     from backend.app.services import webui_runtime
-    from tools.enemy_health import memcore
+    from core.emulator.enemy_health import memcore
 
     probe = Mock(return_value='absent')
     monkeypatch.setattr(webui_runtime, 'probe_adb_presence', probe)
@@ -455,8 +455,8 @@ def test_host_only_cold_start_preserves_adb_selection_until_a_device_engine_need
     from PySide6.QtWidgets import QApplication
     from backend import desktop_app
     from app.services import garrison_capture, garrison_host_capture
-    from tools.enemy_health import memcore
-    from tools.timer.ak_memory_reader import AKMemoryReader
+    from core.emulator.enemy_health import memcore
+    from core.emulator.timer.ak_memory_reader import AKMemoryReader
 
     app = QApplication.instance() or QApplication([])
     options = desktop_app.CustomOptions(tmp_path / 'options.json')

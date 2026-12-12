@@ -6,7 +6,7 @@ from ..field_policy import FIELD_REGISTRY
 from ..services.websocket_api import entity_public_id
 from .common import CHARACTER_DETAIL_FULL_SEC
 from .common import ENEMY_DETAIL_FULL_SEC
-from tools.character_status import CharacterReader
+from core.emulator.character_status import CharacterReader
 import threading
 import time
 

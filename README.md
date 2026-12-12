@@ -47,7 +47,7 @@ Electron 宿主管理的无界面 Python 后台提供以下采集能力：
 
 战斗仿真已迁至独立仓库 [Ark_emulator](https://github.com/Tim23333/Ark_emulator)。本仓库继续维护 PC 客户端和安卓模拟器的数据采集。
 
-## 敌人监控原理（tools/enemy_health/）
+## 敌人监控原理（core/emulator/enemy_health/）
 
 通过 adb 读取 MuMu 模拟器中游戏进程（IL2CPP, arm64）的内存：
 
@@ -69,7 +69,7 @@ MuMu 模拟器 (Android arm64)
   敌我容器、实体、属性、状态、技能、Buff、伤害统计和战斗时钟全部逐采样帧读取；
   稳定指针链会合并为同一批，指针改变则当帧补读。v5 是唯一内存读取协议；
   二进制缺失、握手不符或通道异常会直接报错，不再切换到旧协议或慢速 ADB
-- **单一展示层**：`tools/enemy_health` 只负责定位、读取与数据模型；敌人表格、
+- **单一展示层**：`core/emulator/enemy_health` 只负责定位、读取与数据模型；敌人表格、
   列设置和详情窗口统一由 `backend` 主程序维护
 
 ## 内存寻址使用说明（时间/帧数）
@@ -104,7 +104,7 @@ MuMu 模拟器 (Android arm64)
 
 ### 倍速/暂停扫描(已废弃)
 
-找到游戏时间地址后，可使用倍速扫描工具（`tools/speed_scanner/`）：
+找到游戏时间地址后，可使用倍速扫描工具（`core/emulator/speed_scanner/`）：
 
 1. **Phase 1**：保持 1 倍速，交替点击「扫描 1 倍速」和「扫描 2 倍速」直到剩 1 个
 2. **Phase 2**：点击「扫描 0/1/2」按钮，根据当前游戏状态选择：
@@ -132,12 +132,10 @@ MuMu 模拟器 (Android arm64)
 ├── plugins/breeze/         # 独立小微风插件（src / resources / test）
 ├── resources/              # 集中核心图片、来源与哈希清单
 │
-├── tools/                  # 内存读取工具
-│   ├── timer/              # 游戏时间 & 逻辑帧寻址
-│   ├── enemy_health/       # 敌方血量/属性实时监控 (adb + memsrv)
-│   ├── ak_live_rng/        # 实时随机数追踪 (关键/表现双引擎 + 预测)
-│   ├── speed_scanner/      # 倍速 & 暂停状态寻址
-│   └── deploy_tracker/     # 干员部署追踪
+├── core/                   # 两端采集源码，见 core/README.md
+│   ├── emulator/           # 模拟器时钟、敌人、干员、关卡、随机数与部署
+│   └── pc/                 # Windows 客户端采集和原生批量读取库
+├── tools/                  # 共享数据、卫戍引擎、资源生成和开发工具
 │
 ├── ark_parser/             # 游戏数据解析管线（我方/敌方/生效帧）
 │   ├── character/          # 我方数据（extract_character_data.py）
@@ -162,15 +160,16 @@ MuMu 模拟器 (Android arm64)
 
 ## 功能概览
 
-### 内存寻址工具（tools/timer/）
+### 内存寻址工具（core/emulator/timer/）
 
 通过内存扫描定位游戏中的 `game_time`（float32）和 `frame_count`（uint32）地址。
 
 - 多步扫描向导，逐步缩小候选地址
-- 自动推送到主程序
+- 选择候选并点击「使用此地址」，应用成功后弹出置顶计时浮窗。关闭寻址工具后，浮窗仍可独立显示。
+- 拖动浮窗调整位置，不透明度可调至 25%–100%。锁定时鼠标穿透，按 Alt+K 解除。与敌人迷你窗同时打开时，Alt+K 同时控制两窗，任一已锁定时先全部解锁。
 - 支持 MuMu、雷电、夜神、BlueStacks 等模拟器
 
-### 倍速/暂停扫描工具（tools/speed_scanner/）
+### 倍速/暂停扫描工具（core/emulator/speed_scanner/）
 
 扫描游戏中的倍速等级和暂停状态。
 
@@ -215,7 +214,7 @@ npm start
 ### 运行敌人扫描诊断（命令行）
 
 ```bash
-python -m tools.enemy_health --once
+python -m core.emulator.enemy_health --once
 ```
 
 ### 启动内存寻址工具
@@ -254,7 +253,7 @@ Windows 安装包内置 Npcap 安装程序。向导检测已有驱动，用户�
 
 本机验收时，将 `BREEZE_NPCAP_LOCAL_INSTALLER` 设为原厂 EXE 的路径，运行 `npm run make:installer -- --local-npcap`。本机验收包和清单位于 `desktop/out/dev-scratch/installer-build/local/`。卸载工具包时保留系统驱动。
 
-在主界面选择 PC 端或模拟器，再在「运行设置 → 采集引擎」开启卫戍引擎。PC 端默认使用安全模式，通过本机 Npcap 采集对局。增强模式使用已授权的 PC 只读采集获取战报和本局场景，场景同步状态可在运维指标中查看。模拟器可选择 tcpdump、内置抓包器或安全模式。两个平台分别记住上次的选择。建议在进入对局前开启卫戍引擎，以便记录从第一回合起的状态。
+在主界面选择 PC 端或模拟器，再在「运行设置 → 采集引擎」开启卫戍引擎。PC 端默认使用安全模式。**PC 端和模拟器的卫戍安全模式都需要安装 [Npcap](https://npcap.com/#download)**，安装后在「运行设置 → 依赖管理」检测状态。普通战斗计时与旧版寻址无需 Npcap。增强模式使用已授权的 PC 只读采集获取战报和本局场景，场景同步状态可在运维指标中查看。模拟器可选择 tcpdump、内置抓包器或安全模式。两个平台分别记住上次的选择。建议在进入对局前开启卫戍引擎，以便记录从第一回合起的状态。
 
 打包详情见 [backend/README_BUILD.md](backend/README_BUILD.md)。
 
@@ -295,11 +294,11 @@ python build_sim_bundle.py         # stage_sim_bundle.json（模拟器关卡 bun
 ### 4. 内存工具偏移更新（可选，结构变化时）
 
 ```bash
-python -m tools.enemy_health.update_from_unpack --assets <热更解包目录>
+python -m core.emulator.enemy_health.update_from_unpack --assets <热更解包目录>
 ```
 
 重建 `generated_offsets.json` 与敌人名称库 `enemy_names.json`；桌面程序的
-内存地址链若漂移，按 `tools/enemy_health` 的定位流程重新扫描。
+内存地址链若漂移，按 `core/emulator/enemy_health` 的定位流程重新扫描。
 
 ### 常见问题
 

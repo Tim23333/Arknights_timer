@@ -10,6 +10,19 @@ function harness() {
   return {controller,jobs,states,errors,ticks,flush:()=>new Promise(setImmediate)};
 }
 
+test('only confirmed apply acknowledges the address, keeping the scan result',async()=>{
+  const h=harness(),status=h.controller.perform('status');await h.flush();
+  h.jobs[0].resolve({state:'ready',candidateCount:1,candidates:['0x1234']});await status;
+  const bad=h.controller.perform('apply');await h.flush();
+  h.jobs[1].resolve({ok:false,message:'地址无效'});await bad;
+  assert.equal(h.errors[0].message,'地址无效');assert.equal(h.states.length,1);
+  const good=h.controller.perform('apply');await h.flush();
+  h.jobs[2].resolve({ok:true});await good;
+  assert.equal(h.states.at(-1).state,'applied');
+  assert.deepEqual(h.states.at(-1).candidates,['0x1234']);
+  h.controller.close();
+});
+
 test('cancel preempts an in-flight command and its late successful response cannot revive a scan',async()=>{
   const h=harness(),start=h.controller.perform('start',{processId:1});await h.flush();
   const cancel=h.controller.perform('cancel');await h.flush();

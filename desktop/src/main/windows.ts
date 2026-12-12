@@ -8,9 +8,9 @@ import type {Connection} from './backend';
 import {installWorkspaceClosing} from './workspaceClosing';
 import {createFloatingNotes} from './floatingNotes';
 
-type Page = 'workbench' | 'logs' | 'tool' | 'mini' | 'enemyMini' | 'addressing';
+type Page = 'workbench' | 'logs' | 'tool' | 'mini' | 'enemyMini' | 'addressing' | 'timerClock';
 const routes: Record<Page, string> = {workbench: '/', logs: '/logs.html', tool: '/timeline-tool/',
-  mini: '/features/garrison/mini.html', enemyMini:'/enemy-mini/', addressing:'/addressing/'};
+  mini: '/features/garrison/mini.html', enemyMini:'/enemy-mini/', addressing:'/addressing/', timerClock:'/addressing/clock.html'};
 
 function pageAt(url: URL | null, origin: string): Page | undefined {
   if (!url || url.origin !== origin || url.username || url.password) return;
@@ -20,6 +20,7 @@ function pageAt(url: URL | null, origin: string): Page | undefined {
   if (url.pathname === '/standby.html') return 'workbench';
   if (url.pathname === '/logs.html') return 'logs';
   if (url.pathname === routes.mini) return 'mini';
+  if (url.pathname === routes.timerClock) return 'timerClock';
   if (url.pathname === '/enemy-mini/' || url.pathname === '/enemy-mini/index.html') return 'enemyMini';
   if (url.pathname === '/addressing/' || url.pathname === '/addressing/index.html') return 'addressing';
   if (url.pathname === '/timeline-tool/' || url.pathname === '/timeline-tool/index.html') return 'tool';
@@ -43,7 +44,7 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
   let enemyGeneration = 0, enemyHwnd = '';
   let enemyArea = {x:0,y:0,width:0,height:0};
   let enemyTray: Tray | undefined;
-  let enemyShortcutAvailable = false;
+  let shortcutAvailable = false, timerLocked = false, timerOpacity = .85;
   const settingsFile = path.join(data.current, 'config/enemy-mini-window.json');
   const zoomFile = path.join(data.current, 'config/workbench-zoom.json');
   const validZoom = (value:unknown): value is number => typeof value === 'number' &&
@@ -94,7 +95,54 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
     if (error.code !== 'ENOENT') void diagnostics.report('profile', error);
   });
   const enemyState = () => ({locked:enemyLocked, opacity:enemyOpacity, alwaysOnTop:true,
-    shortcutAvailable:enemyShortcutAvailable});
+    shortcutAvailable});
+  const timerState = () => ({locked:timerLocked, opacity:timerOpacity, shortcutAvailable});
+  function applyTimerSettings() {
+    const win = windows.get('timerClock');
+    if (disposed || !win || win.isDestroyed()) return;
+    win.setFocusable(!timerLocked);
+    win.setIgnoreMouseEvents(timerLocked);
+    win.setAlwaysOnTop(true);
+    win.setOpacity(timerOpacity);
+    win.webContents.send('breeze:timer-state', timerState());
+  }
+  function registerLockShortcut() {
+    if (shortcutAvailable) return;
+    try {
+      shortcutAvailable = globalShortcut.register('Alt+K', () => {
+        if (disposed) return;
+        // If only one of the two overlays is locked, always unlock first.
+        const lock = !(timerLocked || (windows.has('enemyMini') && enemyLocked));
+        if (windows.has('timerClock')) {
+          timerLocked = lock;
+          applyTimerSettings();
+        }
+        if (windows.has('enemyMini')) {
+          enemyLocked = lock;
+          applyEnemySettings();
+          void saveEnemySettings();
+        }
+      });
+      if (!shortcutAvailable) void diagnostics.report('mini', new Error('Alt+K 已被占用'));
+    } catch (error) { void diagnostics.report('mini', error); }
+    applyTimerSettings();
+  }
+  ipcMain.handle('breeze:timer-window', (event, action:unknown, value:unknown) => {
+    const win = windows.get('timerClock');
+    if (disposed || !win || win.isDestroyed() || event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame ||
+        pageAt(URL.parse(event.senderFrame.url),origin) !== 'timerClock') throw new Error('请从计时浮窗操作');
+    if (action === 'status') return timerState();
+    if (action === 'close') { win.close(); return timerState(); }
+    if (action === 'lock' && typeof value === 'boolean') {
+      if (value && !shortcutAvailable) throw new Error('Alt+K 不可用，无法锁定计时浮窗');
+      timerLocked = value;
+    } else if (action === 'opacity' && typeof value === 'number' && value >= .25 && value <= 1) {
+      timerOpacity = value;
+    } else throw new Error('无效的计时浮窗操作');
+    applyTimerSettings();
+    return timerState();
+  });
   const saveEnemySettings = () => {
     if (disposed) return settingsWrite;
     const encoded = JSON.stringify({locked:enemyLocked, opacity:enemyOpacity});
@@ -160,7 +208,7 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
     }
     if (action === 'close') { win.close(); return enemyState(); }
     if (action === 'lock' && typeof value === 'boolean') {
-      if (value && !enemyShortcutAvailable && !enemyTray) throw new Error('解锁快捷键和托盘均不可用，无法锁定迷你窗口');
+      if (value && !shortcutAvailable && !enemyTray) throw new Error('解锁快捷键和托盘均不可用，无法锁定迷你窗口');
       enemyLocked = value;
       applyEnemySettings();
     }
@@ -256,7 +304,7 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
     const existing = windows.get(page);
     if (existing && !existing.isDestroyed()) {
       if (existing.isMinimized()) existing.restore();
-      if (page === 'mini' || (page === 'enemyMini' && enemyLocked)) existing.showInactive();
+      if (page === 'mini' || page === 'timerClock' || (page === 'enemyMini' && enemyLocked)) existing.showInactive();
       else { existing.show(); existing.focus(); }
       return existing;
     }
@@ -267,6 +315,8 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
       minWidth: page === 'enemyMini' ? 620 : 320, minHeight: page === 'enemyMini' ? 220 : 300, show: false,
       backgroundColor: page === 'enemyMini' ? '#00000000' : '#f5ecde',
       ...(page === 'enemyMini' ? {transparent:true, frame:false} : {}),
+      ...(page === 'timerClock' ? {width:350,height:142,minHeight:142,transparent:true,frame:false,
+        backgroundColor:'#00000000',resizable:false,alwaysOnTop:true} : {}),
       icon: app.isPackaged ? path.join(process.resourcesPath, 'art/images/app/timeline.ico')
         : path.resolve(app.getAppPath(), '../resources/images/app/timeline.ico'),
       title: '微风的工具包', autoHideMenuBar: true,
@@ -278,25 +328,20 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
         sandbox: true, nodeIntegration: false, contextIsolation: true, webSecurity: true,
       ...(page === 'workbench' ? {zoomMode:'isolated'} : {}),
       ...(['workbench', 'enemyMini'].includes(page) ? {preload: path.join(__dirname, '../preload/index.js')} : {}),
+      ...(page === 'timerClock' ? {preload:path.join(__dirname,'../preload/clock.js')} : {}),
       },
     });
     windows.set(page, win);
     if (page === 'workbench') prepareWorkspaceClose = installWorkspaceClosing(win,origin,
       error => {void diagnostics.report('shutdown',error);});
+    if (page === 'timerClock') registerLockShortcut();
     if (page === 'enemyMini') {
-      enemyShortcutAvailable = false;
       win.on('move', () => configureEnemyInput());
       win.on('resize', () => configureEnemyInput());
       win.once('close', () => configureEnemyInput(false));
       void settingsReady.then(() => {
         if (disposed || win.isDestroyed()) return;
-        try {
-          enemyShortcutAvailable = globalShortcut.register('Alt+K', () => {
-            if (disposed || win.isDestroyed()) return;
-            enemyLocked = !enemyLocked; applyEnemySettings(); void saveEnemySettings();
-          });
-          if (!enemyShortcutAvailable) void diagnostics.report('mini', new Error('Alt+K 已被占用，可从托盘解锁迷你窗口'));
-        } catch (error) { void diagnostics.report('mini', error); }
+        registerLockShortcut();
         try {
           enemyTray = new Tray(icon);
           enemyTray.setToolTip('微风的工具包 · 敌人迷你窗口');
@@ -305,7 +350,7 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
           try { failedTray?.destroy(); } catch (cleanupError) { void diagnostics.report('mini', cleanupError); }
           void diagnostics.report('mini', error);
         }
-        if (!enemyShortcutAvailable && !enemyTray) {
+        if (!shortcutAvailable && !enemyTray) {
           enemyLocked = false;
           void saveEnemySettings();
           void diagnostics.report('mini', new Error('解锁快捷键和托盘均不可用，迷你窗口已保持未锁定'));
@@ -386,14 +431,18 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
           applyEnemySettings();
         }).catch(error => diagnostics.report('mini', error));
       } else if (!win.isDestroyed()) {
-        if (page === 'mini') win.showInactive(); else win.show();
+        if (page === 'timerClock') { applyTimerSettings(); win.showInactive(); }
+        else if (page === 'mini') win.showInactive(); else win.show();
       }
     });
     win.once('closed', () => {
       windows.delete(page);
-      if (page === 'enemyMini') {
-        enemyShortcutAvailable = false;
+      if (page === 'timerClock') timerLocked = false;
+      if (shortcutAvailable && !windows.has('enemyMini') && !windows.has('timerClock')) {
         globalShortcut.unregister('Alt+K');
+        shortcutAvailable = false;
+      }
+      if (page === 'enemyMini') {
         enemyTray?.destroy(); enemyTray = undefined;
         const main = windows.get('workbench');
         if (main && !main.isDestroyed()) { main.show(); main.focus(); }
@@ -431,6 +480,7 @@ export function createWindows(origin: string, onMainClosed: () => void, data: im
       // Alt+K and tray callbacks do not await their writes. Quitting must drain
       // the existing queue before the attached/owned backend is stopped.
       ipcMain.removeHandler('breeze:workbench-zoom');
+      ipcMain.removeHandler('breeze:timer-window');
       await Promise.all([settingsWrite, zoomWrite, floatingNotes.dispose()]);
     });
     return disposePromise;

@@ -1,7 +1,7 @@
 """Sampling and location workers extracted intact from the desktop controller."""
 
 from __future__ import annotations
-from tools.enemy_health import EnemyReader
+from core.emulator.enemy_health import EnemyReader
 
 from ..contracts import reject_unverified_counter
 from ..field_policy import FIELDS_BY_DOMAIN
@@ -10,11 +10,11 @@ from .common import ENEMY_POLL_SEC
 from .common import _tlog
 from PySide6.QtCore import QThread
 from PySide6.QtCore import Signal
-from tools.character_status import CharacterReader
-from tools.enemy_health import game_structs as enemy_gs
-from tools.enemy_health.frame_metrics import CaptureRate
-from tools.enemy_health.frame_metrics import EffectiveFrameMetrics
-from tools.stage_global_state import StageGlobalReader
+from core.emulator.character_status import CharacterReader
+from core.emulator.enemy_health import game_structs as enemy_gs
+from core.emulator.enemy_health.frame_metrics import CaptureRate
+from core.emulator.enemy_health.frame_metrics import EffectiveFrameMetrics
+from core.emulator.stage_global_state import StageGlobalReader
 import ctypes
 import json
 import sys

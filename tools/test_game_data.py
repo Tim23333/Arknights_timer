@@ -88,8 +88,8 @@ def test_update_replaces_previous_runtime_with_rebuilt_catalogs(tmp_path, monkey
     monkeypatch.setattr(update, 'extract_tables', extract)
     monkeypatch.setattr(update, 'run', parse)
     monkeypatch.setattr(update, 'profile', lambda _, platform, source, **kw: {'platform': platform})
-    monkeypatch.setattr('tools.deploy_tracker.char_names.build_char_names', lambda path: {})
-    monkeypatch.setattr('tools.enemy_health.enemy_db.parse_handbook', lambda path: {})
+    monkeypatch.setattr('core.emulator.deploy_tracker.char_names.build_char_names', lambda path: {})
+    monkeypatch.setattr('core.emulator.enemy_health.enemy_db.parse_handbook', lambda path: {})
 
     work = repo / '.cache/update'
     seen = []

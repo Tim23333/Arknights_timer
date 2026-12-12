@@ -11,9 +11,9 @@ import pytest
 
 from backend.app.errors import CaptureError
 from backend.app.runtime.garrison_scene_worker import SceneWorker
-from tools.pc_battle import PcBattleReader
-from tools.pc_garrison import _TYPE_SLOTS
-from tools.pc_memory import WindowsProcessMemory
+from core.pc.pc_battle import PcBattleReader
+from core.pc.pc_garrison import _TYPE_SLOTS
+from core.pc.pc_memory import WindowsProcessMemory
 
 
 def test_slow_boot_does_not_consume_or_age_the_first_scene(monkeypatch):

@@ -19,7 +19,7 @@ BACKEND_ROOT = RUNTIME_ROOT / "backend"
 TEST_BUILD = (
     os.environ.get("AK_TEST_BUILD") == "1" or (RUNTIME_ROOT / "TEST_BUILD").is_file()
 )
-_rng_dir = str(RUNTIME_ROOT / "tools" / "ak_live_rng")
+_rng_dir = str(RUNTIME_ROOT / "core" / "emulator" / "ak_live_rng")
 if _rng_dir not in sys.path:
     sys.path.insert(0, _rng_dir)
 try:

@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from backend import desktop_app
 from backend.app.field_policy import PolicyStore
 from backend.app.services.websocket_api import WebSocketApi
-from tools.deploy_tracker.ak_deploy_reader import DeployTrackerReader
+from core.emulator.deploy_tracker.ak_deploy_reader import DeployTrackerReader
 
 
 def test_initial_scan_binds_policy_before_locating_and_reading():

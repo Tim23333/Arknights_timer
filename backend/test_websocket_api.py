@@ -10,7 +10,7 @@ import pytest
 import websockets
 
 from backend.app.services.websocket_api import WebSocketApi
-from tools.pc_battle import PcBattleSample
+from core.pc.pc_battle import PcBattleSample
 
 
 def test_publication_survives_a_loop_closed_during_handoff():

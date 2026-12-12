@@ -27,7 +27,7 @@ def _bootstrap_import_path() -> None:
 
 
 _bootstrap_import_path()
-from tools.timer.ak_memory_reader import AKMemoryReader
+from core.emulator.timer.ak_memory_reader import AKMemoryReader
 from tools.runtime_log import StateLog
 
 

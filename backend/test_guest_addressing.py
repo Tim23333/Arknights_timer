@@ -8,8 +8,8 @@
 import struct
 import unittest
 
-from tools.enemy_health.guest_addressing import GuestBattleClock
-from tools.enemy_health.game_structs import fp_to_float
+from core.emulator.enemy_health.guest_addressing import GuestBattleClock
+from core.emulator.enemy_health.game_structs import fp_to_float
 
 
 def _pack_clock_snapshot(frame: int, play_fp: int) -> bytes:

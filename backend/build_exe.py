@@ -33,8 +33,8 @@ def _compile_device_binary(source: Path, output: Path, target: str) -> None:
 def _ensure_memsrv(tools_dir: Path) -> None:
     """memsrv.c 更新或 bin/memsrv 缺失时, 用 ziglang 交叉编译 aarch64 静态二进制。
     memsrv v5 是唯一内存读取后端，因此构建失败必须终止打包。"""
-    src = tools_dir / "enemy_health" / "memsrv.c"
-    out = tools_dir / "enemy_health" / "bin" / "memsrv"
+    src = tools_dir.parent / "core" / "emulator" / "enemy_health" / "memsrv.c"
+    out = tools_dir.parent / "core" / "emulator" / "enemy_health" / "bin" / "memsrv"
     if not src.is_file():
         raise RuntimeError('未找到 memsrv.c，无法构建唯一受支持的 memsrv v5 后端')
     if out.is_file() and out.stat().st_size > 0 and out.stat().st_mtime >= src.stat().st_mtime:
@@ -79,7 +79,7 @@ def _build_pc_native_batch(backend_dir: Path, tool_dir: Path) -> Path:
 
 def _build_garrison_memsrv(backend_dir: Path, tools_dir: Path) -> list[Path]:
     source = tools_dir / "garrison_engine" / "android" / "private_memsrv.c"
-    shared = tools_dir / "enemy_health" / "memsrv.c"
+    shared = tools_dir.parent / "core" / "emulator" / "enemy_health" / "memsrv.c"
     updated = max(path.stat().st_mtime for path in (source, shared))
     outputs = []
     for name, target in (("arm64", "aarch64-linux-musl"), ("x86_64", "x86_64-linux-musl")):
@@ -341,14 +341,21 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
         cmd.extend(["--add-data", _add_data_arg(icon_path, ".")])
     # Preserve existing tool data destinations; the new package has an explicit
     # production manifest so synthetic unit fixtures never enter either EXE.
-    for entry_path in sorted(tools_dir.iterdir()):
+    core = repo_root / 'core'
+    roots = (tools_dir, core / 'emulator', core / 'pc')
+    for entry_path in sorted(entry for root in roots for entry in root.iterdir()):
+        if entry_path.parent == tools_dir and entry_path.name in {
+            'ak_live_rng', 'character_status', 'deploy_tracker', 'enemy_health',
+            'speed_scanner', 'stage_global_state', 'timer', 'pc_native_batch'}:
+            # An upgraded checkout can retain ignored caches at the old paths.
+            continue
         # New labs/maintenance tools are development inputs, not application
         # resources. Exclude the whole subtree, including ignored local caches;
         # preserve legacy runtime destinations and their established contents.
         if entry_path.name in {'capture_lab', 'performance', 'webui_assets', '__pycache__'}:
             continue
         if entry_path.name.startswith('test_') or entry_path.name in {
-            'build_deployment_pack.py', 'build_tomimi_pack.py', 'extract_legacy_builtin.py',
+            'bench_pc_garrison_self_area.py', 'pc_native.py', 'build_deployment_pack.py', 'build_tomimi_pack.py', 'extract_legacy_builtin.py',
             'verify_builtin_resources.py'}:
             continue
         if entry_path.name == 'garrison_engine':
@@ -361,21 +368,21 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
         elif entry_path.name == 'pc_native_batch':
             if os.name == 'nt':
                 native = _build_pc_native_batch(backend_dir, entry_path)
-                cmd.extend(['--add-binary', _add_data_arg(native, 'tools')])
+                cmd.extend(['--add-binary', _add_data_arg(native, 'core/pc')])
         elif entry_path.name == 'stage_global_state':
             for asset in stage_global_assets(entry_path):
-                cmd.extend(['--add-data', _add_data_arg(asset, 'tools/stage_global_state')])
+                cmd.extend(['--add-data', _add_data_arg(asset, 'core/emulator/stage_global_state')])
         elif entry_path.name == 'timer':
             for asset in stage_timer_assets(entry_path):
-                cmd.extend(['--add-data', _add_data_arg(asset, 'tools/timer')])
+                cmd.extend(['--add-data', _add_data_arg(asset, 'core/emulator/timer')])
         elif entry_path.name == 'enemy_health' and entry_path.is_dir():
             # A filtered, unique snapshot keeps the legacy destination without
             # bundling local tests/experiments or exceeding Windows argv limits.
             # Never reuse an old snapshot: excluded files could survive there.
             snapshot = _runtime_tool_snapshot(entry_path, backend_dir / 'build')
-            cmd.extend(['--add-data', _add_data_arg(snapshot, 'tools/enemy_health')])
+            cmd.extend(['--add-data', _add_data_arg(snapshot, 'core/emulator/enemy_health')])
         else:
-            destination = f'tools/{entry_path.name}' if entry_path.is_dir() else 'tools'
+            destination = (entry_path if entry_path.is_dir() else entry_path.parent).relative_to(repo_root).as_posix()
             asset = (_runtime_tool_snapshot(entry_path, backend_dir / 'build')
                      if entry_path.is_dir() else entry_path)
             cmd.extend(['--add-data', _add_data_arg(asset, destination)])
@@ -400,7 +407,7 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
     beginner_guide = repo_root / "docs" / "新手使用教程.md"
     if beginner_guide.is_file():
         cmd.extend(["--add-data", _add_data_arg(beginner_guide, "docs")])
-    # 敌人名称数据库 (tools/enemy_health 运行时按 data/tables 相对路径查找)
+    # 敌人名称数据库 (core/emulator/enemy_health 运行时按 data/tables 相对路径查找)
     if tables_dir.is_dir():
         for f in tables_dir.glob("enemy_handbook_table*.bin"):
             cmd.extend(["--add-data", _add_data_arg(f, "data/tables")])
@@ -409,7 +416,7 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
         # 动作生效帧数据 (ark_parser/extract_effect_frames.py 产物)
         for f in tables_dir.glob("effect_frames.json"):
             cmd.extend(["--add-data", _add_data_arg(f, "data/tables")])
-        # 干员名数据库 (tools/deploy_tracker/char_names 按 data/tables 相对路径重建)
+        # 干员名数据库 (core/emulator/deploy_tracker/char_names 按 data/tables 相对路径重建)
         for f in tables_dir.glob("character_table*.bin"):
             cmd.extend(["--add-data", _add_data_arg(f, "data/tables")])
     # 干员名缓存 (deploy_tracker 优先读缓存, ark_parser 相对路径)
@@ -418,13 +425,13 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
         cmd.extend(["--add-data", _add_data_arg(char_names_json, "ark_parser")])
 
     # 常用隐藏导入（避免运行时漏模块）
-    cmd.extend(["--hidden-import", "tools.timer.ak_memory_reader"])
-    cmd.extend(["--hidden-import", "tools.deploy_tracker.ak_deploy_reader"])
-    cmd.extend(["--hidden-import", "tools.enemy_health.enemy_reader"])
-    cmd.extend(["--hidden-import", "tools.enemy_health.memcore"])
-    cmd.extend(["--hidden-import", "tools.enemy_health.enemy_db"])
-    cmd.extend(["--hidden-import", "tools.enemy_health.game_structs"])
-    cmd.extend(["--hidden-import", "tools.enemy_health.stage_export"])
+    cmd.extend(["--hidden-import", "core.emulator.timer.ak_memory_reader"])
+    cmd.extend(["--hidden-import", "core.emulator.deploy_tracker.ak_deploy_reader"])
+    cmd.extend(["--hidden-import", "core.emulator.enemy_health.enemy_reader"])
+    cmd.extend(["--hidden-import", "core.emulator.enemy_health.memcore"])
+    cmd.extend(["--hidden-import", "core.emulator.enemy_health.enemy_db"])
+    cmd.extend(["--hidden-import", "core.emulator.enemy_health.game_structs"])
+    cmd.extend(["--hidden-import", "core.emulator.enemy_health.stage_export"])
     cmd.extend(["--hidden-import", "numpy"])
     cmd.extend(["--hidden-import", "orjson"])
     cmd.extend(["--hidden-import", "pymem"])

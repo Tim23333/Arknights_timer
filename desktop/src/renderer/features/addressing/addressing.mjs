@@ -33,7 +33,12 @@ function controls(value={}, operation=null) {
   byId('authorize').disabled=value.authorization==='pending' || writing;
 }
 
-function draw(value) {
+function openClock() {
+  window.open('/addressing/clock.html','_blank','noopener');
+}
+byId('open-clock').onclick = openClock;
+
+function draw(value,operation) {
   lastState = value;
   controls(value);
   const states = {idle:'等待扫描', scanning:'正在扫描', refining:'正在筛选', running:'正在扫描',
@@ -51,7 +56,8 @@ function draw(value) {
     return row;
   });
   byId('candidates').tBodies[0].replaceChildren(...rows);
-  if ((value.candidates || []).length === 1) byId('address').value = value.candidates[0];
+  if (operation !== 'apply' && value.candidates?.length === 1) byId('address').value = value.candidates[0];
+  if (operation==='apply' && value.state==='applied' && !value.error) openClock();
 }
 
 const requests=createAddressingRequests({

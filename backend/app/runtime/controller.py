@@ -41,10 +41,10 @@ from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
 from concurrent.futures import ThreadPoolExecutor
-from tools.character_status import CharacterReader
-from tools.enemy_health import EnemyReader
-from tools.enemy_health.memcore import MemCore
-from tools.stage_global_state.profiling import StageProfiler
+from core.emulator.character_status import CharacterReader
+from core.emulator.enemy_health import EnemyReader
+from core.emulator.enemy_health.memcore import MemCore
+from core.emulator.stage_global_state.profiling import StageProfiler
 import logging
 import sys
 import threading

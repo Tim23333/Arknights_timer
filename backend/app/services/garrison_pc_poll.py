@@ -2,9 +2,9 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from tools.pc_battle import InconsistentPcFrame, NoPcBattle, UnsupportedPcLayout
-from tools.pc_domains import PcReadError, pc_read_reason
-from tools.stage_global_state.memory import ReadFailure
+from core.pc.pc_battle import InconsistentPcFrame, NoPcBattle, UnsupportedPcLayout
+from core.pc.pc_domains import PcReadError, pc_read_reason
+from core.emulator.stage_global_state.memory import ReadFailure
 from ..errors import BY_CODE, TimelineError, code_for_reason
 
 

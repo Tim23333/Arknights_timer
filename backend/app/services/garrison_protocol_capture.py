@@ -12,7 +12,7 @@ import threading
 from time import monotonic
 from typing import BinaryIO, Callable
 
-from tools.enemy_health.memcore import MemCore
+from core.emulator.enemy_health.memcore import MemCore
 
 from .garrison_packets import Endpoint, Flow, PcapError, PcapReader, Segment, canonical_address
 from .garrison_protocol_report import MatchScope, OPENING_WAIT_SECONDS, ProtocolAnalysis

@@ -1,7 +1,7 @@
 """C# declaration order is the verified ordinal source for these resource tables."""
 from pathlib import Path
 
-from tools.enemy_health.update_from_unpack import parse_dump
+from core.emulator.enemy_health.update_from_unpack import parse_dump
 from tools.game_data import sha256_file
 
 

@@ -79,7 +79,7 @@ python extract_enemy_data.py
 
 输出（`ark_parser/enemy/data/`）：`enemy_database.json`、`enemy_handbook.json`、
 `stage_enemy_usage.json` 等。游戏更新后配套运行
-`python -m tools.enemy_health.update_from_unpack --assets <热更解包目录>`
+`python -m core.emulator.enemy_health.update_from_unpack --assets <热更解包目录>`
 重建内存偏移（generated_offsets.json）与敌人名称库（enemy_names.json）。
 
 **数值显示规则：** 所有从 blackboard 提取的数值必须转换为标准十进制显示，不要显示原始的 IEEE 754 浮点二进制整数（如 `1065353216` → `1.0`）。转换函数：
@@ -102,7 +102,7 @@ python ark_parser/extract_effect_frames.py    # 需 UnityPy（已含在 backend/
 数据源：`data/refs/arts/enm_art_*`（敌人 spine）、`data/chararts`（我方 spine）、
 `data/battle/enm_pfb_*`/`data/charpack`（Ability 参数 `_animKey/_preDelay/_projectileKey`）、
 `data/battle/prefabs/[uc]projectiles.ab_unpacked`（弹道移动组件）。
-运行时由 `tools/enemy_health/enemy_db.load_effect_frames()` 加载，在敌我详情页
+运行时由 `core/emulator/enemy_health/enemy_db.load_effect_frames()` 加载，在敌我详情页
 「生效帧」tab 展示。
 
 ### 快速查看干员数据
@@ -361,7 +361,7 @@ data/tables/
 
 ---
 
-## 代理作战序列工具 (tools/deploy_tracker)
+## 代理作战序列工具 (core/emulator/deploy_tracker)
 
 通过读取模拟器内存获取关卡内操作序列（部署/技能/撤退的时间、位置、朝向），
 不改动游戏代码。
@@ -376,7 +376,7 @@ RNG 27272 共存隔离）；干员中文名走 `char_names.load_char_names`，�
 
 ### 内存通道（adb 方案）
 
-复用 `tools/enemy_health/memcore.py` 的 `MemCore`（ADB 控制面 + memsrv v4 读 Android
+复用 `core/emulator/enemy_health/memcore.py` 的 `MemCore`（ADB 控制面 + memsrv v4 读 Android
 进程 `/proc/<pid>/mem`）。游戏指针是 Android guest 虚拟地址，宿主机 pymem 直接读
 模拟器进程无法解引用（旧方案不可行的根因），必须在设备侧读取。**不需要 Windows
 管理员权限**，需要 MuMu 模拟器 adb root 可用。
@@ -400,13 +400,13 @@ RNG 27272 共存隔离）；干员中文名走 `char_names.load_char_names`，�
 
 ```bash
 # 控制台实时监控 (推荐): 实时打印每次 部署/技能/撤退, 自动增量+结束导出 JSON
-python -m tools.deploy_tracker.ak_live_log [--out deploy_log.json] [--interval 0.5]
+python -m core.emulator.deploy_tracker.ak_live_log [--out deploy_log.json] [--interval 0.5]
 
 # Web 可视化: 浏览器打开 http://127.0.0.1:8793/ 实时查看时间轴, 可导出 JSON
-python -m tools.deploy_tracker.web_server --port 8793
+python -m core.emulator.deploy_tracker.web_server --port 8793
 
 # tkinter 桌面版: 全自动定位 + 表格视图 + 导出/推送打轴工具
-python tools/deploy_tracker/ak_deploy_ui.py
+python core/emulator/deploy_tracker/ak_deploy_ui.py
 ```
 
 注意：自动开启的技能（SP 满自动触发）不是玩家操作，BattleLogger 不记录；
@@ -446,13 +446,13 @@ memsrv 源码更新时，打包用 ziglang 重编；编译失败会终止发行�
 
 ---
 
-## 实时 RNG 追踪器 (tools/ak_live_rng)
+## 实时 RNG 追踪器 (core/emulator/ak_live_rng)
 
 读取模拟器内存，经静态指针链精确定位战斗随机数引擎，实时还原每次随机数调用结果
 并预测后续序列（控制台实时显示）。
 
 ```bash
-cd tools/ak_live_rng
+cd core/emulator/ak_live_rng
 python ak_rng_ui.py                      # tkinter 图形界面 (序列条图/当前值/游标位置)
 python ak_live_rng.py                    # 控制台版: adb 后端 (默认, 免管理员)
 python ak_live_rng.py --backend pymem    # pymem 后端 (读模拟器进程, 需管理员)
@@ -479,8 +479,8 @@ RngService` 即可，注入自己的 reader（实现 read/regions）还能离线
 - **缓存路径冻结兼容**：`rng_service.CACHE_FILE` 由 `storage_paths.data_root()` 解析，
   地址缓存保存至数据目录下的 `cache/ak_rng_cache.json`。
 - **导入方式**：ak_live_rng 是扁平模块（无包），desktop_app 将
-  `tools/ak_live_rng` 加入 sys.path 后 `from rng_service import RngService`；
-  打包时 tools/ 整体作数据文件内嵌，无需额外 hidden-import。
+  `core/emulator/ak_live_rng` 加入 sys.path 后 `from rng_service import RngService`；
+  打包时由 backend/build_exe.py 将该目录放到 core/emulator/ 下。
 
 逆向结论（Ark_data 解包 + 联网考证）：
 
@@ -521,7 +521,7 @@ RngService` 即可，注入自己的 reader（实现 read/regions）还能离线
 
 读取后端与性能（MuMu 实测）：
 
-- adb 后端复用 `tools/enemy_health` 的 `MemCore` + 设备侧 **memsrv v4**
+- adb 后端复用 `core/emulator/enemy_health` 的 `MemCore` + 设备侧 **memsrv v4**
   （`memsrv.c` 新增模式扫描命令：u64 地址对齐哈希快路径，4MB 滑动窗口 + 64B 重叠；
   客户端 `TcpChannel.scan()`，按二进制大小判断版本自动重推）。
   设备侧扫描吞吐 ~300-600 MB/s：1.9GB gc 分区 ~2s，3.7GB 全 rw ~12s；

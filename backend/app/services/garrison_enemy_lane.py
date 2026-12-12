@@ -6,9 +6,9 @@ from datetime import datetime, timezone
 from threading import Condition, Thread
 from time import monotonic
 
-from tools.pc_battle import InconsistentPcFrame, NoPcBattle, UnsupportedPcLayout
-from tools.pc_domains import PcReadError, pc_read_reason
-from tools.stage_global_state.memory import ReadFailure
+from core.pc.pc_battle import InconsistentPcFrame, NoPcBattle, UnsupportedPcLayout
+from core.pc.pc_domains import PcReadError, pc_read_reason
+from core.emulator.stage_global_state.memory import ReadFailure
 from ..errors import TimelineError, code_for_reason
 
 _LOG = logging.getLogger(__name__)

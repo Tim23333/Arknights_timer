@@ -6,9 +6,9 @@ from threading import Condition, Thread
 from time import monotonic, sleep
 from typing import Callable
 
-from tools.pc_battle import InconsistentPcFrame, NoPcBattle, UnsupportedPcLayout
-from tools.pc_domains import PcReadError
-from tools.stage_global_state.memory import ReadFailure
+from core.pc.pc_battle import InconsistentPcFrame, NoPcBattle, UnsupportedPcLayout
+from core.pc.pc_domains import PcReadError
+from core.emulator.stage_global_state.memory import ReadFailure
 
 from .garrison_events import source_frame
 

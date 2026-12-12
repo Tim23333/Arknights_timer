@@ -307,7 +307,7 @@ python build_exe.py --name MyArknightsTool
 python build_exe.py --console
 ```
 
-打包流程：步骤 0 若 `tools/enemy_health/memsrv.c` 有更新会用 ziglang 自动重编
+打包流程：步骤 0 若 `core/emulator/enemy_health/memsrv.c` 有更新会用 ziglang 自动重编
 `bin/memsrv`（失败不阻断，运行时回退 sh+dd 慢速模式）；步骤 1 打包
 AKTimerTool.exe；步骤 2 打包主程序并把寻址工具内嵌进去（同时自动打包
 `tools/` 目录含 `enemy_health/bin/memsrv`、敌人名称数据库

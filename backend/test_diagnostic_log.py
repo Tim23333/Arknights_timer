@@ -66,7 +66,7 @@ class DiagnosticLogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             manager = DiagnosticLogManager(temp_dir)
             manager.log('一')
-            logging.getLogger('tools.enemy_health.memcore').warning('二')
+            logging.getLogger('core.emulator.enemy_health.memcore').warning('二')
             manager.emit('info', 'app.log', '三')
             page = manager.snapshot()
             manager.close()

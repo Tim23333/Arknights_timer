@@ -10,7 +10,7 @@ from ..contracts import garrison_evidence_contract
 
 @lru_cache(maxsize=1)
 def reliability_build():
-    from tools.pc_garrison import PcGarrisonReader
+    from core.pc.pc_garrison import PcGarrisonReader
     from .garrison_archive_writer import ArchiveWriter
     from .garrison_host_capture import HostCapture
     from .garrison_host_session import HostSession

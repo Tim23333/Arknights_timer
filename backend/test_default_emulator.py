@@ -8,7 +8,7 @@ device.
 import unittest
 from unittest.mock import patch
 
-from tools.enemy_health.memcore import KNOWN_MUMU_SERIALS, parse_adb_state, probe_default_emulators
+from core.emulator.enemy_health.memcore import KNOWN_MUMU_SERIALS, parse_adb_state, probe_default_emulators
 
 
 class ParseAdbStateTests(unittest.TestCase):
@@ -37,8 +37,8 @@ class ParseAdbStateTests(unittest.TestCase):
 class DefaultEmulatorProbeTests(unittest.TestCase):
     def setUp(self):
         self.adb = 'adb.exe'
-        self.patch_exists = patch('tools.enemy_health.memcore.os.path.isfile', return_value=True)
-        self.patch_run = patch('tools.enemy_health.memcore.subprocess.run')
+        self.patch_exists = patch('core.emulator.enemy_health.memcore.os.path.isfile', return_value=True)
+        self.patch_run = patch('core.emulator.enemy_health.memcore.subprocess.run')
         self.patch_exists.start()
         self.run_mock = self.patch_run.start()
 
@@ -49,13 +49,13 @@ class DefaultEmulatorProbeTests(unittest.TestCase):
     def test_preferred_serial_wins_when_online(self):
         rows = [{'serial': '127.0.0.1:16384', 'state': 'device'},
                 {'serial': '127.0.0.1:16416', 'state': 'device'}]
-        with patch('tools.enemy_health.memcore.query_adb_devices', return_value=rows):
+        with patch('core.emulator.enemy_health.memcore.query_adb_devices', return_value=rows):
             found = probe_default_emulators(self.adb, preferred='127.0.0.1:16416')
         self.assertEqual(found, '127.0.0.1:16416')
 
     def test_unrelated_online_device_is_never_adopted(self):
         rows = [{'serial': 'usb-device', 'state': 'device'}]
-        with patch('tools.enemy_health.memcore.query_adb_devices', return_value=rows):
+        with patch('core.emulator.enemy_health.memcore.query_adb_devices', return_value=rows):
             self.assertIsNone(probe_default_emulators(self.adb))
             rows.append({'serial': KNOWN_MUMU_SERIALS[0], 'state': 'device'})
             self.assertEqual(probe_default_emulators(self.adb), KNOWN_MUMU_SERIALS[0])
@@ -63,16 +63,16 @@ class DefaultEmulatorProbeTests(unittest.TestCase):
 
     def test_other_default_address_is_adopted(self):
         rows = [{'serial': '127.0.0.1:16416', 'state': 'device'}]
-        with patch('tools.enemy_health.memcore.query_adb_devices', return_value=rows):
+        with patch('core.emulator.enemy_health.memcore.query_adb_devices', return_value=rows):
             found = probe_default_emulators(self.adb, preferred='127.0.0.1:16384')
         self.assertEqual(found, '127.0.0.1:16416', 'stale configured serial must not block adoption')
 
     def test_no_online_device_returns_none(self):
-        with patch('tools.enemy_health.memcore.query_adb_devices', return_value=[]):
+        with patch('core.emulator.enemy_health.memcore.query_adb_devices', return_value=[]):
             self.assertIsNone(probe_default_emulators(self.adb))
 
     def test_known_ports_are_actually_tried(self):
-        with patch('tools.enemy_health.memcore.query_adb_devices', return_value=[]):
+        with patch('core.emulator.enemy_health.memcore.query_adb_devices', return_value=[]):
             probe_default_emulators(self.adb)
         tried = [call.args[0][2] for call in self.run_mock.call_args_list if len(call.args) > 0
                  and isinstance(call.args[0], list) and call.args[0][1] == 'connect']
@@ -80,7 +80,7 @@ class DefaultEmulatorProbeTests(unittest.TestCase):
             self.assertIn(serial, tried)
 
     def test_missing_adb_returns_none_without_scanning(self):
-        with patch('tools.enemy_health.memcore.os.path.isfile', return_value=False):
+        with patch('core.emulator.enemy_health.memcore.os.path.isfile', return_value=False):
             self.assertIsNone(probe_default_emulators(self.adb))
         self.run_mock.assert_not_called()
 

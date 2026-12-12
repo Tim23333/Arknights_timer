@@ -25,7 +25,7 @@ from tools.game_update.coroutines import scheduler_coroutines
 from tools.game_update.garrison import build_garrison_catalogs
 from tools.game_update.resources import official_windows_version, prepare_windows_resources
 from tools.game_update.table_schema import build_table_schema
-from tools.enemy_health.update_from_unpack import build_offsets, parse_dump
+from core.emulator.enemy_health.update_from_unpack import build_offsets, parse_dump
 
 
 def write_json(path: Path, data):
@@ -105,7 +105,7 @@ def snapshot_android(work: Path, serial: str) -> tuple[Path, dict]:
     # Never fall back to adb's default target (which may be a connected phone).
     if not (serial.startswith('127.0.0.1:') or serial.startswith('emulator-')):
         raise ValueError('Android extraction requires an explicit local emulator serial')
-    from tools.enemy_health.memcore import MemCore, find_mumu_adb
+    from core.emulator.enemy_health.memcore import MemCore, find_mumu_adb
     adb = find_mumu_adb()
     if not adb:
         raise FileNotFoundError('MuMu ADB not found')
@@ -287,8 +287,8 @@ def build_bundle(game: Path, work: Path, output: Path, serial: str):
             run([sys.executable, REPO_ROOT / f'ark_parser/{side}/extract_{side}_data.py',
                  '--tables-dir', tables, '--out-dir', catalogs, '--schema', schema],
                 work / f'parse_{side}.log')
-        from tools.deploy_tracker.char_names import build_char_names
-        from tools.enemy_health.enemy_db import parse_handbook
+        from core.emulator.deploy_tracker.char_names import build_char_names
+        from core.emulator.enemy_health.enemy_db import parse_handbook
         write_json(catalogs / 'char_names.json', build_char_names(str(tables / 'character_table.bin')))
         write_json(catalogs / 'enemy_names.json', parse_handbook(str(tables / 'enemy_handbook_table.bin')))
         garrison_catalogs, garrison = build_garrison_catalogs(
@@ -309,7 +309,7 @@ def build_bundle(game: Path, work: Path, output: Path, serial: str):
             if not any(row.get('anims') for row in effects.get(category, {}).values()):
                 raise ValueError(f'No {category} animation events extracted')
         print('[5/7] Write separate Android and PC profiles', flush=True)
-        from tools.enemy_health.game_structs import DECLARED_LAYOUT_DEFAULTS
+        from core.emulator.enemy_health.game_structs import DECLARED_LAYOUT_DEFAULTS
         for platform, dump, info, baseline in (
                 ('pc_x64', pc_dump, {'version': version['clientVersion'], 'metadata_transform': pc_transform,
                                     'binary_sha256': sha256_file(game / 'GameAssembly.dll'),

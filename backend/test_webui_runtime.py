@@ -141,7 +141,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertNotIn('runId', expired)
 
     def test_operations_history_reaches_local_http_without_game_ws(self):
-        from tools.enemy_health.frame_metrics import CaptureRate
+        from core.emulator.enemy_health.frame_metrics import CaptureRate
 
         history = self.window._operations_history
         self.assertFalse(any(self.request('api/operations/metrics')['series'].values()))
@@ -209,7 +209,7 @@ class WebUiRuntimeTests(unittest.TestCase):
 
     def test_pc_capture_expires_only_failed_scopes_and_recovers_on_same_paused_frame(self):
         from backend.app.runtime.pc_capture import PcCaptureResult
-        from tools.pc_battle import PcBattleSample
+        from core.pc.pc_battle import PcBattleSample
 
         window = self.window
         window._general_enabled = False
@@ -370,7 +370,7 @@ class WebUiRuntimeTests(unittest.TestCase):
             return "preview-device"
 
         window._emulator_watch.observe_failure("device offline")
-        with patch("tools.enemy_health.memcore.probe_default_emulators", side_effect=delayed), \
+        with patch("core.emulator.enemy_health.memcore.probe_default_emulators", side_effect=delayed), \
                 patch.object(window, "_on_enemy_scan") as scan:
             window._start_emulator_wait()
             try:
@@ -416,7 +416,7 @@ class WebUiRuntimeTests(unittest.TestCase):
             self.assertFalse(self.window._websocket_api.status_snapshot()['enabled'])
 
     def test_rng_update_cannot_reformat_an_unpublished_enemy_value(self):
-        from tools.enemy_health.enemy_reader import EnemyInfo
+        from core.emulator.enemy_health.enemy_reader import EnemyInfo
         enemy = EnemyInfo(0x1000)
         enemy.hp, enemy.max_hp = 123, 500
         enemy.field_states['enemy.hp'] = {'collectionState': 'current'}
@@ -432,8 +432,8 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime.state()['enemies']['items'][0]['columns']['hp'], '123.00/500.00')
 
     def test_webui_hp_and_sp_columns_keep_successful_values_and_zero(self):
-        from tools.enemy_health.enemy_reader import EnemyInfo
-        from tools.character_status.character_reader import CharacterInfo
+        from core.emulator.enemy_health.enemy_reader import EnemyInfo
+        from core.emulator.character_status.character_reader import CharacterInfo
         enemy = EnemyInfo(0x1000)
         enemy.hp, enemy.max_hp = 123.25, 500.0
         character = CharacterInfo(addr=0x2000, hp=1631.0, max_hp=1631.0, sp=0.0, max_sp=15)
@@ -586,7 +586,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         # ROOT CAUSE: the WebUI overview was raw JSON and omitted the desktop
         # reader's retired-operator history. Reuse its peak merge, not a sum of
         # duplicated instances; collection/display remain independently gated.
-        from tools.character_status.character_reader import CharacterInfo
+        from core.emulator.character_status.character_reader import CharacterInfo
         self.window._field_policy.commit({'character.healing_total': {'display': True}})
         live = CharacterInfo(addr=10, cid='char_a', name='甲', damage_total=100, healing_total=5)
         live.field_states = {f'character.{key}': {'collectionState': 'current'}
@@ -620,7 +620,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertIsNone(overview['rows'][0]['healing'])
 
     def test_character_overview_does_not_revive_unverified_retired_metric(self):
-        from tools.character_status.character_reader import CharacterInfo
+        from core.emulator.character_status.character_reader import CharacterInfo
         self.window._field_policy.commit({'character.healing_total': {'display': True}})
         retired = CharacterInfo(addr=0, cid='char_b', name='乙', damage_total=20, healing_total=7)
         retired.field_states = {
@@ -645,7 +645,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertEqual(overview['rows'], [])
 
     def test_character_overview_missing_read_evidence_is_not_zero_or_stale_value(self):
-        from tools.character_status.character_reader import CharacterInfo
+        from core.emulator.character_status.character_reader import CharacterInfo
         missing = CharacterInfo(addr=10, cid='char_a', name='甲', damage_total=123)
         failed = CharacterInfo(addr=11, cid='char_b', name='乙', damage_total=456,
             field_states={'character.damage_total': {'collectionState': 'unavailable'}})
@@ -659,7 +659,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertIsNone(overview['rows'][1]['damage'])
 
     def test_character_overview_name_and_global_total_follow_local_display_policy(self):
-        from tools.character_status.character_reader import CharacterInfo
+        from core.emulator.character_status.character_reader import CharacterInfo
         self.window._field_policy.commit({'character.name': {'display': False}})
         live = CharacterInfo(addr=10, cid='char_a', name='甲', damage_total=123,
             field_states={'character.damage_total': {'collectionState': 'current'}})
@@ -693,7 +693,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertFalse(self.window._field_policy.snapshot().enabled('character.unattributed_damage'))
 
     def test_active_planned_enemy_attributes_reach_local_http(self):
-        from tools.enemy_health.enemy_reader import EnemyInfo, EnemyReader
+        from core.emulator.enemy_health.enemy_reader import EnemyInfo, EnemyReader
         reader = EnemyReader(mc=SimpleNamespace())
         reader.set_capture_policy(self.window._field_policy.snapshot())
         enemy = EnemyInfo(0x2000)
@@ -715,7 +715,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         self.assertEqual(row['columns']['attr_1'], '500.00')
 
     def test_global_total_column_reaches_http_without_unattributed_tracking(self):
-        from tools.character_status.character_reader import CharacterInfo
+        from core.emulator.character_status.character_reader import CharacterInfo
         live = CharacterInfo(addr=10, cid='char_a', name='甲', damage_total=123,
             global_total_damage=321, unattributed_tracking_enabled=False,
             field_states={f'character.{key}': {'collectionState': 'current'}
@@ -786,7 +786,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         # scan guard. No process, reader switch or preference file is touched.
         with patch("pathlib.Path.is_file", return_value=True), \
                 patch.object(self.window, "_adb_scan_is_running", return_value=True), \
-                patch("tools.enemy_health.memcore.save_adb_config") as persist, \
+                patch("core.emulator.enemy_health.memcore.save_adb_config") as persist, \
                 patch.object(self.window, "_activate_adb_path") as activate:
             with self.assertRaises(HTTPError) as failure:
                 self.request("api/command", {"action": "adb", "params": {
@@ -800,7 +800,7 @@ class WebUiRuntimeTests(unittest.TestCase):
         # ROOT CAUSE: the Web UI only edited two strings and had no equivalent
         # of the desktop emulator discovery/device picker. Slow process and ADB
         # calls must not run on the Qt thread or outlive a synchronous RPC.
-        with patch("tools.enemy_health.memcore.find_running_emulator_adbs", return_value=[]):
+        with patch("core.emulator.enemy_health.memcore.find_running_emulator_adbs", return_value=[]):
             result = self.request("api/command", {"action": "adb-detect", "params": {}})
             self.assertIn("id", result)
             deadline = time.monotonic() + 3
@@ -862,18 +862,18 @@ class WebUiRuntimeTests(unittest.TestCase):
         # Only external I/O and the reader-replacement boundary are mocked.
         # Tests still exercise the real HTTP, Qt queue and job lifecycle.
         with ExitStack() as stack:
-            probe = stack.enter_context(patch('tools.enemy_health.memcore.probe_adb_executable', return_value=(True, 'ADB version test')))
-            query = stack.enter_context(patch('tools.enemy_health.memcore.query_adb_devices', return_value=rows if rows is not None else [{'serial': 'device-a', 'state': 'device'}]))
+            probe = stack.enter_context(patch('core.emulator.enemy_health.memcore.probe_adb_executable', return_value=(True, 'ADB version test')))
+            query = stack.enter_context(patch('core.emulator.enemy_health.memcore.query_adb_devices', return_value=rows if rows is not None else [{'serial': 'device-a', 'state': 'device'}]))
             # Root probing is a read-only side query; unit tests never touch a
             # device, so it must be mocked like every other external call.
-            stack.enter_context(patch('tools.enemy_health.memcore.probe_adb_root', return_value=None))
-            persist = stack.enter_context(patch('tools.enemy_health.memcore.save_adb_config', return_value=True))
+            stack.enter_context(patch('core.emulator.enemy_health.memcore.probe_adb_root', return_value=None))
+            persist = stack.enter_context(patch('core.emulator.enemy_health.memcore.save_adb_config', return_value=True))
             activate = stack.enter_context(patch.object(self.window, '_activate_adb_path', return_value=True))
             yield SimpleNamespace(probe=probe, query=query, persist=persist, activate=activate)
 
     def test_adb_detect_and_device_refresh_do_not_switch_or_save(self):
         candidate = {'adb_path': 'D:/emulator/adb.exe', 'process_name': 'MuMu', 'process_path': 'D:/emulator/MuMu.exe'}
-        with self.adb_io() as io, patch('tools.enemy_health.memcore.find_running_emulator_adbs', return_value=[candidate]):
+        with self.adb_io() as io, patch('core.emulator.enemy_health.memcore.find_running_emulator_adbs', return_value=[candidate]):
             job = self.wait_adb_job(self.adb_command('adb-detect', path='', serial=''))
             self.assertEqual(job['status'], 'done')
             self.assertEqual(job['result']['candidates'][0]['process_name'], 'MuMu')

@@ -17,7 +17,7 @@ import time
 
 from ..field_policy import FIELD_REGISTRY, collection_record
 from ..storage_paths import data_root
-from tools.enemy_health.enemy_reader import EnemyInfo
+from core.emulator.enemy_health.enemy_reader import EnemyInfo
 
 
 # Only public basic snapshot fields are durable. Pointer chains and asynchronous

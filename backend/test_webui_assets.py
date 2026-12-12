@@ -56,7 +56,9 @@ def test_packaged_webui_includes_runtime_modules_not_docs_or_tests(tmp_path, mon
     import build_exe
     backend = tmp_path / "backend"
     backend.mkdir()
-    monitor = tmp_path / 'tools' / 'enemy_health'
+    monitor = tmp_path / 'core' / 'emulator' / 'enemy_health'
+    (tmp_path / 'tools').mkdir()
+    (tmp_path / 'core' / 'pc').mkdir(parents=True)
     monitor.mkdir(parents=True)
     (monitor / 'config.json').write_text('{"fixture":true}')
     (monitor / 'generated_offsets.json').write_text('{}')

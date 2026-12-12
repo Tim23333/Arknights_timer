@@ -8,8 +8,8 @@ import pytest
 from backend.app.services import public_json
 from backend.app.services.frontend_presentation import FrontendPresentation
 from backend.app.services.websocket_api import WebSocketApi
-from tools.enemy_health.battle_lifecycle import LifecycleTracker
-from tools.enemy_health.detail_snapshot import DetailSnapshot, DetailSnapshotPool
+from core.emulator.enemy_health.battle_lifecycle import LifecycleTracker
+from core.emulator.enemy_health.detail_snapshot import DetailSnapshot, DetailSnapshotPool
 
 
 @pytest.mark.parametrize('payload', (
@@ -44,7 +44,7 @@ def test_lifecycle_unknown_does_not_fabricate_exit_or_readiness():
 
 
 def test_guest_verification_reports_observed_failure_and_recovers_after_owner_ack(monkeypatch):
-    from tools.enemy_health import guest_addressing
+    from core.emulator.enemy_health import guest_addressing
     clock = guest_addressing.GuestBattleClock.__new__(guest_addressing.GuestBattleClock)
     clock._init_lifecycle_state()
     clock.static_fields = 1

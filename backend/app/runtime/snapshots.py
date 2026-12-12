@@ -7,7 +7,7 @@ from .common import TEST_BUILD
 from .common import _format_enemy_read_mode
 from .common import _tlog
 from .common import fail_closed_mismatched_enemy_pathing
-from tools.enemy_health import game_structs as enemy_gs
+from core.emulator.enemy_health import game_structs as enemy_gs
 from tools.runtime_log import StateLog
 from tools.runtime_log import report_poll_snapshot
 import time

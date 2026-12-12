@@ -7,7 +7,7 @@ from hashlib import sha256
 from math import isfinite
 from uuid import uuid4
 
-from tools.enemy_health.enemy_db import load_enemy_db
+from core.emulator.enemy_health.enemy_db import load_enemy_db
 
 from .garrison_events import COMBAT_PHASES, PREPARATION_PHASES, CombatFrames, source_frame
 from .garrison_forecast import EnemyForecast

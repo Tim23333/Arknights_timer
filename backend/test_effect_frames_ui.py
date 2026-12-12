@@ -10,7 +10,7 @@ import unittest
 from backend.app.effect_frames_ui import (
     character_frame_rows, enemy_frame_rows,
 )
-from tools.enemy_health.enemy_db import find_effect_frames_json
+from core.emulator.enemy_health.enemy_db import find_effect_frames_json
 
 DATA_JSON = find_effect_frames_json()
 

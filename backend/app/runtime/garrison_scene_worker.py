@@ -13,12 +13,12 @@ import msgpack
 
 from ..errors import BY_CODE, CaptureError, TimelineError, code_for_reason
 from .host_access import close_handle, duplicate_handle
-from tools.pc_battle import InconsistentPcFrame, NoPcBattle, PcBattleReader, UnsupportedPcLayout
-from tools.pc_domains import PcReadError, pc_read_reason
-from tools.pc_garrison import PcGarrisonReader
-from tools.pc_memory import WindowsProcessMemory
-from tools.pc_unity import PcUnityReader
-from tools.stage_global_state.memory import ReadFailure
+from core.pc.pc_battle import InconsistentPcFrame, NoPcBattle, PcBattleReader, UnsupportedPcLayout
+from core.pc.pc_domains import PcReadError, pc_read_reason
+from core.pc.pc_garrison import PcGarrisonReader
+from core.pc.pc_memory import WindowsProcessMemory
+from core.pc.pc_unity import PcUnityReader
+from core.emulator.stage_global_state.memory import ReadFailure
 
 
 SCENE_TIMEOUT = 1.5
@@ -160,7 +160,7 @@ class SceneWorker:
                     self._pipe.close()
                     self._pipe = None
         for level, message, event in response.get('logs', ()):
-            logging.getLogger('tools.pc_garrison').log(level, message, extra={'evt': event})
+            logging.getLogger('core.pc.pc_garrison').log(level, message, extra={'evt': event})
         if response['code']:
             raise TimelineError(response['code'])
         self.calls += response['calls']
@@ -206,7 +206,7 @@ def worker_main():
     config = json.loads(sys.stdin.buffer.read(8193))
     Thread(target=_exit_with_parent, args=(config['watch'],), daemon=True).start()
     diagnostics = _SceneDiagnostics()
-    source_log = logging.getLogger('tools.pc_garrison')
+    source_log = logging.getLogger('core.pc.pc_garrison')
     source_log.addHandler(diagnostics)
     source_log.setLevel(logging.INFO)
     source_log.propagate = False

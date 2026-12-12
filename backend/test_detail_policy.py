@@ -8,8 +8,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from backend.app.field_policy import PolicyStore
 from backend.desktop_app import EnemyPollWorker
-from tools.character_status.character_reader import CharacterInfo
-from tools.enemy_health.enemy_reader import EnemyInfo
+from core.emulator.character_status.character_reader import CharacterInfo
+from core.emulator.enemy_health.enemy_reader import EnemyInfo
 
 
 class _InlineThread:

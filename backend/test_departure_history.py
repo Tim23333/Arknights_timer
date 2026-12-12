@@ -7,7 +7,7 @@ from backend.runtime_test_support import RuntimeStub as SimpleNamespace
 from backend.app.field_policy import PolicyStore, collection_record
 from backend.app.services.departure_history import DepartureHistory
 from backend.app.storage_paths import data_root
-from tools.enemy_health.enemy_reader import EnemyInfo
+from core.emulator.enemy_health.enemy_reader import EnemyInfo
 
 
 def departed(frame=20, raw=2):
@@ -209,7 +209,7 @@ def test_default_logs_are_portable_but_explicit_override_remains(monkeypatch, tm
 
 def test_restored_lifecycle_and_hp_survive_ws_and_webui_projection(tmp_path):
     from backend.app.services.websocket_api import WebSocketApi
-    from tools.enemy_health.enemy_reader import EnemyReader
+    from core.emulator.enemy_health.enemy_reader import EnemyReader
     path = tmp_path / 'current_battle.json'
     write_history(path)
     store = PolicyStore()
@@ -350,7 +350,7 @@ def test_blocked_disk_writer_does_not_block_observe_and_reset_wins(tmp_path, mon
 
 
 def test_bootstrap_process_birth_handles_spaces_and_pid_reuse(monkeypatch):
-    from tools.enemy_health.memcore import MemCore
+    from core.emulator.enemy_health.memcore import MemCore
     mc = MemCore('unused-adb', adb_serial='serial')
     monkeypatch.setattr(mc, '_select_device', lambda: None)
     monkeypatch.setattr(mc, '_ensure_root', lambda: None)

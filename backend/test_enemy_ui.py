@@ -24,9 +24,9 @@ from backend.app.enemy_ui import (
     precision_column_defs, load_visible_columns, save_column_order,
     visible_enemy_rows,
 )
-from tools.enemy_health import game_structs as gs
-from tools.enemy_health.enemy_reader import EnemyInfo
-from tools.enemy_health.memcore import probe_adb_executable
+from core.emulator.enemy_health import game_structs as gs
+from core.emulator.enemy_health.enemy_reader import EnemyInfo
+from core.emulator.enemy_health.memcore import probe_adb_executable
 from backend.desktop_app import (
     EnemyPollWorker, _format_enemy_read_mode,
 )
@@ -261,7 +261,7 @@ class EnemyUiTests(unittest.TestCase):
             completed = subprocess.CompletedProcess(
                 [str(adb_path), 'version'], 0,
                 stdout='Android Debug Bridge version 1.0.41\n', stderr='')
-            with patch('tools.enemy_health.memcore.subprocess.run', return_value=completed) as run:
+            with patch('core.emulator.enemy_health.memcore.subprocess.run', return_value=completed) as run:
                 ok, detail = probe_adb_executable(str(adb_path))
             self.assertTrue(ok)
             self.assertIn('Android Debug Bridge', detail)

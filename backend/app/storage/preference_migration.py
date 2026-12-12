@@ -101,3 +101,4 @@ def upgrade_uninstalled_preferences() -> None:
         migrate_legacy_preferences(old_root, root, native=not os.environ.get("BREEZE_SETTINGS_FILE"), browser=False)
     if not frozen and not os.environ.get("BREEZE_SETTINGS_FILE"):
         _import_document(base / "tools" / "enemy_health" / "config.json", _config(root) / "enemy_adb_config.json")
+        _import_document(base / "core" / "emulator" / "enemy_health" / "config.json", _config(root) / "enemy_adb_config.json")

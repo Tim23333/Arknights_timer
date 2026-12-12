@@ -12,7 +12,7 @@ import sys
 import threading
 from uuid import UUID
 
-from tools.enemy_health.memcore import MemCore, TcpChannel
+from core.emulator.enemy_health.memcore import MemCore, TcpChannel
 
 from ..errors import DeviceError
 

@@ -10,8 +10,8 @@ from backend.app.character_ui import (
     build_character_overview, default_character_precision,
     format_character_column, precision_column_defs,
 )
-from tools.character_status import CharacterInfo
-from tools.enemy_health import game_structs as gs
+from core.emulator.character_status import CharacterInfo
+from core.emulator.enemy_health import game_structs as gs
 
 
 class CharacterUiTests(unittest.TestCase):

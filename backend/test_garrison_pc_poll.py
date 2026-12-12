@@ -4,7 +4,7 @@ from threading import Event
 import pytest
 from unittest.mock import Mock
 from backend.app.services.garrison_scene_notice import SceneNotice
-from tools.pc_battle import InconsistentPcFrame, UnsupportedPcLayout
+from core.pc.pc_battle import InconsistentPcFrame, UnsupportedPcLayout
 
 from backend.app.services.garrison_pc_poll import PcScenePoll
 from backend.app.services.garrison_host_capture import HostCapture

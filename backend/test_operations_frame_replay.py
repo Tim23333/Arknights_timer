@@ -1,7 +1,7 @@
 """Deterministic replays of the final-round operations counter."""
 import unittest
 
-from tools.enemy_health.frame_metrics import CaptureRate
+from core.emulator.enemy_health.frame_metrics import CaptureRate
 
 
 class CaptureRateReplayTests(unittest.TestCase):

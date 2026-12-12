@@ -18,8 +18,8 @@ async function buildFixture(root,{complete=true}={}){
     'package.json','package-lock.json','desktop/package.json','plugins/breeze/package.json','plugins/breeze/plugin.json',
     storageContract,'backend/app/storage/registry_generated.py','tools/generate_storage_contract.py'])await file(root,name);
   for(const entry of ['index.html','logs.html','timeline-tool/index.html','features/garrison/mini.html',
-    ...(complete?['standby.html','enemy-mini/index.html','addressing/index.html','floating-note/index.html','floating-note/shell.mjs']:[])])await file(root,'desktop/dist/renderer/'+entry,'<!doctype html><html></html>');
-  await file(root,'desktop/dist/main/main.js');await file(root,'desktop/dist/preload/index.js');
+    ...(complete?['standby.html','enemy-mini/index.html','addressing/index.html','addressing/clock.html','floating-note/index.html','floating-note/shell.mjs']:[])])await file(root,'desktop/dist/renderer/'+entry,'<!doctype html><html></html>');
+  await file(root,'desktop/dist/main/main.js');await file(root,'desktop/dist/preload/index.js');await file(root,'desktop/dist/preload/clock.js');
   for(const directory of ['resources','plugins/breeze/resources']){
     await file(root,directory+'/test.png','png');
     await file(root,directory+'/catalog.json',JSON.stringify({version:1,entries:[{id:'test',path:'test.png',bytes:3,sha256:hash('png')}]}));
@@ -50,7 +50,7 @@ test('packaged asset trees reject unexpected leftover files and changed bytes',a
 });
 test('frontend gate requires the independent windows and standby entries as well as the original workbench',async t=>{
   const root=await fixture(t);await buildFixture(root,{complete:false});
-  for(const entry of ['standby.html','enemy-mini/index.html','addressing/index.html','floating-note/index.html','floating-note/shell.mjs']){
+  for(const entry of ['standby.html','enemy-mini/index.html','addressing/index.html','addressing/clock.html','floating-note/index.html','floating-note/shell.mjs']){
     await assert.rejects(verifyFrontend(root), error => error.message.endsWith('renderer/'+entry));
     await file(root,'desktop/dist/renderer/'+entry);
     await recordBuild(root,await sources(root));

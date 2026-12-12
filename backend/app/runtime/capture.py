@@ -7,8 +7,8 @@ from ..services.device_watch import looks_absent
 from .common import TEST_BUILD
 from .common import _tlog
 from PySide6.QtCore import QTimer
-from tools.character_status import CharacterReader
-from tools.enemy_health import EnemyReader
+from core.emulator.character_status import CharacterReader
+from core.emulator.enemy_health import EnemyReader
 import logging
 from .workers import EnemyScanWorker
 from .enemy_poll import EnemyPollWorker
@@ -228,7 +228,7 @@ class CaptureRuntime:
         ):
             self._stop_emulator_wait()
             return
-        from tools.enemy_health.memcore import probe_default_emulators
+        from core.emulator.enemy_health.memcore import probe_default_emulators
 
         mc = getattr(self._enemy_reader, "mc", None)
         serial = getattr(mc, "adb_serial", "")

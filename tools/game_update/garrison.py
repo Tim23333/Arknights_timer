@@ -7,7 +7,7 @@ from pathlib import Path
 from struct import unpack_from
 
 from ark_parser.enemy.extract_enemy_data import FB
-from tools.enemy_health.update_from_unpack import parse_dump
+from core.emulator.enemy_health.update_from_unpack import parse_dump
 from tools.game_data import sha256_file
 
 

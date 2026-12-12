@@ -11,8 +11,8 @@ from backend.test_garrison_host_runtime import ReplayAdapter, wait_for
 from backend.test_garrison_host_session import frame, full, scene
 from backend.test_garrison_pc_fusion import native, shop, trace_for
 from backend.test_garrison_pc_poll import Jobs
-from tools.test_pc_garrison import SceneMemory
-from tools.pc_battle import InconsistentPcFrame
+from core.pc.test_pc_garrison import SceneMemory
+from core.pc.pc_battle import InconsistentPcFrame
 
 
 _OWNER = (1, (10, 1., 1))

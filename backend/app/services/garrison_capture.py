@@ -13,8 +13,8 @@ from pathlib import Path
 from time import monotonic, perf_counter
 from uuid import uuid4
 
-from tools.enemy_health.enemy_db import load_enemy_db
-from tools.enemy_health.frame_metrics import CaptureRate
+from core.emulator.enemy_health.enemy_db import load_enemy_db
+from core.emulator.enemy_health.frame_metrics import CaptureRate
 from ..errors import ContractError, EngineError, TimelineError, code_for_reason, spec_for
 from .garrison_archive_writer import ArchiveWriter
 from .garrison_scene_contract import (CONNECTION_LABELS as _CONNECTION, PHASE_LABELS as _PHASES,
@@ -695,7 +695,7 @@ class GarrisonCapture:
         不读内存、不重启 adbd；发现非配置地址时由调用方直接采用，实现
         "先开 Timeline 再开模拟器"的自动接入。
         """
-        from tools.enemy_health.memcore import probe_default_emulators
+        from core.emulator.enemy_health.memcore import probe_default_emulators
         adb_path, adb_serial = target
         return probe_default_emulators(adb_path, preferred=adb_serial, timeout=0.4)
 

@@ -8,7 +8,7 @@ import pytest
 
 from backend.app.runtime.pc_capture import PcCapture
 from backend.app.runtime.pc_capture import PcCaptureResult
-from tools.pc_battle import NoPcBattle
+from core.pc.pc_battle import NoPcBattle
 
 
 def test_roguelike_section_fault_survives_idle_polls_until_an_actual_recovery():

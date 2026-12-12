@@ -8,8 +8,8 @@ import pytest
 
 from backend.app.storage_paths import data_root
 from tools import locator_cache
-from tools.ak_live_rng import rng_service
-from tools.enemy_health import enemy_reader
+from core.emulator.ak_live_rng import rng_service
+from core.emulator.enemy_health import enemy_reader
 
 
 def _enemy_reader(path, *, device='device-a'):

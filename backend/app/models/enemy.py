@@ -1,7 +1,7 @@
 """Enemy columns, formatting and stored preferences, without Qt widgets."""
 
-from tools.enemy_health import game_structs as gs
-from tools.enemy_health.enemy_reader import countdown_text
+from core.emulator.enemy_health import game_structs as gs
+from core.emulator.enemy_health.enemy_reader import countdown_text
 from ..field_policy import field_status_text
 
 
