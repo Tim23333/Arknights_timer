@@ -3,8 +3,13 @@
 from unittest.mock import Mock
 from threading import Event
 
+import pytest
+
 from backend.app.services.garrison_host_capture import HostCapture
 from backend.app.services.garrison_pc_poll import PcScenePoll
+from backend.app.services.garrison_pc_protocol import PcProtocolLane, ProtocolEvidence
+from backend.app.services.garrison_pc_session import PcMemorySession
+from backend.app.services.garrison_protocol_report import MatchScope
 from backend.app.services.garrison_report_store import GarrisonReportStore
 from backend.app.services.garrison_scene_contract import project_garrison_game_topic
 from backend.test_garrison_host_runtime import ReplayAdapter, wait_for
@@ -16,6 +21,126 @@ from core.pc.pc_battle import InconsistentPcFrame
 
 
 _OWNER = (1, (10, 1., 1))
+
+
+def test_enhanced_waiting_status_tracks_authorization_without_scene():
+    owner = _OWNER
+    read = Mock(return_value=None)
+    states = []
+
+    def notified():
+        states.append(host.take_pending_snapshot()['meta'].get('reason'))
+
+    host = HostCapture(notify=notified, report_store=None, read_pc_scene=read, pc_scene_owner=lambda: owner)
+    try:
+        host.configure('pc', enhanced=True)
+        wait_for(lambda: read.call_count >= 2)
+        assert states == ['waiting_match']
+        owner = None
+        wait_for(lambda: host.lifecycle_status()[0] == 'waiting_game')
+        owner = (2, (10, 2., 2))
+        assert host.request_pc_reconnect()
+        wait_for(lambda: host.lifecycle_status()[0] == 'waiting_match')
+        assert states == ['waiting_match', 'waiting_game', 'waiting_match']
+        assert host.snapshot()['meta']['sceneStatus'] == 'waiting'
+        assert 'captureSessionId' not in host.snapshot()
+    finally:
+        wait_for(host.close)
+
+
+def _boss_only_forecast():
+    memory = SceneMemory()
+    memory.put(memory.state, 0x10, '<ii8xi', 2, 1, 2)
+    preview = memory.wrapper(0x20, 'AutoChessBattleSceneRoundEnemyData', 'SceneRoundEnemyData')
+    memory.put(preview, 0x10, '<Q', memory.vector('<Q', []))
+    memory.put(memory.game, 0x18, '<QQ', memory.string('boss_normal'), memory.string('hidden_boss'))
+    return memory.capture().read()['enemyForecast']
+
+
+def _opening_scene():
+    return native(2, round=1, players=[{'seat': 2, 'name': 'local', '_accountDigest': 'ab' * 32}])
+
+
+def test_boss_only_does_not_confirm_empty_rounds_or_discard_known_batches():
+    session = PcMemorySession()
+    scene = _opening_scene()
+    bosses = _boss_only_forecast()
+    assert set(bosses) == {'bossId', 'hiddenBossId'}
+    try:
+        plan = session.update({**scene, 'enemyForecast': bosses}, 'first', _OWNER[1][:2])['enemyPlan']
+        assert set(plan['bosses']) == {'boss', 'hidden'}
+        assert not plan['byRound']
+        assert plan['roundStates'][1]['state'] == 'unavailable'
+        batch = dict(round=5, enemyId='enemy_test', count=2, actionIndex=1, source='level_manager')
+        forecast = {'items': [batch], 'roundStates': {5: {'state': 'complete'}, 6: {'state': 'empty'}}}
+        session.update({**scene, 'enemyForecast': forecast}, 'known', _OWNER[1][:2])
+        view = session.update({**scene, 'enemyForecast': bosses}, 'later', _OWNER[1][:2])
+        plan = project_garrison_game_topic(view)['enemyPlan']
+        assert plan['byRound'][5][0]['count'] == 2
+        assert plan['roundStates'][5]['observedAt'] == 'known'
+        assert plan['byRound'][6] == [] and plan['roundStates'][6]['state'] == 'empty'
+        assert 'items' not in bosses
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize('scene_failure', [False, True])
+def test_opening_reaches_first_round_without_restarting_protocol(monkeypatch, scene_failure):
+    scene = _opening_scene()
+    if not scene_failure:
+        scene['enemyForecast'] = _boss_only_forecast()
+    scope = MatchScope('opening', scene['modeId'], scene['stageId'], 1, 2, 2, stage_seed=scene['stageSeed'])
+    rows = [dict(round=n, enemyId='enemy_test', count=n, actionIndex=1, typeCode=1,
+                 source='protocol_opening') for n in range(1, 16)]
+    evidence = ProtocolEvidence(scope, ((2, 'ab' * 32),), _OWNER[1][:2], None, rows, {},
+                                '2026-12-13T12:38:10+00:00', version=1)
+    lanes, states = [], []
+    ready = Event()
+
+    def capture(lane, source):
+        lanes.append(lane)
+        if len(lanes) == 1:  # The opening is only sent once.
+            lane._publish(evidence)
+        ready.set()
+        lane._stop.wait()
+
+    def read(owner):
+        assert ready.wait(2)
+        return scene
+
+    def notify():
+        host.take_pending_snapshot()
+        states.append(host.lifecycle_status()[0])
+
+    monkeypatch.setattr(PcProtocolLane, '_capture', capture)
+    if scene_failure:
+        project = PcMemorySession._project_fields
+
+        def fail_once(session, value, at):
+            monkeypatch.setattr(PcMemorySession, '_project_fields', project)
+            raise RuntimeError('transient scene projection error')
+
+        monkeypatch.setattr(PcMemorySession, '_project_fields', fail_once)
+    host = HostCapture(notify=notify, report_store=None, read_pc_scene=read,
+                       pc_scene_owner=lambda: _OWNER, pc_protocol_source=lambda pc: object())
+    try:
+        host.configure('pc', enhanced=True)
+        if scene_failure:
+            wait_for(lambda: 'worker_failed' in states)
+            assert host.request_pc_reconnect()
+        wait_for(lambda: host.lifecycle_status()[0] == 'capturing')
+        assert ('worker_failed' in states) == scene_failure
+        assert len(lanes) == 1
+        plan = project_garrison_game_topic(host.snapshot())['enemyPlan']
+        assert sorted(plan['byRound']) == list(range(1, 16))
+        assert plan['roundStates'][15]['observedAt'] == evidence.observed_at
+        assert plan['roundStates'][15]['source'] == 'protocol'
+        assert plan['byRound'][15][0]['count'] == 15
+        host.configure(None)
+        wait_for(lambda: lanes[0]._stop.is_set())
+        assert host.lifecycle_status()[0] == 'disabled'
+    finally:
+        wait_for(host.close)
 
 
 def test_verified_match_holds_historical_data_through_phase_change_but_expires_a_loss():
@@ -35,6 +160,10 @@ def test_verified_match_holds_historical_data_through_phase_change_but_expires_a
     try:
         host.configure('pc', enhanced=True)
         match = wait_for(lambda: host.snapshot().get('captureSessionId'))
+        # A verified PC is ready before the first scene. Once in the match,
+        # transient phase switches must never take the UI back to that state.
+        assert events[0]['meta']['reason'] == 'waiting_match'
+        events.clear()
         sample = None
         hold = wait_for(lambda: host.snapshot() if host.snapshot().get('status') == 'old' else None)
         assert host.lifecycle_status() == ('capturing', match)
