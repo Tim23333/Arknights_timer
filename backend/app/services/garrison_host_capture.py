@@ -1,6 +1,6 @@
 """Own the host capture lifetime, desktop snapshot and existing report archive."""
 import logging
-from contextlib import nullcontext
+from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import datetime, timezone
 from threading import Event, RLock, Thread
@@ -270,7 +270,8 @@ class HostCapture:
             self._restore_route(config, enhanced)
             self._stop = Event()
             self._refresh = Event()
-            self._waiting('waiting_game')
+            connected = enhanced and self._pc_scene_owner is not None and self._pc_scene_owner() is not None
+            self._waiting('waiting_match' if connected else 'waiting_game')
             if self._thread is None:
                 self._thread = Thread(target=self._run, name='garrison-host', daemon=True)
                 self._thread.start()
@@ -310,7 +311,6 @@ class HostCapture:
             return True
 
     def _run(self):
-        retry_delay = 1.
         while True:
             with self._lock:
                 if self._config is None or self._closed:
@@ -320,36 +320,52 @@ class HostCapture:
                 enhanced = self._enhanced
                 stop, refresh = self._stop, self._refresh
                 refresh.clear()
-            started = monotonic()
-            try:
-                if enhanced:
-                    lane = PcProtocolLane(self._pc_protocol_source, budget=self._evidence_budget,
-                                          diagnostic=self._diagnostic) if self._pc_protocol_source else nullcontext()
-                    with lane as protocol:
+            self._run_route(pc, enhanced, stop, refresh)
+
+    def _run_route(self, pc: bool, enhanced: bool, stop: Event, refresh: Event) -> None:
+        # Opening evidence may arrive only once. Keep the protocol consumer
+        # alive across scene retries, but never beyond this route's stop event.
+        with ExitStack() as transport:
+            protocol = None
+            retry_delay = 1.
+            while not stop.is_set():
+                started = monotonic()
+                try:
+                    if enhanced:
+                        if protocol is None and self._pc_protocol_source:
+                            protocol = transport.enter_context(PcProtocolLane(
+                                self._pc_protocol_source, budget=self._evidence_budget, diagnostic=self._diagnostic))
                         self._capture_memory(stop, refresh, protocol)
-                else:
-                    self._capture(pc, stop, refresh)
-            except Exception as exc:
-                if not stop.is_set():
-                    _LOG.exception('卫戍主机采集线程异常', extra={
-                        'evt': 'garrison.host.worker', 'code': 'ENGINE.WORKER_CRASH_LOOP'})
-                    with self._lock:
-                        if not stop.is_set():
-                            if enhanced:
-                                self._interrupt_memory(checkpoint=True)
-                                if self._scene_poll is not None:
-                                    self._scene_poll.invalidate()
-                            else:
-                                self._reset_session(SourceLoss('worker_failed', exception_type=type(exc).__name__))
-                            self._waiting('worker_failed')
+                    else:
+                        self._capture(pc, stop, refresh)
+                except Exception as exc:
+                    if stop.is_set():
+                        return
+                    self._worker_failed(stop, enhanced, exc)
                     if pc:
                         if monotonic() - started >= 30.:
                             retry_delay = 1.
                         refresh.wait(retry_delay)
+                        refresh.clear()
                         retry_delay = min(15., 2 * retry_delay)
                         continue
-            if not stop.is_set():
-                refresh.wait()
+                if not stop.is_set():
+                    refresh.wait()
+                return
+
+    def _worker_failed(self, stop: Event, enhanced: bool, exc: Exception) -> None:
+        _LOG.exception('卫戍主机采集线程异常', extra={
+            'evt': 'garrison.host.worker', 'code': 'ENGINE.WORKER_CRASH_LOOP'})
+        with self._lock:
+            if stop.is_set():
+                return
+            if enhanced:
+                self._interrupt_memory(checkpoint=True)
+                if self._scene_poll is not None:
+                    self._scene_poll.invalidate()
+            else:
+                self._reset_session(SourceLoss('worker_failed', exception_type=type(exc).__name__))
+            self._waiting('worker_failed')
 
     def _on_status(self, stop, status):
         with self._lock:
