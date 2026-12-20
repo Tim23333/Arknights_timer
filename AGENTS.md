@@ -50,6 +50,12 @@ C/D 盘绝对路径、当前工作目录或 PyInstaller `_MEIPASS` 解压目录�
 单局缓存复用计时器底层换局事件，不依赖自动扫描 UI 开关或单独的关卡 ID 比较；
 恢复历史保留原来源帧，禁止冒充当前采样，禁止访问已回收的对象指针。
 
+## AI 战前知识检索
+
+分析关卡、干员、敌人或机制时，先读 `docs/knowledge/README.md`，用 `python -B tools/knowledge/reference.py status` 核对本地版本。优先查本地结构化事实、术语引用与同版补充证据，缺失或冲突再按版本核实外部资料。刷新数据后检查 `changes`、`review` 和 `missingTerms`。只使用本次明确提供的练度，公共库不保存个人编队。战术判断、表内事实和演习观测分开使用。
+
+查机制时用 `reference.py evidence <主题或实体 ID>`，按解包、PRTS、自行模拟、实际测试分别引用，推断另列。模拟器开发每次先复查同版解包和对应 PRTS 机制页，按模拟器开发守则记录依据。两仓库分别维护自己的记录。Timer 按 `docs/knowledge/SOURCES.md` 只读同步模拟器知识，若记录变化使索引过期，执行 `build.py --refresh` 并复核结果。保留冲突条件、精确帧和插值的区别。
+
 ## 战斗模拟器
 
 战斗仿真开发与验收已迁至独立仓库 [Ark_emulator](https://github.com/Tim23333/Ark_emulator)，请遵循该仓库的开发约定。

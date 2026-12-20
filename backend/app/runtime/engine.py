@@ -14,10 +14,12 @@ from ..version import VERSION
 from .common import _tlog
 from .pc_capture import PcCaptureResult
 import math
+import struct
 import time
 
 
 _PC_FRAME_GRACE = 1.0
+_PC_LOG_TIMESTAMP = struct.Struct('<f')
 _PC_GLOBAL_NOTICE_STATES = frozenset({
     'needs_authorization', 'authorization_cancelled', 'authorization_timeout', 'authorization_ipc_failed',
     'platform_unsupported', 'unsupported_layout',
@@ -488,10 +490,15 @@ class EngineRuntime:
                 self._queue_pc_capture_status({**status, 'battleScope': current_scope()})
 
     def _record_pc_timeline(self, sample):
-        if (sample.log_time is not None and
-                (self._pc_timeline_frame is None or sample.frame > self._pc_timeline_frame)):
-            self._provider.record_external_frame(sample.log_time, sample.frame)
-            self._pc_timeline_frame = sample.frame
+        if sample.log_time is None:
+            return
+        if self._pc_timeline_frame is not None and sample.frame <= self._pc_timeline_frame:
+            return
+        # Match LogItem.timestamp at its float32 precision. PC recordings show
+        # the separate float clock drifting away from the fixed play time.
+        timestamp, = _PC_LOG_TIMESTAMP.unpack(_PC_LOG_TIMESTAMP.pack(sample.game_time))
+        self._provider.record_external_frame(timestamp, sample.frame)
+        self._pc_timeline_frame = sample.frame
 
     def _poll_pc_enemy_fast(self):
         webui = self._webui

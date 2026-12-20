@@ -38,6 +38,14 @@ def api_documentation(address="ws://127.0.0.1:8765"):
         "`WebSocketApi.publish_fields(domain, values, ...)` 提交完整接受批次；不得传原始指针。"
         "实体域 enemy/character/enemy_detail/character_detail 必须传非空字符串 entity_id，"
         "字段位于 data.items[]，并分别服从采集、展示和发布策略。",
+        "## 时钟与同帧变化\n\n`battle.updated.data.fixedFrame` 为实测逻辑帧，`gameTime` 单位为秒。"
+        "`meta.clockSampleSeq` 在当前会话内按时钟提交递增，包含不可用提交，重复抑制、其他领域刷新和重发不增加序号。"
+        "PC 的 `realPlayTime` 是独立实读的实际游玩时间，同一逻辑帧内可增长。\n\n"
+        "PC 的 `fieldStates[\"battle.isPaused\"]` 和 `fieldStates[\"battle.timeScale\"]` 可含 `changeSeq`。"
+        "从 0 开始，变化时附 `changeKind`（value 值变化、lost 失效、recovered 恢复）、"
+        "`changedAtSampleSeq` 和 `changedAtFrame`（失效时为 null）。这些是最近观测证据。"
+        "换局、切源、策略变化和整体时钟失效后重新建立基线。限频后补发最新时钟，不能保证中间每个状态都送达。"
+        "不根据单次倍率判定用户选中了指定干员或全局暂停已解除。",
         "## 卫戍协议\n\n可选订阅 `garrison`，更新消息为 `garrison.updated`。"
         "`captureSessionId` 是独立的卫戍对局身份，通用模式会话切换不改变它。"
         "客户端同步域使用 `observedAt`，`sourceFrame` 为 null。"
@@ -87,8 +95,8 @@ def api_documentation(address="ws://127.0.0.1:8765"):
                     "enemy_detail.skills 复用同一完整帧的 enemy.skill 采样，不额外读取技能；"
                     "若基础技能本帧不可用，详情技能也不可用。异步详情读前与读后逻辑帧不一致时，"
                     "相应详情字段为 unavailable，reason=frame_inconsistent。"
-                    "isPaused 来自本次敌我帧的 BattleController 暂停键集合；读取失败为 null，"
-                    "并非 false。timeScale 独立读取 Unity 原生 TimeManager 的当前倍率，"
+                    "isPaused 来自 BattleController 暂停键集合，缺值表示未知。"
+                    "timeScale 独立读取 Unity 原生 TimeManager 的当前倍率，"
                     "不由暂停键、配置档位或保存的 originTimeScale 推算；该链失败时不可用。"
                     "暂停/恢复边界的连续帧行为仍需实机事件验证。")
     sections.append("## 关卡全局状态（三个新增主题）\n\n"
@@ -97,6 +105,9 @@ def api_documentation(address="ws://127.0.0.1:8765"):
                     "`stage_units` 提供当前 enemyLayout/allyLayout，排除未实例化预设与离场历史。"
                     "新增主题继续使用 schemaVersion=2，分别可以独立订阅。"
                     "三个主题由同一共享采样挂钩产生，WS订阅不会额外读游戏内存。\n\n"
+                    "对齐费用和敌人计数时，读 `stage_global.updated.data.runtime` 下的 currentCost、"
+                    "killedEnemies、missedEnemies、totalEnemies 和 lifePoints。"
+                    "逐项核对 `fieldStates[\"stage_global.currentCost\"]` 等记录的 collectionState 与 sourceFrame。\n\n"
                     "每项 `fieldStates[stage_global.字段ID]` 保留独立来源；组合根来源不同则"
                     "meta.sourceFrame=null，以 runtimeFrame 与逐字段记录为准。主时钟仍为"
                     "原计时器采样，不增加时钟链；暂停键与实际引擎倍率独立，慢动作直接显示实读值。\n\n"
@@ -152,6 +163,7 @@ def api_documentation(address="ws://127.0.0.1:8765"):
                     "不把旧 HP、位置或 finishReason 标成重启后的当前帧。换局底层归零事件会失效缓存，"
                     "与自动扫描开关无关；未知身份、帧号回退或无稳定计划身份时不强行恢复。\n\n"
                     "操作 events[].frame 来自计时器的时间—帧样本匹配；null 表示没有匹配样本。"
+                    "PC 使用同帧实测 gameTime 转为动作日志的单精度进行匹配。"
                     "timerCacheExact 为精确匹配，timerCacheInterpolated 为相邻实测样本插值；"
                     "不能把当前帧或 timestamp×固定帧率当成早期操作的真实帧。")
     return "\n\n".join(sections)

@@ -78,7 +78,7 @@ export function reportTable(host, columns, name, {heat = false, rowOpen, cellVal
   };
 }
 
-function setHopTiming(glyphs, allowPairs = true) {
+function setHopTiming(glyphs) {
   const shuffled = [...glyphs];
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -86,7 +86,7 @@ function setHopTiming(glyphs, allowPairs = true) {
   }
   let delay = Math.random() * 450;
   for (let i = 0; i < shuffled.length;) {
-    const size = allowPairs && shuffled.length > 2 && Math.random() < 0.5 ? 2 : 1;
+    const size = shuffled.length > 2 && Math.random() < 0.5 ? 2 : 1;
     const period = 1900 + Math.random() * 1100;
     const lift = -(2 + Math.random() * 2);
     for (const glyph of shuffled.slice(i, i + size)) {
@@ -170,7 +170,6 @@ function updateContribution(track, percent) {
 
 function drawRoundCell(cell, content) {
   const doc = cell.ownerDocument;
-  if (content.hiddenBossEntry) return; // The merged cell is rendered once the visible column order is known.
   if (content.status) {
     if (cell.firstElementChild?.textContent !== content.status || !cell.firstElementChild.matches('strong')) {
       const status = element(doc, 'strong', content.status);
@@ -347,20 +346,14 @@ function drawPlayerHeader(cell, {player, self}) {
   } else status?.remove();
 }
 
-const hiddenBossLabel = '进入隐秘BOSS回合';
-
-function arrangeRoundCells(tr, row, columns) {
+function arrangeRoundCells(tr, row) {
   if (!row.boss && !tr.hasAttribute('data-merged-seats')) return;
   const cells = Array.from(tr.cells);
   const disclosure = tr.querySelector('.beta-round-disclosure');
   if (disclosure) disclosure.disabled = !!row.skipped;
-  const participants = cells.filter(cell => {
-    const key = cell.dataset.columnKey;
-    return key.startsWith('seat') && (row.skipped || (row.hiddenBossEntry && !row[key]?.stateLabel));
-  });
+  const participants = row.skipped ? cells.filter(cell => cell.dataset.columnKey.startsWith('seat')) : [];
   const anchor = participants[0];
   tr.toggleAttribute('data-merged-seats', !!anchor);
-  const separated = anchor && cells.indexOf(participants.at(-1)) - cells.indexOf(anchor) + 1 !== participants.length;
   const table = tr.closest('table');
   const headers = new Map(Array.from(table.tHead.rows[0].cells, th => {
     th.id ||= table.id + '-header-' + th.dataset.columnKey;
@@ -373,32 +366,8 @@ function arrangeRoundCells(tr, row, columns) {
     if (cell.hidden !== hidden) cell.hidden = hidden;
     if (cell.colSpan !== span) cell.colSpan = span;
     const key = cell.dataset.columnKey;
-    const name = columns.find(column => column.key === key)?.label;
     const headerIds = cell === anchor ? participants.map(td => headers.get(td.dataset.columnKey)).join(' ') : headers.get(key);
     if (cell.headers !== headerIds) cell.headers = headerIds;
-    // If seats are interleaved (including manually reordered columns), label the remaining status cards explicitly.
-    if (separated && !participant && key.startsWith('seat')) cell.dataset.statusSeat = name;
-    else delete cell.dataset.statusSeat;
-    if (!participant || !row.hiddenBossEntry) continue;
-    if (cell.hidden) {
-      if (cell.firstChild) cell.replaceChildren();
-    } else {
-      let banner = cell.querySelector('.beta-hidden-boss-entry');
-      if (!banner) {
-        banner = element(tr.ownerDocument, 'strong');
-        banner.className = 'beta-hidden-boss-entry';
-        const ink = element(tr.ownerDocument, 'span');
-        ink.className = 'beta-rainbow-ink';
-        const glyphs = Array.from(hiddenBossLabel, character => element(tr.ownerDocument, 'span', character));
-        setHopTiming(glyphs, false);
-        ink.append(...glyphs);
-        banner.append(ink);
-        cell.replaceChildren(banner);
-      }
-      cell.title = participants.map(td => columns.find(c => c.key === td.dataset.columnKey).label).join('、') + ' · ' + hiddenBossLabel;
-      if (separated) banner.dataset.seats = participants.map(td => columns.find(c => c.key === td.dataset.columnKey).label).join('、');
-      else delete banner.dataset.seats;
-    }
   }
 }
 
@@ -418,10 +387,6 @@ export function roundMatrixTable(host) {
       const projected = Number.isInteger(currentRound) && Number.isInteger(row.round) && row.round >= currentRound;
       const status = content.stateLabel || (projected ? player?.status : '');
       if (row.skipped) return {text:'本局未触发',content:{status:'本局未触发'}};
-      if (row.hiddenBossEntry) {
-        return content.stateLabel ? {text:content.stateLabel,content:{status:content.stateLabel}}
-          : {text:hiddenBossLabel,content:{hiddenBossEntry:true}};
-      }
       if (row.boss && (content.damage != null || content.percent != null || !status)) {
         const damage = content.damage?.toLocaleString('en-US') ?? '—';
         const contribution = '贡献 ' + (content.percent == null ? '—' : content.percent+'%');

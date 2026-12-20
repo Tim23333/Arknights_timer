@@ -274,11 +274,7 @@ export function roundMatrix(report, forecastLimit = 0, onFallback) {
     const source = evidence.get(round);
     const boss = bosses.includes(round);
     const skipped = boss && !source && report?.settlement?.terminal === true && report.settlement.round < round;
-    // The archived phase can already be settlement. Progression to the hidden
-    // Boss is confirmed by its recorded round, independently of the last phase.
-    const hiddenBossEntry = round === bossRounds[0] && boss && evidence.has(round) && evidence.has(bossRounds[1])
-      && !hasBossResult(source) && !seats.some(seat => count(source.boss_totals?.[seat]) !== null);
-    return {id:round, round, boss, skipped, hiddenBossEntry, phase:phaseLabel(source?.phase) + (source?.all_players_leaked === true ? ' · 全员漏怪' : '')};
+    return {id:round, round, boss, skipped, phase:phaseLabel(source?.phase) + (source?.all_players_leaked === true ? ' · 全员漏怪' : '')};
   });
   if (rows.length === 0) return {columns, rows};
 

@@ -150,6 +150,12 @@ async function open(name, service, size, scale) {
         );
       });
     p.setDefaultTimeout(6000);
+    // A fresh Electron profile can show the release announcement over the launcher.
+    if (name === 'Electron') {
+      const dismiss = p.locator('#announcement-dialog[open] .announcement-confirm');
+      await dismiss.or(p.locator('img.dshwv-img:visible')).first().waitFor();
+      if (await dismiss.isVisible()) await dismiss.click();
+    }
     await p.locator('img.dshwv-img').waitFor({ state: 'visible' });
     return {
       p,

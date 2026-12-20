@@ -575,49 +575,26 @@ async function run(name, states) {
     const full = await bossValues(14).allTextContents();
     assert.deepEqual(full,['40,000','62,000','0','18,000']);
     const transition = {...states.hidden, betaReport:{...states.hidden.betaReport,
-      rounds:{...states.hidden.betaReport.rounds, 14:{phase:'settle'}}}};
+      rounds:{...states.hidden.betaReport.rounds, 14:{phase:'settle',boss_uplink:{1:35000},
+        boss_official:[{player:2,identifier:17,damage:58000}]}}}};
     stream.send(transition);
-    const banner = round(14).locator('.beta-hidden-boss-entry');
-    await banner.waitFor();
-    assert.equal(await banner.innerText(), '进入隐秘BOSS回合');
-    assert.equal(await banner.locator('.beta-rainbow-ink').count(), 1);
-    assert.equal(await banner.evaluate(node => node.closest('td').colSpan), 4);
-    const ink = banner.locator('.beta-rainbow-ink');
-    const glyphs = ink.locator(':scope > span');
-    assert.deepEqual(await glyphs.allTextContents(), [...'进入隐秘BOSS回合']);
+    await bossValues(15).filter({hasText:'500'}).waitFor();
+    assert.deepEqual(await bossValues(14).allTextContents(), ['—','—','—','—']);
+    assert.equal(await round(14).locator('td[data-column-key^="seat"]:visible').count(), 4);
+    assert.equal(await round(14).locator('td[colspan]:not([colspan="1"])').count(), 0);
+    assert.equal(await round(14).locator('.beta-round-disclosure').isEnabled(), true);
     const digitInk = bossValues(15).filter({hasText:'500'}).locator('.beta-rainbow-ink').first();
-    const style = node => node.evaluate(element => {
-      const {animationName, backgroundImage, backgroundClip, filter} = getComputedStyle(element);
-      return {animationName, backgroundImage, backgroundClip, filter};
-    });
-    const inkStyle = await style(ink);
-    const motion = await page.evaluate(() => ({
+    const motion = await digitInk.evaluate(node => ({
       forcedColors: matchMedia('(forced-colors: active)').matches,
       reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      animationName: getComputedStyle(node).animationName,
+      backgroundClip: getComputedStyle(node).backgroundClip,
     }));
-    assert.equal(inkStyle.filter, 'none');
-    if (!motion.forcedColors) assert.equal(inkStyle.backgroundClip, 'text');
-    assert.equal(inkStyle.animationName, (await style(digitInk)).animationName);
-    if (!motion.reducedMotion && !motion.forcedColors) {
-      assert.equal(inkStyle.animationName, 'beta-ink-flow');
-      const hops = await glyphs.evaluateAll(nodes => nodes.map(node => {
-        const {animationName, animationDelay} = getComputedStyle(node);
-        return {animationName, animationDelay};
-      }));
-      assert.ok(hops.every(hop => hop.animationName === 'beta-banner-hop'));
-      assert.equal(new Set(hops.map(hop => hop.animationDelay)).size, hops.length);
-      await ink.evaluate(async element => {
-        const readPosition = () => getComputedStyle(element).backgroundPosition;
-        const initial = readPosition();
-        for (let frame = 0; frame < 20; frame++) {
-          await new Promise(resolve => requestAnimationFrame(resolve));
-          if (readPosition() !== initial) return;
-        }
-        throw new Error('Boss transition rainbow did not move');
-      });
-    }
-    stream.send(states.alpha);
+    if (!motion.forcedColors) assert.equal(motion.backgroundClip, 'text');
+    if (!motion.reducedMotion && !motion.forcedColors) assert.equal(motion.animationName, 'beta-ink-flow');
+    stream.send(states.hidden);
     await bossValues(14).filter({hasText:'40,000'}).waitFor();
+    assert.deepEqual(await bossValues(14).allTextContents(), full);
     await matrix.locator('.beta-round-disclosure[data-round="14"]').click();
     await page.getByRole('heading',{name:'官方排行'}).waitFor();
     await page.getByRole('heading',{name:'总览饼图'}).waitFor();

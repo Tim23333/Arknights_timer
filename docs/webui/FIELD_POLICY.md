@@ -40,6 +40,43 @@ python backend/desktop_app.py --webui --webui-port 8768
 
 停止、重扫、换设备、换关卡使当前通道失效。最终战斗缓存只作为明确的存档/导出，不能重新作为实时来源。异步详情有独立通道，检查策略、源会话、实例身份与读前/读后帧，不修改主读取缓存。
 
+## 时钟与关卡证据
+
+连接 `ws://127.0.0.1:8765/v2/game`，收到 `game.ready` 后发送下列订阅。初始快照可能先于 `subscription.updated` 到达。收到订阅确认后检查各主题的 `effectiveRateHz`。断线重连时重新订阅。
+
+```json
+{"type":"subscribe","requestId":"align","topics":{"battle":{"rateHz":60},"stage":{"rateHz":2},"stage_global":{"rateHz":20},"deploy":{"rateHz":5}}}
+```
+
+使用同一 `sessionId`、同一来源和策略代际的样本。先检查 `data.connected`、`data.meta.collectionState` 和逐字段的 `collectionState`、`generation`、`sourceFrame`。只有明确提供的当前值才能作为实时证据。零和 false 都是有效值。未发布、未采集和不可用时都不要填默认值。
+
+| 路径 | 用途 |
+|---|---|
+| 信封 `sequence` | 单连接内所有主题的发送顺序，重连重新计数 |
+| `battle.updated.data.meta.clockSampleSeq` | 会话内时钟提交序号，从 1 开始。计入不可用的时钟提交，去重掉的轮询、其他领域刷新和重发不增加。跳号不能直接推断丢失了多少逻辑帧 |
+| `data.fixedFrame`、`data.gameTime` | 实测逻辑帧及游戏时间秒数。不要用倍率、发送间隔或 `latestKnownFrame` 推算替代 |
+| `data.realPlayTime` | PC 可选的实际游玩时间，来自本次战斗样本。逻辑帧不变时也可能增长。与暂停、倍率相互印证，不能单凭该值判定全局暂停 |
+| `data.isPaused`、`data.timeScale` | 暂停键集合是否非空、Unity 当前倍率。分别采集，切换时可短暂矛盾。无法确认具体选中对象 |
+
+PC 的 `data.fieldStates["battle.isPaused"]` 和 `data.fieldStates["battle.timeScale"]` 各自带可选的变化证据。仅对可采集且允许发布的字段生成。旧版本客户端可忽略这些元数据。未提供时不要假定计数为零。
+
+- `changeSeq` 从 0 建立基线。每次公开值或有效性变化加 1。会话、来源、策略代际变化或整体时钟失效后重新建立基线。
+- `changeKind` 为 `value`、`lost` 或 `recovered`，分别代表有效值变化、失效、恢复。失效和恢复不能算作暂停切换。
+- `changedAtSampleSeq` 和 `changedAtFrame` 保留最近一次变化的时钟提交序号和首次观测来源帧。失效时帧为 null。首次基线没有这三个变化属性。
+- 例如第 1800 帧内连续观测到 true、false、true，三次提交的 `changeSeq` 依次为 0、1、2。即使客户端只收到首尾两条，也可发现中间有变化，不能从计数还原所有中间状态或输入时刻。
+
+PC 快速时钟正在采样时，普通采集同帧更新继续发布自己的领域数据。快速时钟停更后，普通采集可接管时钟，未读的暂停或倍率字段标记为 `unavailable`、`reason=not_sampled`。读失败保留失败原因，跨帧结果标记为 `frame_inconsistent`。客户端遇到矛盾、未知或积压样本，应等待新证据，不能用旧值授权新的动作。
+
+限频窗口内的 `battle` 更新按连接合并，到期补发最新快照。订阅频率是上限，覆盖发送前的合并、去重和断线都可能导致中间样本不可见。协议不保证每帧送达。
+
+### 偏差对齐
+
+从 `stage_global.updated.data.runtime` 取 `currentCost`、`lifePoints`、`killedEnemies`、`missedEnemies`、`totalEnemies`。每个值按 `data.fieldStates["stage_global.currentCost"]` 等对应记录的 `sourceFrame` 单独与推演数据对齐。组合快照的 `meta.runtimeFrame` 可以为 null。早于当前时钟的费用不要覆盖当前帧预测。当前场上敌人需要另看 `enemies`，总敌人数不能代替存活数。
+
+`stage.updated.data.stage` 可能只有 `levelId`。缺少 `isPractice` 时无法独立确认演习身份。读 `deploy.updated.data.events[]` 时保留同帧多个操作及其顺序，按 `frameSource` 区分 `timerCacheExact`（计时样本匹配）与 `timerCacheInterpolated`（插值）。不要把插值或目标帧写成实测操作帧。未匹配时 `frame` 可为 null。
+
+PC 端以本局实测 `gameTime` 转成单精度后的值匹配日志时间戳，精确匹配容差仍为 5 微秒。首包可能已经匹配，也可能缺少该帧采样。超出样本范围时保留空帧，有相邻实测样本才可插值。精确匹配只说明日志时间与缓存样本对应，不能据此推断指令发送时刻。历史录制保留原有来源标记。
+
 ## WS 挂钩与版本
 
 新端点为 `/v2/game`、`/v2/ops`，旧 v1 客户端需改路径并适配可缺省字段与状态。默认速率、实际协商范围、逐字段公开路径由两个前端的“接口说明”展示。

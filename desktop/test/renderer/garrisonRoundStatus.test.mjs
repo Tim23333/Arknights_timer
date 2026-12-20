@@ -203,22 +203,18 @@ test('legacy totals that include self-rescues retain only evidenced cross-seat c
   }
 });
 
-test('the hidden Boss entry requires observed progression and yields to a late settlement, including zero', () => {
-  const report = {players:{1:'一',2:'二'}, rounds:{14:{phase:'boss'}}, capture:{boss_rounds:[14,15]}};
+test('round 15 preserves round 14 seats while settlement is pending and accepts late zero damage', () => {
+  const report = {players:{1:'一',2:'二'}, rounds:{14:{phase:'settle',boss_status:'observed',
+    boss_protocol_rank:[{player:1,damage:120}],boss_uplink:{1:150}}}, capture:{boss_rounds:[14,15]}};
   const fourteenth = () => roundMatrix(report, 15).rows.find(row => row.round === 14);
-  assert.equal(fourteenth().hiddenBossEntry, false);
+  const before = fourteenth();
   report.rounds[15] = {phase:'prep'};
-  assert.equal(fourteenth().hiddenBossEntry, true);
-  // The PC archive advances the ordinary Boss row to settlement before storing it.
-  Object.assign(report.rounds[14], {phase:'settle', boss_status:'observed',
-    boss_protocol_rank:[{player:1, damage:120}], boss_uplink:{1:150}});
-  assert.equal(fourteenth().hiddenBossEntry, true);
-  delete report.rounds[15];
-  assert.equal(fourteenth().hiddenBossEntry, false);
+  assert.deepEqual(fourteenth(), before);
+  assert.equal(fourteenth().seat1.damage, null);
   report.rounds[15] = {phase:'settle', boss_settlement:{1:200}};
   report.rounds[14].boss_settlement = {1:0};
-  assert.equal(fourteenth().hiddenBossEntry, false);
   assert.equal(fourteenth().seat1.damage, 0);
+  assert.equal(fourteenth().seat2.damage, null);
 });
 
 test('round headers identify the saved local seat even with duplicate or missing names', () => {

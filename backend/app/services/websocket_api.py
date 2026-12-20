@@ -34,6 +34,7 @@ from core.emulator.stage_global_state.wave_state import WAVE_FIELDS
 HOST = "127.0.0.1"
 PORT = 8765
 SCHEMA_VERSION = 2
+_PC_CLOCK_REFRESH = .25
 _MAX_CONNECTIONS = 32
 _MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 _CLIENT_BUFFER_BYTES = 16 * 1024 * 1024
@@ -515,6 +516,7 @@ class _Client:
     kind: str
     subscriptions: dict[str, dict[str, Any]] = field(default_factory=dict)
     last_sent: dict[str, float] = field(default_factory=dict)
+    battle_flush: asyncio.Task | None = None
     # Initial snapshots and command replies are FIFO/reliable. Live frames keep
     # only the latest value per topic, never evicting another topic or a reply.
     queue: asyncio.Queue[dict[str, Any]] = field(default_factory=lambda: asyncio.Queue(maxsize=32))
@@ -557,6 +559,9 @@ class WebSocketApi:
         self._session_id = f"session-{uuid.uuid4().hex}"
         self._session_origin = uuid.uuid4().hex
         self._session_ordinal = 0
+        self._clock_sample_seq = 0
+        self._pc_fast_seen_at = None
+        self._pc_published_at = None
         self._topic_versions: dict[str, int] = {}
         # Tickets order producers independently of notification versions. A slow
         # conversion must never overwrite a newer accepted batch.
@@ -635,6 +640,8 @@ class WebSocketApi:
         """Invalidate capture generations and rebuild every cached public projection."""
         policy = self._policy_provider()
         with self._lock:
+            self._pc_fast_seen_at = None
+            self._pc_published_at = None
             if policy.collected_ids != self._capture_signature:
                 # A new read must establish values after any capture change.
                 # The independent garrison source has its own enable switch and identity.
@@ -916,6 +923,9 @@ class WebSocketApi:
         with self._lock:
             self._session_id = f"session-{uuid.uuid4().hex}"
             self._session_ordinal += 1
+            self._clock_sample_seq = 0
+            self._pc_fast_seen_at = None
+            self._pc_published_at = None
             self._last_detail_revision = None
             self._pc_readings.clear()
             self._pc_reading_generation = None
@@ -1062,8 +1072,15 @@ class WebSocketApi:
                             and previous_meta.get('policyGeneration') == generation)
             same_clock = same_context and previous.get('connected')
             latest = previous_meta.get('latestKnownFrame') if same_context else None
-            if clock_only and type(latest) is int and frame < latest:
+            if clock_only and sample is not None and type(latest) is int and frame < latest:
                 return False
+            # A paused clock is still being sampled during duplicate suppression.
+            # Track its liveness separately from the last *published* timestamp.
+            observed = time.monotonic()
+            if clock_only and sample is not None:
+                self._pc_fast_seen_at = observed
+            elif not same_context or (sample is None and not preserve_clock):
+                self._pc_fast_seen_at = None
             if frame is not None:
                 latest = max(latest, frame) if type(latest) is int else frame
             meta = {'sessionId': self._session_id, 'policyGeneration': generation,
@@ -1079,22 +1096,28 @@ class WebSocketApi:
                        'state': sample.state if sample is not None else None,
                        'speed_level': sample.speed_level if sample is not None else None,
                        'real_play_time': sample.real_play_time if sample is not None else None}
-            if domains is not None:
-                for topic, key in (('pause', 'pause_keys_active'), ('timeScale', 'time_scale')):
-                    reading = domains.get(topic, {})
-                    if reading.get('sourceFrame', frame) == frame:
-                        runtime[key] = reading.get('value')
-            battle = self._battle(runtime)
-            if clock_only and same_clock and frame == previous_meta.get('sourceFrame') and now - (previous.get('sampledAt') or 0) < .25:
-                if all(previous.get(key) == battle.get(key) for key in ('stateCode', 'speedLevel', 'isPaused', 'timeScale', 'realPlayTime')):
-                    return False
             # A domain worker may finish after the fast clock has moved on.
             # Its independently accepted domains can still be published.
+            fast_active = (self._pc_fast_seen_at is not None
+                           and observed - self._pc_fast_seen_at < _PC_CLOCK_REFRESH)
+            recent = (self._pc_published_at is not None
+                      and observed - self._pc_published_at < _PC_CLOCK_REFRESH)
             skip_clock = (partial and not clock_only and sample is not None and same_clock
-                          and (latest > frame or now - (previous.get('sampledAt') or 0) < .25))
+                          and (latest > frame or recent or (fast_active and latest == frame)))
             keep_clock = preserve_clock and same_clock and sample is None
-            published = keep_clock or skip_clock or self._publish_timer_locked(cache, self._session_id, battle,
-                refresh_stage_clock=(clock_only and not same_clock) or (not clock_only and domains is None and sample is not None))
+            published = keep_clock or skip_clock
+            if not published:
+                battle = self._pc_clock_fields(runtime, domains or {})
+                if (clock_only and sample is not None and same_clock and recent and frame == previous_meta.get('sourceFrame')
+                        and all(previous.get(k) == battle.get(k) for k in
+                                ('stateCode', 'speedLevel', 'isPaused', 'timeScale', 'realPlayTime'))
+                        and all(previous.get('fieldStates', {}).get(k) == battle['fieldStates'][k]
+                                for k in ('battle.isPaused', 'battle.timeScale'))):
+                    return False
+                published = self._publish_timer_locked(cache, self._session_id, battle,
+                    refresh_stage_clock=(clock_only and not same_clock) or (not clock_only and domains is None and sample is not None))
+                if published:
+                    self._pc_published_at = observed
             if published:
                 if clock_only:
                     return True
@@ -1113,6 +1136,29 @@ class WebSocketApi:
                         if keep_clock:
                             self._refresh_global_clock(previous, self._policy_provider())
             return published
+
+    def _pc_clock_fields(self, runtime, domains):
+        """Only attach values fenced at this clock frame. Keep failure evidence."""
+        frame = runtime['fixed_frame']
+        failures = {}
+        for topic, key, field_id in (('pause', 'pause_keys_active', 'battle.isPaused'),
+                                     ('timeScale', 'time_scale', 'battle.timeScale')):
+            reading = domains.get(topic)
+            if reading is None:
+                failures[field_id] = 'not_sampled'
+            elif reading.get('value') is None:
+                failures[field_id] = reading.get('reason') or 'read_failed'
+            elif reading.get('sourceFrame', frame) != frame:
+                failures[field_id] = 'frame_inconsistent'
+            else:
+                runtime[key] = reading['value']
+        battle = self._battle(runtime)
+        for field_id, reason in failures.items():
+            evidence = battle['fieldStates'][field_id]
+            if evidence['collectionState'] == 'unavailable':
+                evidence.update(sourceFrame=None, acceptedFrame=None, reason=reason,
+                                code=code_for_reason(reason) or 'CAPTURE.SOURCE_UNAVAILABLE')
+        return battle
 
     def publish_pc_roguelike(self, values: dict, reason: str, *, policy_generation: int | None = None) -> None:
         """Publish local exploration state independently of individual battles."""
@@ -1377,6 +1423,8 @@ class WebSocketApi:
                      "policyGeneration": timer.get("policy_generation", self._policy_provider().generation)},
         }
         policy = self._policy_provider()
+        self._clock_sample_seq += 1
+        update['meta']['clockSampleSeq'] = self._clock_sample_seq
         clock_valid = (timer.get('connected') is True
                        and timer.get('collection_state', 'current') == 'current')
         def timer_value_valid(spec):
@@ -1728,6 +1776,42 @@ class WebSocketApi:
                     snap.get("paused_snapshot"), bool) else None,
                 "droppedOutboundFrames": self._dropped, "resyncCount": self._resyncs}
 
+    def _mark_clock_changes(self, published, policy):
+        """WS-only evidence survives coalescing, without replaying hidden values."""
+        meta = published.get('meta', {})
+        seq = meta.get('clockSampleSeq')
+        if (meta.get('captureSource') != 'pc' or seq is None
+                or meta.get('collectionState') != 'current'):
+            return
+        previous = self._snapshots.get('battle', {})
+        old_meta = previous.get('meta', {})
+        states = published['fieldStates'] = dict(published.get('fieldStates', {}))
+        for key in ('isPaused', 'timeScale'):
+            field_id = 'battle.' + key
+            record = states.get(field_id)
+            if (not record or record.get('generation') != policy.generation or not policy.enabled(field_id)
+                    or not policy.enabled(field_id, 'publish')):
+                continue
+            old = previous.get('fieldStates', {}).get(field_id, {})
+            # First sample after a gap in ownership is a baseline, not an edge.
+            evidence = {'changeSeq': 0}
+            if ('changeSeq' in old and old_meta.get('sessionId') == meta['sessionId']
+                    and old_meta.get('policyGeneration') == policy.generation):
+                before = old.get('collectionState')
+                after = record.get('collectionState')
+                if before != after or published.get(key) != previous.get(key):
+                    kind = 'value'
+                    if after != 'current':
+                        kind = 'lost'
+                    elif before != 'current':
+                        kind = 'recovered'
+                    evidence = {'changeSeq': old['changeSeq'] + 1, 'changeKind': kind,
+                                'changedAtSampleSeq': seq, 'changedAtFrame': record.get('sourceFrame')}
+                else:
+                    evidence = {name: old[name] for name in
+                                ('changeSeq', 'changeKind', 'changedAtSampleSeq', 'changedAtFrame') if name in old}
+            states[field_id] = {**record, **evidence}
+
     def _publish(self, topic: str, data: Any, *, force: bool = False,
                  notify_local: bool = True) -> None:
         with self._lock:
@@ -1756,6 +1840,8 @@ class WebSocketApi:
                     or ticket < self._committed_tickets.get(topic, 0)):
                 return
             self._committed_tickets[topic] = ticket
+            if topic == 'battle':
+                self._mark_clock_changes(published, policy)
             self._source_snapshots[topic] = collected
             self._snapshots[topic] = published
             encoded = self._encoded_payloads.pop(topic, None)
@@ -1882,6 +1968,8 @@ class WebSocketApi:
                 extra={"evt": "websocket.receive", "code": "UI.WEBSOCKET_FAILED"})
             await websocket.close(code=1011, reason="message processing failed")
         finally:
+            client.closing = True
+            self._cancel_battle_flush(client)
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
             while not client.queue.empty():
@@ -2011,17 +2099,46 @@ class WebSocketApi:
             logging.getLogger(__name__).exception("WebSocket 主题广播失败",
                 extra={"evt": "websocket.broadcast", "code": "UI.WEBSOCKET_FAILED"})
 
+    @staticmethod
+    def _cancel_battle_flush(client):
+        if client.battle_flush is not None:
+            client.battle_flush.cancel()
+            client.battle_flush = None
+
+    async def _flush_battle(self, client, deadline, session, generation):
+        """One deadline per client. Never retain a payload outside the WS budgets."""
+        try:
+            await asyncio.sleep(max(0., deadline - time.monotonic()))
+            if client.closing or client.battle_flush is not asyncio.current_task():
+                return
+            client.battle_flush = None
+            with self._lock:
+                if session != self._session_id or generation != self._policy_provider().generation:
+                    return
+                latest = self._snapshots.get('battle')
+            if latest is not None:
+                await self._emit(client, 'battle', latest)
+        except Exception:
+            logging.getLogger(__name__).exception('WebSocket 时钟补发失败',
+                extra={'evt': 'websocket.broadcast', 'code': 'UI.WEBSOCKET_FAILED'})
+
     async def _emit(self, client: _Client, topic: str, data: Any, force: bool = False,
                     reliable: bool = False) -> None:
         now = time.monotonic()
         with self._lock:
             options = client.subscriptions.get(topic)
-            if options is None:
+            if options is None or client.closing:
                 return
             options = dict(options)
             rate = float(options["rateHz"])
-            if not force and now - client.last_sent.get(topic, 0.0) < 1.0 / rate:
+            deadline = client.last_sent.get(topic, -math.inf) + 1.0 / rate
+            if not force and now < deadline:
+                if topic == 'battle' and client.battle_flush is None:
+                    client.battle_flush = asyncio.create_task(self._flush_battle(
+                        client, deadline, self._session_id, self._policy_provider().generation))
                 return
+            if topic == 'battle':
+                self._cancel_battle_flush(client)
             client.last_sent[topic] = now
         message_type = topic if topic == "ops.heartbeat" else f"{topic}.updated"
         await self._queue(client, message_type, self._topic_data(topic, data, options), reliable=reliable)
@@ -2122,6 +2239,8 @@ class WebSocketApi:
         reservation.release()
 
     def _discard_pending_topic(self, client, topic):
+        if topic == 'battle':
+            self._cancel_battle_flush(client)
         message = client.pending.pop(topic if topic == 'ops.heartbeat' else f'{topic}.updated', None)
         if message is not None:
             self._release_delivery(client, message)
