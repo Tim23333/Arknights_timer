@@ -49,6 +49,10 @@ async function verifyResources(repoRoot, bundlePath) {
     if (error.code !== 'ENOENT') throw error;
   });
   if (testBuild) throw new Error('后端发行包包含 TEST_BUILD 标记，请使用正式构建。');
+  const knowledgeTools = await lstat(path.join(internal, 'tools', 'knowledge')).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (knowledgeTools) throw new Error('后端发行包包含开发用知识库工具，请重新构建。');
   for (const folder of ['tools', 'core/emulator']) {
     const localConfig = await lstat(path.join(internal, folder, 'enemy_health/config.json')).catch(error => {
       if (error.code !== 'ENOENT') throw error;

@@ -352,7 +352,7 @@ def _build_main_app(backend_dir: Path, repo_root: Path, icon_path: Path, args) -
         # New labs/maintenance tools are development inputs, not application
         # resources. Exclude the whole subtree, including ignored local caches;
         # preserve legacy runtime destinations and their established contents.
-        if entry_path.name in {'capture_lab', 'performance', 'webui_assets', '__pycache__'}:
+        if entry_path.name in {'capture_lab', 'knowledge', 'performance', 'webui_assets', '__pycache__'}:
             continue
         if entry_path.name.startswith('test_') or entry_path.name in {
             'bench_pc_garrison_self_area.py', 'pc_native.py', 'build_deployment_pack.py', 'build_tomimi_pack.py', 'extract_legacy_builtin.py',

@@ -34,6 +34,13 @@ test('rejects a prebuilt backend containing a developer ADB configuration', asyn
   await assert.rejects(verifyResources(root, root), /本机 ADB 配置/);
 });
 
+test('rejects a prebuilt backend with development-only knowledge tools', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'breeze-release-test-'));
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  await fs.mkdir(path.join(root, '_internal', 'tools', 'knowledge'), {recursive:true});
+  await assert.rejects(verifyResources(root, root), /开发用知识库工具/);
+});
+
 test('rejects a prebuilt backend containing the test-build marker', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'breeze-release-test-'));
   t.after(() => fs.rm(root, {recursive:true, force:true}));
