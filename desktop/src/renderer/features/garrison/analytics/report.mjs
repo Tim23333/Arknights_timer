@@ -260,6 +260,18 @@ function assistTotal(report, seat, lastObserved, timeline, bosses) {
   return cell(applicable ? sum : null, partial);
 }
 
+// A hidden Boss can follow the ordinary Boss without a final damage scene.
+// Uplink counts are local observations only. Never promote them to settlement.
+function bossSeatValues(report, round, seat) {
+  const row = report?.rounds?.[round];
+  const damage = count(row?.boss_settlement?.[seat] ?? row?.boss_damage?.[seat] ?? row?.boss_totals?.[seat]);
+  const percent = count(row?.boss_percent?.[seat]);
+  const next = report?.rounds?.[bossRounds[1]];
+  const uplink = round === bossRounds[0] && typeof next?.phase === 'string'
+    ? count(map(row?.boss_uplink)[seat]) : null;
+  return {damage, percent, uplink};
+}
+
 export function roundMatrix(report, forecastLimit = 0, onFallback) {
   const rounds = roundEntries(report);
   const lastObserved = rounds.at(-1)?.[0] ?? 0;
@@ -306,9 +318,7 @@ export function roundMatrix(report, forecastLimit = 0, onFallback) {
       }
       row[key] = {items, stateLabel:state?.label};
       if (row.boss && !state?.terminalBefore) {
-        const data = evidence.get(row.round);
-        row[key].damage = count(data?.boss_settlement?.[seat] ?? data?.boss_damage?.[seat] ?? data?.boss_totals?.[seat]);
-        row[key].percent = count(data?.boss_percent?.[seat]);
+        Object.assign(row[key], bossSeatValues(report, row.round, seat));
       }
     });
     // 合计行是"实时表达式"：对当前全部已观察回合求数值和，不等所有回合结束。
@@ -471,17 +481,13 @@ export function reportBossRounds(report) {
 }
 
 export function bossChartRows(report, round) {
-  const row = report?.rounds?.[round];
-  const result = [row?.boss_settlement, row?.boss_damage, row?.boss_totals]
-    .find(values => seats.some(seat => count(map(values)[seat]) !== null));
-  const damage = map(result);
   const eliminated = map(report?.eliminated);
   const players = map(report?.players);
   const hp = map(report?.hp);
-  return seats.filter(seat => count(damage[seat]) !== null
-    || (!(Number.isInteger(eliminated[seat]) && eliminated[seat] < round)
-      && (Object.hasOwn(players, seat) || count(hp[seat]) !== null || report?.capture?.self === seat)))
-    .map(seat => ({id:seat, name:playerName(report, seat), damage:count(damage[seat])}));
+  return seats.map(id => ({id, name:playerName(report, id), ...bossSeatValues(report, round, id)}))
+    .filter(({id, damage, uplink}) => damage !== null
+      || (!(Number.isInteger(eliminated[id]) && eliminated[id] < round)
+        && (uplink !== null || Object.hasOwn(players, id) || count(hp[id]) !== null || report?.capture?.self === id)));
 }
 
 export function bossSummary(report, detailRound, rounds = reportBossRounds(report)) {

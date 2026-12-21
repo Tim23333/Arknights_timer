@@ -16,7 +16,7 @@ AI 与 ArkLoop 的离线查询约定见[知识库接口](docs/knowledge/README.m
 
 在主页面点击「切换至PC端」，进入 PC 客户端的战斗关卡。Windows 弹出只读授权时，请确认一次，工具包将在本次运行期间复用授权。
 
-**支持PC版，使用前请卸载三角洲&无畏契约的内核级ACE。** [v4.1.1 更新公告](docs/RELEASE_NOTES_v4.1.1.md)
+**支持PC版，使用前请卸载三角洲&无畏契约的内核级ACE。** [v4.1.2 更新公告](docs/RELEASE_NOTES_v4.1.2.md)
 
 ## 原有后端与采集功能（backend/）
 

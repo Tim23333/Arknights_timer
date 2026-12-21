@@ -190,12 +190,13 @@ function drawRoundCell(cell, content) {
       track.setAttribute('aria-valuemin','0');
       track.setAttribute('aria-valuemax','100');
       track.append(createContributionFill(doc));
-      button.append(element(doc,'small','结算伤害'),damage,element(doc,'span'),track);
+      button.append(element(doc,'small'),damage,element(doc,'span'),track);
       cell.replaceChildren(button);
     }
     button.dataset.bossSeat = content.bossSeat;
     button.dataset.round = content.round;
     button.setAttribute('aria-label',content.label);
+    button.children[0].textContent = content.source;
     renderBossDamage(button.children[1], content.damage);
     button.children[2].textContent = content.contribution;
     updateContribution(button.children[3], content.percent);
@@ -387,11 +388,14 @@ export function roundMatrixTable(host) {
       const projected = Number.isInteger(currentRound) && Number.isInteger(row.round) && row.round >= currentRound;
       const status = content.stateLabel || (projected ? player?.status : '');
       if (row.skipped) return {text:'本局未触发',content:{status:'本局未触发'}};
-      if (row.boss && (content.damage != null || content.percent != null || !status)) {
-        const damage = content.damage?.toLocaleString('en-US') ?? '—';
-        const contribution = '贡献 ' + (content.percent == null ? '—' : content.percent+'%');
-        const label = [row.round+' 回合',player?.label ?? ('第 '+key.slice(4)+' 席'),damage,contribution].filter(Boolean).join(' · ');
-        return {text:label,content:{bossSeat:key.slice(4),round:row.round,damage,percent:content.percent,
+      if (row.boss && (content.damage != null || content.percent != null || content.uplink != null || !status)) {
+        const observed = content.damage == null && content.uplink != null;
+        const source = observed ? '本端上报合计' : '结算伤害';
+        const damage = (content.damage ?? content.uplink)?.toLocaleString('en-US') ?? '—';
+        const contribution = observed && content.percent == null ? '结算伤害 —'
+          : '贡献 ' + (content.percent == null ? '—' : content.percent+'%');
+        const label = [row.round+' 回合',player?.label ?? ('第 '+key.slice(4)+' 席'),source,damage,contribution].filter(Boolean).join(' · ');
+        return {text:label,content:{bossSeat:key.slice(4),round:row.round,source,damage,percent:content.percent,
           contribution,label}};
       }
       if (status && content.items.every(item => item.value === '—')) {

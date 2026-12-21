@@ -579,10 +579,19 @@ async function run(name, states) {
         boss_official:[{player:2,identifier:17,damage:58000}]}}}};
     stream.send(transition);
     await bossValues(15).filter({hasText:'500'}).waitFor();
-    assert.deepEqual(await bossValues(14).allTextContents(), ['—','—','—','—']);
+    assert.deepEqual(await bossValues(14).allTextContents(), ['35,000','—','—','—']);
+    const seat14 = matrix.locator('.beta-boss-seat[data-round="14"][data-boss-seat="1"]');
+    assert.equal(await seat14.locator('small').innerText(), '本端上报合计');
+    assert.equal(await seat14.locator('[role=meter]').isVisible(), false);
     assert.equal(await round(14).locator('td[data-column-key^="seat"]:visible').count(), 4);
     assert.equal(await round(14).locator('td[colspan]:not([colspan="1"])').count(), 0);
     assert.equal(await round(14).locator('.beta-round-disclosure').isEnabled(), true);
+    await seat14.click();
+    const overview = page.locator('#beta-expanded-round .beta-boss-overview');
+    await overview.getByRole('heading',{name:'伤害明细'}).waitFor();
+    assert.deepEqual(await overview.locator('tbody tr').first().locator('td').allTextContents(),
+      ['本席示例 · 我','35,000','—']);
+    assert.equal(await overview.locator('.character-pie').count(),0);
     const digitInk = bossValues(15).filter({hasText:'500'}).locator('.beta-rainbow-ink').first();
     const motion = await digitInk.evaluate(node => ({
       forcedColors: matchMedia('(forced-colors: active)').matches,
@@ -595,7 +604,7 @@ async function run(name, states) {
     stream.send(states.hidden);
     await bossValues(14).filter({hasText:'40,000'}).waitFor();
     assert.deepEqual(await bossValues(14).allTextContents(), full);
-    await matrix.locator('.beta-round-disclosure[data-round="14"]').click();
+    assert.equal(await seat14.locator('small').innerText(), '结算伤害');
     await page.getByRole('heading',{name:'官方排行'}).waitFor();
     await page.getByRole('heading',{name:'总览饼图'}).waitFor();
     stream.send(states.hidden);

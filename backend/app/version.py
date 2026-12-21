@@ -7,7 +7,7 @@ import re
 
 PRODUCT_NAME = "微风的工具包"
 # 用户可修改：支持 3.2.4、v3.2.4、3.2.4-beta 等写法。
-VERSION = "4.1.1"
+VERSION = "4.1.2"
 
 
 def _display_label(version: str) -> str:

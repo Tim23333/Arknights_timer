@@ -34,6 +34,12 @@ export function createBossDetail(root, onSeat) {
   function overview(rows) {
     const section = node('section');
     section.className = 'beta-boss-overview';
+    if (rows.some(row => row.damage == null && row.uplink != null)) {
+      section.append(node('h4','伤害明细'),
+        table(['玩家','本端上报合计','结算伤害'], rows.map(row => [row.name,number(row.uplink),number(row.damage)])),
+        node('p','本端上报可能不完整。结算伤害未齐，暂不计算占比。'));
+      return section;
+    }
     const heading = node('h4','总览饼图');
     const figure = node('figure');
     figure.className = 'beta-boss-chart';
@@ -86,7 +92,8 @@ export function createBossDetail(root, onSeat) {
     const ranked = rank.map((r,i) => [String(i+1),names.rank(r),playerName(report,r.player),number(r.damage)]);
     const seats = roster.map(s => [s,playerName(report,s)]);
     const chartRows = bossChartRows(report, round);
-    const settlement = number(chartRows.find(row => row.id === seat)?.damage);
+    const selected = chartRows.find(row => row.id === seat);
+    const settlement = number(selected?.damage);
     const next = JSON.stringify([round,seat,seats,ranked,chartRows,settlement,boards.length,board,page,hitPage,opened,myGroups.length,
       visible.map(g => [g.key,names.attacker(g),g.total,g.hits.length]),hits]);
     if (next===signature) return;
@@ -119,6 +126,8 @@ export function createBossDetail(root, onSeat) {
         inset.append(hitPager.element);
       }
       right.append(sourcePager.element);
+    } else if (selected?.uplink != null && selected.damage == null) {
+      right.append(node('p','本端上报合计 ' + number(selected.uplink) + '，暂无逐次上报明细。'));
     } else right.append(node('p','结算伤害 ' + settlement));
     root.replaceChildren(left,overview(chartRows),right);
     if (focused?.isConnected) focused.focus({preventScroll:true});

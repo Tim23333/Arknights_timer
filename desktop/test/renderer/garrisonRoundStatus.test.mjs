@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createSettlementFallbackLog} from '../../src/renderer/features/garrison/analytics/settlementFallbackLog.mjs';
-import {assistRows, roundMatrix, overviewRows, playerName, waveRows} from '../../src/renderer/features/garrison/analytics/report.mjs';
+import {assistRows, bossChartRows, bossSummary, roundMatrix, overviewRows, playerName, waveRows} from '../../src/renderer/features/garrison/analytics/report.mjs';
 
 test('Token supplements add to existing cells without changing ordinary zero and missing states', () => {
   const report = {players:{1:'甲',2:'乙',3:'丙'}, rounds:{2:{phase:'settle',
@@ -207,14 +207,34 @@ test('round 15 preserves round 14 seats while settlement is pending and accepts 
   const report = {players:{1:'一',2:'二'}, rounds:{14:{phase:'settle',boss_status:'observed',
     boss_protocol_rank:[{player:1,damage:120}],boss_uplink:{1:150}}}, capture:{boss_rounds:[14,15]}};
   const fourteenth = () => roundMatrix(report, 15).rows.find(row => row.round === 14);
-  const before = fourteenth();
+  assert.equal(fourteenth().seat1.uplink, null); // forecast alone is insufficient
   report.rounds[15] = {phase:'prep'};
-  assert.deepEqual(fourteenth(), before);
+  assert.equal(fourteenth().seat1.uplink, 150);
+  assert.equal(fourteenth().seat2.uplink, null);
   assert.equal(fourteenth().seat1.damage, null);
+  assert.equal(fourteenth().seat1.percent, null);
+  assert.equal(bossSummary(report,14)[0].round14, '—');
   report.rounds[15] = {phase:'settle', boss_settlement:{1:200}};
   report.rounds[14].boss_settlement = {1:0};
   assert.equal(fourteenth().seat1.damage, 0);
   assert.equal(fourteenth().seat2.damage, null);
+});
+
+test('hidden Boss transition keeps uplinks separate from player settlements and rankings', () => {
+  const report = {players:{1:'一',2:'二',3:'三',4:'四'},capture:{boss_rounds:[14,15]},rounds:{
+    14:{phase:'settle',boss_hp:1000,boss_uplink:{1:120,2:0,3:-1},boss_uplink_dropped:2,
+      boss_protocol_rank:[{player:4,identifier:12,damage:400}]},
+    15:{phase:'settle',boss_settlement:{1:450},boss_uplink:{2:333}},
+  }};
+  const before = JSON.stringify(report);
+  const view = value => bossChartRows(value,14).map(r => [r.damage,r.uplink,r.percent]);
+  assert.deepEqual(view(report), [[null,120,null],[null,0,null],[null,null,null],[null,null,null]]);
+  assert.deepEqual(view(JSON.parse(before)),view(report));
+  assert.equal(bossChartRows(report,15)[1].uplink,null);
+  assert.equal(JSON.stringify(report),before);
+  Object.assign(report.rounds[14],{boss_settlement:{1:0},boss_damage:{2:20},boss_percent:{1:0,2:2}});
+  assert.deepEqual(view(report).slice(0,2),[[0,120,0],[20,0,2]]);
+  assert.equal(roundMatrix(report).rows[13].seat1.damage,0);
 });
 
 test('round headers identify the saved local seat even with duplicate or missing names', () => {
