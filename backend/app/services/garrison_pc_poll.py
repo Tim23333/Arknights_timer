@@ -95,7 +95,10 @@ class PcScenePoll:
         scope = (owner, match) if owner is not None else None
         changed = False
         if self._scope != scope:
-            changed = self._withdraw(session, 'waiting')
+            # A verified PC can connect or leave while both scene samples
+            # are None. The host must still publish the new waiting reason.
+            self._withdraw(session, 'waiting')
+            changed = True
             self.invalidate()
             self._scope = scope
         if self._job:

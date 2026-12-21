@@ -566,6 +566,10 @@ class PcMemorySession:
         self._frames.update(self._session, value)
         for key in ('battleEnemies', 'enemyForecast'):
             if (branch := value.get(key)) is not None:
+                # Boss IDs can precede all ordinary batches. Preserve that
+                # evidence without declaring any round empty.
+                if key == 'enemyForecast' and 'items' not in branch:
+                    continue
                 value[key] = {**branch, 'items': self.name_enemy_rows(branch['items'])}
         if value.get('enemyPreview') is not None:
             value['enemyPreview'] = self.name_enemy_rows(value['enemyPreview'])
